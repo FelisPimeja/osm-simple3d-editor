@@ -82,59 +82,107 @@ const NEEDLE_GEO = (() => {
 
 /**
  * Дальний план — плоские билборды: квадрат на дерево, всегда повёрнутый к камере вокруг вертикали (не ложится при
- * наклоне камеры). Картинка кроны со светом нарисована заранее (серая — цвет даёт инстанс или материал), прозрачное
- * отсекается alpha-тестом. Габарит — как у модели кроны: x в [-1, 1], z в [0, 1].
+ * наклоне камеры). В атласе — не картинка, а нормали граней самих моделей крон (вид сбоку): шейдер освещает их тем же
+ * светом, что и модели (рассеянный, небо/земля, солнце), — грани и светотень как у объёмных деревьев. Прозрачное
+ * отсекается alpha-тестом. Габарит — с запасом под неровную лиственную крону: x в [-X, X], z в [Z0, Z1].
  */
+/** Полуразмер кадра атласа в единицах модели (x вправо, y вверх по экрану): крона с запасом при любом ракурсе. */
+const ATLAS_E = 1.2;
+/** Возвышения ракурсов атласа (рад): сбоку, наискось, почти сверху — шейдер берёт ближайший к камере. */
+const ATLAS_ELEV = [0, 0.3, 0.6, 0.9, 1.2, 1.45];
 const BILLBOARD_GEO = (() => {
   const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute([-1, 0, 0, 1, 0, 0, 1, 0, 1, -1, 0, 1], 3));
+  const E = ATLAS_E;
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-E, 0, -E, E, 0, -E, E, 0, E, -E, 0, E], 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 1, 1, 0, 1], 2));
   g.setIndex([0, 1, 2, 0, 2, 3]);
   return g;
 })();
 
-/** Атлас: слева лиственная крона, справа хвойная (оттенки серого, свет сверху слева). */
-// Лениво: при импорте модуля (тесты в Node) document нет
-let billboardTexture: THREE.CanvasTexture | undefined;
+/**
+ * Нормали видимых граней модели с возвышения elev (зритель на −y, поднят на elev): RGB = (вправо, к зрителю, вверх
+ * по экрану) · 0.5 + 0.5, A = 255 там, где модель. Растеризация с буфером глубины в кадр w × w атласа (сдвиг x0, y0).
+ */
+export function bakeNormals(geo: THREE.BufferGeometry, elev: number, out: Uint8Array, stride: number, x0: number, y0: number, w: number) {
+  const pos = geo.getAttribute('position'), idx = geo.getIndex();
+  const count = idx ? idx.count : pos.count, at = (i: number) => (idx ? idx.getX(i) : i);
+  const depth = new Float32Array(w * w).fill(Infinity);
+  const ce = Math.cos(elev), se = Math.sin(elev);
+  const view = new THREE.Vector3(0, -ce, se), up = new THREE.Vector3(0, se, ce);
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), mid = new THREE.Vector3();
+  const sx = (v: THREE.Vector3) => ((v.x + ATLAS_E) / (2 * ATLAS_E)) * w, sy = (v: THREE.Vector3) => ((v.dot(up) + ATLAS_E) / (2 * ATLAS_E)) * w;
+  for (let t = 0; t < count; t += 3) {
+    a.fromBufferAttribute(pos, at(t)); b.fromBufferAttribute(pos, at(t + 1)); c.fromBufferAttribute(pos, at(t + 2));
+    n.subVectors(b, a).cross(new THREE.Vector3().subVectors(c, a)).normalize();
+    // Наружу: от оси дерева (у открытых конусов изнанка смотрела бы внутрь)
+    mid.copy(a).add(b).add(c).divideScalar(3);
+    if (n.x * mid.x + n.y * mid.y < 0) n.negate();
+    const toward = n.dot(view);
+    if (toward <= 0) continue;
+    const ax = sx(a), ay = sy(a), bx = sx(b), by = sy(b), cx = sx(c), cy = sy(c);
+    const area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (Math.abs(area) < 1e-9) continue;
+    const da = -a.dot(view), db = -b.dot(view), dc = -c.dot(view);
+    const r = Math.round((n.x * 0.5 + 0.5) * 255), g = Math.round((toward * 0.5 + 0.5) * 255), bl = Math.round((n.dot(up) * 0.5 + 0.5) * 255);
+    for (let y = Math.max(0, Math.floor(Math.min(ay, by, cy))); y <= Math.min(w - 1, Math.ceil(Math.max(ay, by, cy))); y++) {
+      for (let x = Math.max(0, Math.floor(Math.min(ax, bx, cx))); x <= Math.min(w - 1, Math.ceil(Math.max(ax, bx, cx))); x++) {
+        const px = x + 0.5, py = y + 0.5;
+        const w0 = ((bx - px) * (cy - py) - (by - py) * (cx - px)) / area, w1 = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) / area, w2 = 1 - w0 - w1;
+        if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+        const d = w0 * da + w1 * db + w2 * dc;
+        if (d >= depth[y * w + x]) continue;
+        depth[y * w + x] = d;
+        const o = ((y0 + y) * stride + x0 + x) * 4;
+        out[o] = r; out[o + 1] = g; out[o + 2] = bl; out[o + 3] = 255;
+      }
+    }
+  }
+}
+
+/** Атлас нормалей: столбцы — лиственная и хвойная, строки — ракурсы ATLAS_ELEV снизу вверх. */
+let billboardTexture: THREE.DataTexture | undefined;
 const billboardTex = () => billboardTexture ??= (() => {
-  const W = 128, c = document.createElement('canvas');
-  c.width = W * 2; c.height = W;
-  const ctx = c.getContext('2d')!;
-  // Лиственная: несколько перекрывающихся «шаров» — неровный силуэт, тень снизу справа
-  const blobs: [number, number, number][] = [[0.5, 0.42, 0.3], [0.3, 0.55, 0.22], [0.7, 0.55, 0.22], [0.42, 0.75, 0.2], [0.62, 0.76, 0.2], [0.5, 0.62, 0.3]];
-  for (const [x, y, r] of blobs) {
-    const g = ctx.createRadialGradient((x - r * 0.35) * W, (1 - y - r * 0.1) * W, r * W * 0.1, x * W, (1 - y) * W, r * W);
-    g.addColorStop(0, '#ffffff'); g.addColorStop(0.7, '#d4d4d4'); g.addColorStop(1, '#a8a8a8');
-    ctx.fillStyle = g;
-    ctx.beginPath(); ctx.arc(x * W, (1 - y) * W, r * W, 0, Math.PI * 2); ctx.fill();
-  }
-  // Хвойная: три яруса-треугольника, левая грань светлее
-  const tiers: [number, number, number][] = [[1, 0, 0.5], [0.78, 0.28, 0.45], [0.55, 0.55, 0.45]];
-  for (const [r, z, h] of tiers) {
-    const cx = W * 1.5, base = (1 - z) * W, top = (1 - z - h) * W, half = r * W / 2;
-    ctx.fillStyle = '#f6f6f6';
-    ctx.beginPath(); ctx.moveTo(cx - half, base); ctx.lineTo(cx, top); ctx.lineTo(cx, base); ctx.fill();
-    ctx.fillStyle = '#c4c4c4';
-    ctx.beginPath(); ctx.moveTo(cx, base); ctx.lineTo(cx, top); ctx.lineTo(cx + half, base); ctx.fill();
-  }
-  const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
-  t.generateMipmaps = true;
-  t.minFilter = THREE.LinearMipmapLinearFilter;
+  const W = 128, ROWS = 8, data = new Uint8Array(W * 2 * W * ROWS * 4);
+  ATLAS_ELEV.forEach((e, k) => { bakeNormals(BROAD_GEO, e, data, W * 2, 0, k * W, W); bakeNormals(NEEDLE_GEO, e, data, W * 2, W, k * W, W); });
+  // Строк — степень двойки, лишние пустые
+  const t = new THREE.DataTexture(data, W * 2, W * ROWS);
+  // Без фильтрации: усреднённые нормали соседних граней смотрят вверх и к камере — крона светлее и глаже модели
+  t.generateMipmaps = false;
+  t.minFilter = THREE.NearestFilter;
+  t.magFilter = THREE.NearestFilter;
+  t.needsUpdate = true;
   return t;
 })();
 
 const BILLBOARD_VERTEX = `
 uniform vec3 eye;
+const float ATLAS_ELEV_GLSL[${ATLAS_ELEV.length}] = float[](${ATLAS_ELEV.map((e) => e.toFixed(4)).join(', ')});
 varying vec2 vUv;
 varying vec3 vTint;
+varying vec3 vRight;
+varying vec3 vToEye;
+varying vec3 vUp;
+varying vec3 vScale;
+varying float vRow;
 void main() {
-  vUv = uv;
   vec3 center = (instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
   float sx = length(instanceMatrix[0].xyz), sz = length(instanceMatrix[2].xyz);
-  vec2 to = eye.xy - center.xy;
-  vec2 right = normalize(vec2(-to.y, to.x) + vec2(1e-6, 0.0));
-  vec3 p = center + vec3(right * position.x * sx, position.z * sz);
+  vec3 scale = vec3(sx, sx, sz);
+  // Ракурс — в единицах модели (до растяжения экземпляра): направление на глаз, делённое на масштаб
+  vec3 toEye = normalize((eye - center) / scale);
+  vec2 h = normalize(toEye.xy + vec2(1e-6, 0.0));
+  float elev = asin(clamp(toEye.z, 0.0, 1.0));
+  // Ближайший ракурс атласа: возвышения через равные шаги, кроме последнего
+  float row = 0.0;
+  for (int k = 1; k < ${ATLAS_ELEV.length}; k++) if (elev > 0.5 * (ATLAS_ELEV_GLSL[k - 1] + ATLAS_ELEV_GLSL[k])) row = float(k);
+  float e = ATLAS_ELEV_GLSL[int(row)];
+  // Базис ракурса атласа, повёрнутый по азимуту камеры: вправо, к зрителю, вверх по кадру
+  vec3 right = vec3(-h.y, h.x, 0.0);
+  vec3 view = vec3(h * cos(e), sin(e));
+  vec3 up = vec3(-h * sin(e), cos(e));
+  vRight = right; vToEye = view; vUp = up; vScale = scale; vRow = row;
+  vUv = uv;
+  vec3 p = center + (right * position.x + up * position.z) * scale;
   vTint = vec3(1.0);
   #ifdef USE_INSTANCING_COLOR
   vTint = instanceColor;
@@ -145,19 +193,37 @@ const BILLBOARD_FRAGMENT = `
 uniform sampler2D map;
 uniform vec3 colour;
 uniform float atlasX;
+uniform float ambient;
+uniform float hemi;
+uniform vec3 hemiGround;
+uniform float sunI;
+uniform vec3 sunDir;
 varying vec2 vUv;
 varying vec3 vTint;
+varying vec3 vRight;
+varying vec3 vToEye;
+varying vec3 vUp;
+varying vec3 vScale;
+varying float vRow;
+#include <common>
 void main() {
-  vec4 t = texture2D(map, vec2(atlasX + vUv.x * 0.5, vUv.y));
+  vec4 t = texture2D(map, vec2(atlasX + vUv.x * 0.5, (floor(vRow + 0.5) + vUv.y) / 8.0));
   if (t.a < 0.5) discard;
-  // Яркость — как у объёмных крон под светом сцены (рассеянный + солнце)
-  gl_FragColor = vec4(min(t.rgb * colour * vTint * 1.5, vec3(1.0)), 1.0);
+  vec3 m = t.xyz * 2.0 - 1.0;
+  // Нормаль модели → сцена; растяжение кроны экземпляром меняет наклон граней (нормали — делёнными на масштаб)
+  vec3 n = normalize((vRight * m.x + vToEye * m.y + vUp * m.z) / vScale);
+  // Как MeshLambertMaterial: (рассеянный + небо/земля + солнце · cos) · альбедо / π
+  vec3 irr = vec3(ambient) + mix(hemiGround, vec3(1.0), 0.5 * n.z + 0.5) * hemi + vec3(sunI * max(dot(n, sunDir), 0.0));
+  gl_FragColor = vec4(colour * vTint * irr * RECIPROCAL_PI, 1.0);
+  #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
+/** Свет билбордов — как у сцены деревьев (яркости меняет «Контрастный свет»). */
+export const BILLBOARD_LIGHT = { ambient: { value: 1.6 }, hemi: { value: 1.6 }, hemiGround: { value: new THREE.Color(0xc4c2bc) }, sunI: { value: 1.8 }, sunDir: { value: new THREE.Vector3(-0.5, -1, 1.5).normalize() } };
 /** Материал билбордов тайла (eye — своё у каждого тайла: локальные координаты). atlasX — 0 лиственные, 0.5 хвойные. */
 function billboardMaterial(atlasX: number, colour: THREE.Color) {
   return new THREE.ShaderMaterial({
-    uniforms: { map: { value: billboardTex() }, eye: { value: new THREE.Vector3() }, colour: { value: colour }, atlasX: { value: atlasX } },
+    uniforms: { map: { value: billboardTex() }, eye: { value: new THREE.Vector3() }, colour: { value: colour }, atlasX: { value: atlasX }, ...BILLBOARD_LIGHT },
     vertexShader: BILLBOARD_VERTEX, fragmentShader: BILLBOARD_FRAGMENT,
   });
 }
@@ -268,6 +334,7 @@ export class TreeGroup {
   private readonly near: THREE.InstancedMesh[] = [];
   /** Материалы билбордов тайла: в каждом кадре — положение камеры в локальных координатах. */
   private readonly billboards: THREE.ShaderMaterial[] = [];
+  private sun?: THREE.DirectionalLight;
   /** Билборд → меш подробных крон с теми же инстансами (клик — по объёмной кроне). */
   private readonly nearOf = new Map<THREE.InstancedMesh, THREE.InstancedMesh>();
   private readonly inv = new THREE.Matrix4();
@@ -387,7 +454,7 @@ export class TreeGroup {
     }
     this.ambient.position.set(0, 0, 1);
     this.hemi.position.set(0, 0, 1);
-    const sun = lit(new THREE.DirectionalLight(0xffffff, 1.8));
+    const sun = this.sun = lit(new THREE.DirectionalLight(0xffffff, 1.8));
     sun.position.set(-0.5, -1, 1.5);
     this.scene.add(this.ambient, this.hemi, sun);
     this.setFar(false);
@@ -423,11 +490,13 @@ export class TreeGroup {
    * центр) крупнее FAR_PX — подробные модели.
    */
   /** Тайл в прошлом кадре был в кадре и вблизи (модели, не спрайты) — только тогда деревья отбрасывают тень. */
-  nearShown = false;
+  /** Тайл в кадре (ближний или дальний план): тени — у обоих. */
+  shown = false;
 
   /** Тень на земле: стволы и заместители крон (ближний вид; стволы лесов — нет). */
   shadowCasters(): { objects: THREE.Object3D[]; groundZ?: number; top?: number }[] {
-    if (!this.nearShown) return [];
+    // Тени и у дальнего плана (спрайтов): заместители — плоские диски и конусы, их рисовать дёшево
+    if (!this.shown) return [];
     // Заместители крон делят с кронами матрицы экземпляров (и скрытые экземпляры тоже)
     this.shadowProxies ??= this.near.map((crown) => {
       const proxy = new THREE.InstancedMesh(crown.geometry === BROAD_GEO ? BROAD_SHADOW_GEO : NEEDLE_SHADOW_GEO, crown.material, crown.instanceMatrix.count);
@@ -469,14 +538,18 @@ export class TreeGroup {
       }
     }
     const all = this.probes.length * 3;
-    if (left === all || right === all || below === all || above === all || behind === all) { this.nearShown = false; return false; }
-    this.nearShown = !far;
+    if (left === all || right === all || below === all || above === all || behind === all) { this.shown = false; return false; }
+    this.shown = true;
     this.setFar(far);
     this.woodTrunks.visible = trunks;
     if (far) {
       // Глаз: точка, которая проецируется в (0, 0, ·, 0)
       this.eye.set(0, 0, 1, 0).applyMatrix4(this.inv.copy(pm).invert());
       for (const m of this.billboards) (m.uniforms.eye.value as THREE.Vector3).set(this.eye.x / this.eye.w, this.eye.y / this.eye.w, this.eye.z / this.eye.w);
+      // Свет — как в сцене моделей: рассеянный или небо/земля (applyLighting включает один из них)
+      BILLBOARD_LIGHT.ambient.value = this.ambient.visible ? this.ambient.intensity : 0;
+      BILLBOARD_LIGHT.hemi.value = this.hemi.visible ? this.hemi.intensity : 0;
+      if (this.sun) BILLBOARD_LIGHT.sunI.value = this.sun.intensity;
     }
     return true;
   }

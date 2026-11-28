@@ -1033,7 +1033,16 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (this.graphics.shadows && ground.on && this.shadeDraped) meshes.push(...this.shadeDraped());
     const casters: ShadeCasters[] = [];
     if (this.graphics.shadows) {
-      if (this.graphics.trees !== false) for (const t of this.trees.values()) for (const c of t.shadowCasters()) casters.push({ ...c, model: t.model });
+      if (this.graphics.trees !== false) {
+        // Тени — до отрисовки деревьев: состояние тайла (в кадре, ближний/дальний план) — на этот кадр, а не прошлый.
+        // Иначе пересобранный тайл (пришли данные соседей) кадр оставался без теней — тени мигали при загрузке
+        const treeMain = this.drawMain(options), height = gl.drawingBufferHeight;
+        for (const t of this.trees.values()) {
+          t.camera.projectionMatrix = treeMain.clone().multiply(t.model);
+          t.prepare(height);
+          for (const c of t.shadowCasters()) casters.push({ ...c, model: t.model });
+        }
+      }
       if (this.shadeExtra) casters.push(...this.shadeExtra());
     }
     if (!meshes.length && !casters.some((c) => c.objects.length)) return;

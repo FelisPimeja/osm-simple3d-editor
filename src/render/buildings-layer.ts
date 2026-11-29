@@ -632,6 +632,16 @@ THIN_MATERIAL.polygonOffsetUnits = -4;
 /** Режим контуров: грани только пишут глубину — рёбра за ними скрыты, а самих граней не видно. */
 const DEPTH_ONLY_MATERIAL = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 /** Деревья в тени зданий: их глубина — в трафарет теней (до объёмов), после отрисовки — затемнение, где трафарет ≠ 0. */
+/**
+ * Деревья сцены одним материалом. Дальние — спрайты на своём шейдере (поворот к камере, прозрачность по атласу):
+ * простой материал рисовал бы их квадраты пятнами — их пропускаем.
+ */
+function renderTreesWith(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, material: THREE.Material) {
+  const hidden: THREE.Object3D[] = [];
+  scene.traverse((o) => { if (o.visible && (o as THREE.Mesh).isMesh && (o as THREE.Mesh).material instanceof THREE.ShaderMaterial) { o.visible = false; hidden.push(o); } });
+  scene.overrideMaterial = material;
+  try { renderer.render(scene, camera); } finally { scene.overrideMaterial = null; for (const o of hidden) o.visible = true; }
+}
 const TREE_DEPTH_MATERIAL = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
 const TREE_SHADE_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
   stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0,
@@ -1344,8 +1354,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const t of this.trees.values()) {
         t.camera.projectionMatrix = main.clone().multiply(t.model);
         if (!t.prepare(height)) continue;
-        t.scene.overrideMaterial = TREE_DEPTH_MATERIAL;
-        try { renderer.render(t.scene, t.camera); } finally { t.scene.overrideMaterial = null; }
+        renderTreesWith(renderer, t.scene, t.camera, TREE_DEPTH_MATERIAL);
       }
     }
     // Отступ призм — 3 пикселя у центра экрана, не больше START
@@ -1573,8 +1582,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         renderer.render(t.scene, t.camera);
         triangles += renderer.info.render.triangles;
         if (shaded?.size) {
-          t.scene.overrideMaterial = TREE_SHADE_MATERIAL;
-          try { renderer.render(t.scene, t.camera); } finally { t.scene.overrideMaterial = null; }
+          renderTreesWith(renderer, t.scene, t.camera, TREE_SHADE_MATERIAL);
         }
       }
     }

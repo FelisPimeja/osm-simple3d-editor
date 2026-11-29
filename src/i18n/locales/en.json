@@ -1844,5 +1844,7 @@
   "У здания нет частей от земли — только приподнятые. Контур при частях не рисуется, и основной объём под ними пропал.": "The building has no parts starting from the ground, only raised ones. The outline is not rendered when there are parts, so the main volume under them is missing.",
   "Откройте здание, чтобы добавить часть основного объёма.": "Open the building to add the main volume part.",
   "Добавлена часть основного объёма {key}.": "Added main volume part {key}.",
-  "Добавлены части основного объёма: {keys}.": "Added main volume parts: {keys}."
+  "Добавлены части основного объёма: {keys}.": "Added main volume parts: {keys}.",
+  "без level — на всех этажах": "no level — on every floor",
+  "Нет level: внутри здания с поэтажным планом этаж не указан — на плане объект показан на каждом этаже пунктиром.": "No level: the floor is not given inside a building with a floor plan — the plan shows it on every floor, dashed."
 }

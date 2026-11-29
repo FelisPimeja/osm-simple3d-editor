@@ -130,7 +130,9 @@ export function parseLevels(v?: string): number[] {
 }
 
 /** Теги, по которым узел с level — значок на плане этажа (как в indoorequal). */
-const POI_KEYS = ['door', 'entrance', 'amenity', 'shop', 'office', 'tourism', 'emergency', 'vending', 'leisure', 'craft', 'healthcare'];
+const POI_KEYS = ['door', 'entrance', 'amenity', 'shop', 'office', 'tourism', 'emergency', 'vending', 'leisure', 'craft', 'healthcare', 'club'];
+/** Узел без level с этими тегами — заведение (магазин, кафе, клуб): берётся без этажа (noLevel), план покажет его на каждом этаже здания. */
+const UNLEVELED_POI_KEYS = ['shop', 'amenity', 'office', 'craft', 'leisure', 'tourism', 'healthcare', 'club'];
 
 /** Узел или помещение — точечный объект плана этажа. */
 export function isIndoorPoi(tags?: Record<string, string>): boolean {
@@ -274,6 +276,11 @@ export function parseBuildings(elements: OsmElement[]): ParseResult {
   };
   // Точечные объекты этажей: узлы с level
   for (const n of nodes.values()) {
+    if (n.tags && n.tags.level === undefined && n.tags.repeat_on === undefined && !n.tags.entrance && !n.tags.door && !n.tags.barrier
+      && UNLEVELED_POI_KEYS.some((k) => n.tags![k] !== undefined && n.tags![k] !== 'no')) {
+      indoor.push({ key: `node/${n.id}`, tags: n.tags, kind: 'poi', polygons: [], point: [n.lon, n.lat], levels: [], noLevel: true });
+      continue;
+    }
     if (n.tags?.level === undefined || !isIndoorPoi(n.tags)) continue;
     const levels = parseLevels(n.tags.level);
     for (const l of parseLevels(n.tags.repeat_on)) if (!levels.includes(l)) levels.push(l);

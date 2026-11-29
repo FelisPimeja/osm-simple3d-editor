@@ -25,7 +25,7 @@ import './style.css';
 import { IndoorPois, poiSvg } from './view/indoor-pois';
 import { EntranceLabels } from './view/entrance-labels';
 import { Toasts } from './view/toasts';
-import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateEscalators, validateTags, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
+import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
 import { IndoorBadges, type IndoorBadge } from './view/indoor-badges';
 import { buildPlans, findVoids, voidCaps } from './view/indoor-voids';
 import { completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
@@ -16071,7 +16071,8 @@ function renderLevelsImpl() {
     : `<li class="lv-empty">${tr('Нет этажности (building:levels) и indoor-данных')}</li>`;
   overpassLayer.setUnderground(currentLevel === undefined ? undergroundOutline(focus, levels, indoor) : undefined);
   const level = levels.find((l) => l.n === currentLevel);
-  const onLevel = level ? indoor.filter((f) => f.levels.includes(level.n) && !indoorHidden.has(indoorKey(f.key))) : [];
+  // POI без level (магазин узлом без этажа) — на каждом этаже, пунктиром
+  const onLevel = level ? indoor.filter((f) => (f.levels.includes(level.n) || (f.noLevel && f.kind === 'poi')) && !indoorHidden.has(indoorKey(f.key))) : [];
   const visibleIndoor = indoor.filter((f) => !indoorHidden.has(indoorKey(f.key)));
   if (selectedRoomWalls.length && (shownLevel?.n !== level?.n || shownLevel?.floor !== level?.floor)) {
     selectIndoor(undefined);
@@ -16867,7 +16868,7 @@ function renderIssues() {
   const pairedKeys = new Set(paired.map((i) => i.key));
   const indoorIssues = focusedBuilding && plan ? [...paired,
     // Дверь с парным входом — не «вход без entrance»: исправление одно, объединить
-    ...indoorAll.flatMap((f) => validateIndoor(f, isInteriorDoor(f, focusedBuilding), !pairedKeys.has(f.key) && outerDoor!(f), innerEntrance(f, outerDoor!))), ...validateSolidWallDoors(indoorAll), ...validateRepeatedRooms(indoorAll), ...validateWallPerimeters(indoorAll), ...validateStackedEscalators(indoorAll), ...validateEscalators(indoorAll, ((ls) => (n: number) => { const l = ls.find((x) => x.n === n); return l && { floor: l.floor, explicit: !!l.explicit }; })(buildingLevels(focusedBuilding, indoorAll)))] : [];
+    ...indoorAll.flatMap((f) => validateIndoor(f, isInteriorDoor(f, focusedBuilding), !pairedKeys.has(f.key) && outerDoor!(f), innerEntrance(f, outerDoor!))), ...validateSolidWallDoors(indoorAll), ...validateRepeatedRooms(indoorAll), ...validateWallPerimeters(indoorAll), ...validateStackedEscalators(indoorAll), ...validateUnleveledPois(indoorAll), ...validateEscalators(indoorAll, ((ls) => (n: number) => { const l = ls.find((x) => x.n === n); return l && { floor: l.floor, explicit: !!l.explicit }; })(buildingLevels(focusedBuilding, indoorAll)))] : [];
   const duplicates = focusedBuilding && !plan ? duplicateIssues(groupFeatures(focusedBuilding), overpass.renderedFeatures().map((r) => r.feature)) : [];
   focusIssues = [...simpleIssues, ...duplicates, ...indoorIssues];
   // Слой зданий выключен — проверку карты не считаем (пересчитаем, когда включат)

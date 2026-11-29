@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { Map as MlMap } from 'maplibre-gl';
 import { pointOnSurface, type IndoorFeature, type LonLat } from '../osm/model';
 import type { BuildingsLayer } from '../render/buildings-layer';
+import { tr } from '../i18n';
 
 /**
  * Значки точечных объектов плана этажа (как в indoorequal): входы, лифты, лестницы, туалеты, магазины…
@@ -35,6 +36,9 @@ function icon(name: string): string | undefined {
   if (name === 'fire-hose') return FIRE_HOSE;
   return MAKI[`/node_modules/@mapbox/maki/icons/${name}.svg`] ?? TEMAKI[`/node_modules/@rapideditor/temaki/icons/${name}.svg`];
 }
+
+/** Подпись точки: name, без него — бренд или оператор (банкоматы обычно без name). */
+const poiName = (t: Record<string, string>) => t.name ?? t.brand ?? t.operator;
 
 const AMENITY: Record<string, string> = {
   toilets: 'toilet', atm: 'atm', vending_machine: 'vending_machine', cafe: 'cafe', restaurant: 'restaurant',
@@ -85,6 +89,7 @@ export function poiIcon(t: Record<string, string>): string | undefined {
   if (t.office && t.office !== 'no') return 'suitcase';
   if (t.leisure === 'fitness_centre' || t.leisure === 'sports_centre') return 'fitness-centre';
   if (t.craft) return 'hardware';
+  if (t.club || t.sport) return 'star';
   // Вращающаяся дверь — своим значком; вход — стрелкой в дверь (entrance в Maki — человек на ступенях, похож на эскалатор)
   if (t.door === 'revolving') return 'revolving-door';
   if (t.entrance && t.entrance !== 'no') return 'entrance-alt1';
@@ -186,12 +191,12 @@ export class IndoorPois {
     }
     const labelled = refs.filter((f) => (f.tags.ref || f.tags.name) && !f.line && f.polygons.length);
     // Точки POI (кафе, магазин узлом) с названием — подпись под значком; у значка помещения подписывает помещение
-    const namedPoints = shown.filter((f) => !f.key.endsWith('#poi') && (f.tags.name || f.tags.ref)
+    const namedPoints = shown.filter((f) => !f.key.endsWith('#poi') && (poiName(f.tags) || f.tags.ref)
       && !f.tags.door && f.tags.indoor !== 'door' && !f.tags.entrance);
     const sig = `${z}|${shown.map((f) => {
       const p = positions.get(f.key);
       // Точка и значок — тоже: дверь сдвинули («Переместить») или сменили вид — значок за ней
-      return `${f.key}:${f.point!.join(',')}:${poiIcon(f.tags)}:${p ? `${p.at.join(',')}:${p.z}` : ''}`;
+      return `${f.key}:${f.point!.join(',')}:${poiIcon(f.tags)}:${f.noLevel ? 1 : 0}:${p ? `${p.at.join(',')}:${p.z}` : ''}`;
     }).join(',')}|${namedPoints.map((f) => `${f.key}:${f.tags.ref}:${f.tags.name}`).join(',')}|${labelled.map((f) => `${f.key}:${f.tags.ref}:${f.tags.name}:${f.polygons[0].outer.length}:${f.polygons[0].outer[0]}`).join(',')}`;
     if (sig === this.signature) return;
     this.signature = sig;
@@ -204,10 +209,10 @@ export class IndoorPois {
       const svg = icon(poiIcon(f.tags)!);
       if (!local || !svg) continue;
       const el = document.createElement('div');
-      el.className = 'indoor-poi';
+      el.className = f.noLevel ? 'indoor-poi no-level' : 'indoor-poi';
       el.innerHTML = svg.replace(/<\?xml[^>]*>/, '');
       const t = f.tags;
-      el.title = [t.name ?? t.ref, t.shop ?? t.amenity ?? t.office ?? t.door ?? t.entrance, f.key.replace('#poi', '')].filter(Boolean).join(' · ');
+      el.title = [poiName(t) ?? t.ref, f.noLevel && tr('без level — на всех этажах'), t.shop ?? t.amenity ?? t.office ?? t.door ?? t.entrance, f.key.replace('#poi', '')].filter(Boolean).join(' · ');
       this.root.appendChild(el);
       this.byEl.set(el, f);
       // Значки важнее подписей; вход и лифт — важнее прочих значков
@@ -235,11 +240,12 @@ export class IndoorPois {
       const local = this.layer.focusToLocal(position?.at ?? f.point!);
       if (!local) continue;
       const el = document.createElement('div');
-      el.className = 'indoor-poi indoor-ref';
+      el.className = f.noLevel ? 'indoor-poi indoor-ref no-level' : 'indoor-poi indoor-ref';
       if (f.tags.ref) el.append(Object.assign(document.createElement('b'), { textContent: f.tags.ref }));
-      if (f.tags.ref && f.tags.name) el.append(' ');
-      if (f.tags.name) el.append(f.tags.name);
-      el.title = [f.tags.name, f.tags.ref && `ref=${f.tags.ref}`, f.key].filter(Boolean).join(' · ');
+      const name = poiName(f.tags);
+      if (f.tags.ref && name) el.append(' ');
+      if (name) el.append(name);
+      el.title = [poiName(f.tags), f.noLevel && tr('без level — на всех этажах'), f.tags.ref && `ref=${f.tags.ref}`, f.key].filter(Boolean).join(' · ');
       this.root.appendChild(el);
       this.byEl.set(el, f);
       // Подпись точки — ниже подписей помещений, но выше пустых (площадь у точки нулевая)

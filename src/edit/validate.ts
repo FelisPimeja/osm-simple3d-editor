@@ -484,6 +484,12 @@ export function validateWallPerimeters(features: IndoorFeature[]): Issue[] {
   return out;
 }
 
+/** Заведение узлом внутри здания с поэтажным планом, но без level: на плане оно на каждом этаже (пунктиром). */
+export function validateUnleveledPois(features: IndoorFeature[]): Issue[] {
+  return features.filter((f) => f.kind === 'poi' && f.noLevel && f.point).map((f) => ({ key: f.key, level: 'warning' as const, code: 'indoor-level',
+    text: tr('Нет level: внутри здания с поэтажным планом этаж не указан — на плане объект показан на каждом этаже пунктиром.') }));
+}
+
 export function validateStackedEscalators(features: IndoorFeature[]): Issue[] {
   const out: Issue[] = [];
   for (const f of features) {

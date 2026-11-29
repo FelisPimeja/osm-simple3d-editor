@@ -22,8 +22,10 @@ export interface ShadeSource {
   shape?: { key: string; hull: Hull; top: number };
 }
 
-/** d стеклянной тени: GLASS_D − доля (у обычной −1 − доля); шейдер различает по d < −5. */
-const GLASS_D = -10;
+/** d стеклянной тени: GLASS_D − доля (у обычной −1 − доля); шейдер различает по d < GLASS_D / 2. Доля бывает и
+ * отрицательной (перед дальним краем оболочки) — по модулю не больше FRAC. */
+const GLASS_D = -1000;
+const FRAC = 400;
 /** Насыщенность тени стекла от обычной. */
 export const GLASS_SHADOW = 0.2;
 
@@ -54,20 +56,26 @@ export function shadePart(s: ShadeSource): Float32Array {
     // Иначе засыпанная склоном крыша красила бы тенью рельеф над собой
     const kx = SUN.x / SUN.z, ky = SUN.y / SUN.z, p = s.positions;
     const cast = (x: number, y: number, z: number, above: number, out: number[]) => {
-      if (above <= 1e-6) { out.push(x, y, h(x, y), 0); return; }
+      if (above <= 1e-6) { out.push(x, y, h(x, y), along(x, y)); return; }
       let t = above;
       if (s.height) for (let it = 0; it < 4; it++) t = Math.max(0, 0.5 * t + 0.5 * (z - h(x - kx * t, y - ky * t)));
       const sx = x - kx * t, sy = y - ky * t;
-      out.push(sx, sy, s.height ? h(sx, sy) : z - t, (t > 1e-6 ? Math.min(t * Math.hypot(kx, ky), outside(sx, sy)) : 0) / full);
+      out.push(sx, sy, s.height ? h(sx, sy) : z - t, along(sx, sy));
     };
     const poly: number[] = [], shadow: number[] = [];
     // Полная длина тени объекта — от его высшей точки над землёй: градиент тени — в её долях
     const top = s.shape?.top ?? partTop(p, s.vertices, h);
     const full = Math.max(top, 0.1) * Math.hypot(kx, ky);
-    // Градиент — от контура объекта (выпуклая оболочка его проекции), а не от точки, отбросившей тень: под навесом
-    // и у стен тень сплошная — иначе тени колонн проступали полосами в светлой (дальней) тени высокого навеса
+    // Градиент — линейная функция места: насколько точка дальше по направлению тени, чем дальний край оболочки
+    // объекта. Не от точки, отбросившей тень (тени колонн проступали бы полосами в светлой тени навеса), и не
+    // расстояние до оболочки: оно нелинейно, а d интерполируется по треугольнику — у перекрытых теней двух башен
+    // в одной точке выходили разные значения, и наложение по максимуму давало ступеньку
     const hull = s.shape?.hull ?? hull2d(p, s.vertices);
-    const outside = (x: number, y: number) => distToHull(hull, x, y);
+    const ul = Math.hypot(kx, ky) || 1, ux = -kx / ul, uy = -ky / ul;
+    let edge = -Infinity;
+    for (let j = 0; j < hull.n * 5; j += 5) edge = Math.max(edge, hull.e[j] * ux + hull.e[j + 1] * uy);
+    if (!hull.n) edge = 0;
+    const along = (x: number, y: number) => Math.max(-FRAC, Math.min(FRAC, (x * ux + y * uy - edge) / full));
     for (let i = 0; i < s.vertices * 3; i += 9) {
       poly.length = 0;
       const a = [0, 3, 6].map((k) => p[i + k + 2] - h(p[i + k], p[i + k + 1]));
@@ -267,7 +275,7 @@ export const SHADE_MATERIAL = new THREE.ShaderMaterial({
     ${FADE}
     ${FROM_BUF}
     void main() {
-      bool glass = vD < -5.0;
+      bool glass = vD < ${(GLASS_D / 2).toFixed(1)};
       float v = shadow * gradient(glass ? ${GLASS_D.toFixed(1)} - vD : -1.0 - vD) * fade(vXY) * (glass ? ${GLASS_SHADOW.toFixed(2)} : 1.0);
       gl_FragColor = vec4(fromBuf(v), 1.0);
     }`,

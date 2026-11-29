@@ -21,7 +21,7 @@ test('shadow is cast away from the sun and lies on the ground', () => {
   let maxX = -Infinity, maxY = -Infinity;
   for (let i = 0; i < pos.count; i++) {
     assert.equal(pos.getZ(i), 0);
-    assert.ok(d.getX(i) <= -1);
+    assert.ok(d.getX(i) > -500);
     maxX = Math.max(maxX, pos.getX(i)); maxY = Math.max(maxY, pos.getY(i));
   }
   // Солнце на юго-западе — тень на северо-восток, длина h · горизонталь/вертикаль
@@ -32,7 +32,7 @@ test('shadow is cast away from the sun and lies on the ground', () => {
 test('a building is built once until its ground changes', () => {
   const b = box(10);
   const part = m.shadePart(b);
-  for (let i = 3; i < part.length; i += 4) assert.ok(part[i] <= -1);
+  for (let i = 3; i < part.length; i += 4) assert.ok(part[i] > -500);
   assert.equal(m.shadePart(b), part);
   assert.equal(m.buildShade([]), undefined);
 });
@@ -90,8 +90,9 @@ test('shadow vertices carry their share of the object shadow length for the grad
   let near = 0, far = 0;
   for (let i = 3; i < part.length; i += 4) {
     const dist = -1 - part[i];
-    // Доля полной длины тени — от контура куба: у стен 0, дальше — не больше конца тени
-    if (Math.abs(dist) < 1e-4) near++; else { assert.ok(dist > 0 && dist <= 1 + 1e-3, `${dist}`); far++; }
+    // Доля полной длины тени — за дальним краем куба по направлению тени: до него ≤ 0 (сплошная), дальше — не больше конца тени
+    assert.ok(dist <= 1 + 1e-3, `${dist}`);
+    if (dist <= 1e-4) near++; else far++;
   }
   assert.ok(near > 0 && far > 0);
 });
@@ -103,7 +104,7 @@ test('under a canopy the shadow is solid: the gradient runs from the outline, no
   let under = 0;
   for (let i = 0; i < part.length; i += 4) {
     const x = part[i], y = part[i + 1], dist = -1 - part[i + 3];
-    if (x >= 0 && x <= 10 && y >= 0 && y <= 10) { under++; assert.ok(Math.abs(dist) < 1e-4, `${x}, ${y}: ${dist}`); }
+    if (x >= 0 && x <= 10 && y >= 0 && y <= 10) { under++; assert.ok(dist < 1e-4, `${x}, ${y}: ${dist}`); }
   }
   assert.ok(under > 0);
   assert.equal(m.distToHull(m.hull2d(new Float32Array(p), 6), 15, 5), 5);
@@ -112,7 +113,7 @@ test('under a canopy the shadow is solid: the gradient runs from the outline, no
 test('glass casts a pale shadow: its vertices are marked for the shader', () => {
   const b = box(10);
   const part = m.shadePart({ ...b, positions: b.positions.slice(), glass: [[0, b.vertices]] });
-  for (let i = 3; i < part.length; i += 4) assert.ok(part[i] <= -10 + 1e-6 && part[i] > -12, `${part[i]}`);
+  for (let i = 3; i < part.length; i += 4) assert.ok(part[i] < -500 && part[i] > -1500, `${part[i]}`);
   assert.ok(m.GLASS_SHADOW < 0.5);
 });
 
@@ -123,4 +124,17 @@ test('towers a narrow gap apart share one gradient, far ones keep their own', ()
   assert.ok(a.shape && a.shape.key === near.shape?.key);
   assert.equal(a.shape.top, 30);
   assert.equal(far.shape, undefined);
+});
+
+test('the gradient is linear in place: overlapping shadows of one building agree wherever they meet', () => {
+  const at = (b, dx) => { const p = b.positions.slice(); for (let i = 0; i < p.length; i += 3) p[i] += dx; return { positions: p, vertices: b.vertices }; };
+  const a = box(30), b = at(box(30), 12);
+  m.buildShade([a, b]);
+  // d — одна линейная функция (x, y) у обеих частей
+  const pts = [...m.shadePart(a), ...m.shadePart(b)], rows = [];
+  for (let i = 0; i < pts.length; i += 4) rows.push([pts[i], pts[i + 1], pts[i + 3]]);
+  const [p0] = rows, p1 = rows.find((r) => Math.abs(r[0] - p0[0]) > 1), p2 = rows.find((r) => Math.abs((r[0] - p0[0]) * (p1[1] - p0[1]) - (r[1] - p0[1]) * (p1[0] - p0[0])) > 1);
+  const det = (p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]);
+  const gx = ((p1[2] - p0[2]) * (p2[1] - p0[1]) - (p2[2] - p0[2]) * (p1[1] - p0[1])) / det, gy = ((p2[2] - p0[2]) * (p1[0] - p0[0]) - (p1[2] - p0[2]) * (p2[0] - p0[0])) / det;
+  for (const [x, y, d] of rows) assert.ok(Math.abs(p0[2] + gx * (x - p0[0]) + gy * (y - p0[1]) - d) < 1e-3);
 });

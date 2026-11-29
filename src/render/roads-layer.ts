@@ -109,6 +109,13 @@ export class RoadsLayer implements CustomLayerInterface {
     this.renderer.render(this.scene, this.camera);
   }
 
+  /** Непрозрачное полотно для трафарета теней (BuildingsLayer.shadeOccluders): тени с земли не ложатся на мосты. */
+  shadeOccluders(): { meshes: THREE.Mesh[]; model: THREE.Matrix4 }[] {
+    if (!this.enabled || this.hidden()) return [];
+    const meshes = this.meshes.filter((m) => m.userData.part === 0);
+    return meshes.length ? [{ meshes, model: this.model }] : [];
+  }
+
   setEnabled(on: boolean) {
     this.enabled = on;
     if (!on) this.clear();

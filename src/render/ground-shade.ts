@@ -316,4 +316,7 @@ export const COMPOSITE_MATERIAL = new THREE.ShaderMaterial({
   blendDstAlpha: THREE.OneFactor,
   depthTest: false,
   depthWrite: false,
+  // Включается, когда в трафарете мосты (1): там тень не накладывается
+  stencilWrite: false, stencilRef: 0, stencilFunc: THREE.EqualStencilFunc,
+  stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp, stencilFuncMask: 0xff, stencilWriteMask: 0,
 });

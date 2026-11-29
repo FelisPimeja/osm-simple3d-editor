@@ -1020,6 +1020,18 @@ export class BuildingsLayer implements CustomLayerInterface {
     stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
     stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilWriteMask: 0xff, stencilFuncMask: 0xff,
   })), { frustumCulled: false });
+  /** Поднятое над землёй (полотно мостов) — в трафарет с проверкой глубины: тень с земли под ним не рисуется поверх него. */
+  private readonly shadeOccluderMask = new THREE.ShaderMaterial({
+    vertexShader: `varying float vZ; void main() { vZ = position.z; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+    fragmentShader: `varying float vZ; void main() { if (vZ < 0.5) discard; gl_FragColor = vec4(0.0); }`,
+    colorWrite: false, depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth, side: THREE.DoubleSide,
+    // Полотно уже в буфере глубины — чуть ближе к камере, чтобы пройти проверку по самому себе
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
+    stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilWriteMask: 0xff, stencilFuncMask: 0xff,
+  });
+  /** Что закрывает тени на земле (мосты слоя дорог): меши в локальных метрах (z — над землёй) и их model. */
+  shadeOccluders?: () => { meshes: THREE.Mesh[]; model: THREE.Matrix4 }[];
 
   /** Затенение земли (ground-shade.ts): в буфер меньше холста, затем умножить на карту — до зданий. */
   private renderShade(options: CustomRenderMethodInput) {
@@ -1103,6 +1115,27 @@ export class BuildingsLayer implements CustomLayerInterface {
     };
     renderer.resetState();
     const clearStencil = () => { gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT); };
+    const restoreStencil = () => {
+      clearStencil();
+      (this.map as unknown as { painter?: { frameRenderContext?: { invalidateTileClippingMasks?: () => void } } })
+        .painter?.frameRenderContext?.invalidateTileClippingMasks?.();
+    };
+    // Мосты (слой дорог рисуется раньше) — в трафарет: тень под ними не ложится поверх полотна
+    const occluders = this.shadeOccluders?.() ?? [];
+    const maskOccluders = () => {
+      this.shadeScene.overrideMaterial = this.shadeOccluderMask;
+      for (const o of occluders) {
+        this.shadeCamera.projectionMatrix = main.clone().multiply(o.model);
+        for (const m of o.meshes) {
+          const saved = { parent: m.parent, at: m.parent?.children.indexOf(m) ?? -1 };
+          this.shadeScene.add(m);
+          renderer.render(this.shadeScene, this.shadeCamera);
+          this.shadeScene.remove(m);
+          if (saved.parent) { saved.parent.children.splice(saved.at, 0, m); m.parent = saved.parent; }
+        }
+      }
+      this.shadeScene.overrideMaterial = null;
+    };
     if (direct) {
       // Сначала в буфер размером с холст по максимуму (перекрытия — самое тёмное), затем та же геометрия — на карту
       // с глубиной и трафаретом, цвет — из буфера
@@ -1127,12 +1160,11 @@ export class BuildingsLayer implements CustomLayerInterface {
         renderer.render(this.shadeScene, this.shadeCamera);
         this.shadeScene.remove(this.shadeMask);
       }
+      maskOccluders();
       for (const m of [SHADE_ON_MAP, CAST_ON_MAP]) { m.uniforms.buf.value = buf.texture; m.uniforms.bufTexel.value.set(1 / fw, 1 / fh); }
       drawAll(SHADE_ON_MAP, CAST_ON_MAP);
       // Трафарет — общий с MapLibre (маски тайлов): очистить и попросить нарисовать маски заново
-      clearStencil();
-      (this.map as unknown as { painter?: { frameRenderContext?: { invalidateTileClippingMasks?: () => void } } })
-        .painter?.frameRenderContext?.invalidateTileClippingMasks?.();
+      restoreStencil();
       renderer.resetState();
       return;
     }
@@ -1145,7 +1177,11 @@ export class BuildingsLayer implements CustomLayerInterface {
     COMPOSITE_MATERIAL.uniforms.texel.value.set(1 / w, 1 / h);
     COMPOSITE_MATERIAL.uniforms.blur.value = soft ? 1.5 : 0;
     renderer.resetState();
+    const masked = occluders.length > 0;
+    if (masked) { clearStencil(); maskOccluders(); }
+    COMPOSITE_MATERIAL.stencilWrite = masked;
     renderer.render(this.shadeQuadScene, this.shadeCamera);
+    if (masked) { restoreStencil(); renderer.resetState(); }
   }
 
   /**

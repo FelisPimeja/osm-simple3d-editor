@@ -7,8 +7,12 @@ import { SUN } from './ground-shade';
  * поверхности внутри хотя бы одной призмы — в тени. Граница тени — точная, без текселей.
  * Призма начинается чуть дальше от солнца, чем сам треугольник: грань не затеняет саму себя.
  */
-/** Отступ начала призмы от грани, м: 5 см не хватало точности глубины — у подножия шёл светлый зубчатый шов. */
-const START = 0.5;
+/**
+ * Наибольший отступ начала призмы от грани, м: 5 см на средних зумах не хватало точности глубины — у подножия шёл
+ * светлый зубчатый шов. Отступ сдвигает и тень: на крупных зумах у мелких частей (парапеты мавзолея) она отходила от
+ * объекта. Поэтому он задаётся в шейдере по масштабу — несколько пикселей экрана, не больше этого.
+ */
+export const START = 0.5;
 /** Ниже самой низкой точки группы, м: дно объёмов. */
 const BELOW = 50;
 
@@ -17,7 +21,7 @@ const BELOW = 50;
  * граням) — отдельно: им нужен тот же сдвиг глубины, что у оболочки; боковым граням он вреден — почти вдоль луча
  * зрения сдвиг огромен, и грань перед поверхностью оказывается за ней.
  */
-export function buildVolumes(positions: ArrayLike<number>, ranges: [number, number][]): { caps: Float32Array; sides: Float32Array } {
+export function buildVolumes(positions: ArrayLike<number>, ranges: [number, number][], start = START): { caps: Float32Array; sides: Float32Array } {
   let z0 = Infinity, tris = 0;
   for (const [a, b] of ranges) { tris += (b - a) / 3; for (let v = a; v < b; v++) z0 = Math.min(z0, positions[v * 3 + 2]); }
   z0 -= BELOW;
@@ -34,7 +38,7 @@ export function buildVolumes(positions: ArrayLike<number>, ranges: [number, numb
   for (const [from, to] of ranges) {
     for (let t = from; t + 2 < to; t += 3) {
       for (let i = 0; i < 3; i++) {
-        const x = positions[(t + i) * 3] - SUN.x * START, y = positions[(t + i) * 3 + 1] - SUN.y * START, z = positions[(t + i) * 3 + 2] - SUN.z * START;
+        const x = positions[(t + i) * 3] - SUN.x * start, y = positions[(t + i) * 3 + 1] - SUN.y * start, z = positions[(t + i) * 3 + 2] - SUN.z * start;
         P[i * 3] = x; P[i * 3 + 1] = y; P[i * 3 + 2] = z;
         const d = z - z0;
         P[9 + i * 3] = x - sx * d; P[9 + i * 3 + 1] = y - sy * d; P[9 + i * 3 + 2] = z0;
@@ -55,8 +59,12 @@ export function buildVolumes(positions: ArrayLike<number>, ranges: [number, numb
   return { caps: caps.subarray(0, oc), sides: sides.subarray(0, os) };
 }
 
+/** Отступ призм от граней (от солнца), м — задаётся по масштабу перед проходом объёмов. */
+export const VOLUME_START = { value: START };
+const VOLUME_SUN = { value: new THREE.Vector3(SUN.x, SUN.y, SUN.z) };
 const volumeMaterial = (side: THREE.Side, zFail: THREE.StencilOp, offset: boolean) => new THREE.ShaderMaterial({
-  vertexShader: 'void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+  uniforms: { start: VOLUME_START, sun: VOLUME_SUN },
+  vertexShader: 'uniform float start; uniform vec3 sun; void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position - sun * start, 1.0); }',
   fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }',
   side, colorWrite: false, depthWrite: false, depthTest: true,
   // Оболочка рисуется со сдвигом глубины (1, 1) — крышкам тот же, иначе крышка в 5 см под гранью оказывается перед ней

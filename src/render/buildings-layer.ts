@@ -16,7 +16,7 @@ import { estimatedPartLevels, generateWindows, partWindowSize, wantsGeneratedWin
 const entranceNiches = (() => { try { return localStorage.getItem('entranceNiches') !== '0'; } catch { return true; } })();
 import * as THREE from 'three';
 import { SunShadow, SUN_SHADOW, sunShadowShader, SUN_SHADOW_ZOOM, SUN_SHADOW_FULL_ZOOM, HULL_POINTS } from './sun-shadow';
-import { buildVolumes, VOLUME_MATERIALS, stencilTest, depthClamp, awayFromSun } from './shadow-volumes';
+import { buildVolumes, VOLUME_MATERIALS, VOLUME_START, START, stencilTest, depthClamp, awayFromSun } from './shadow-volumes';
 import { CONTRAST, lit, setContrastLight, toneMapping } from './look';
 import polygonClipping, { type MultiPolygon as ClipMulti } from 'polygon-clipping';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
@@ -1300,7 +1300,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const t of back) { isBack[t] = 1; for (let j = 0; j < 9; j++) away.push(p[t * 9 + j]); tops.push(h, h, h); objs.push(obj, obj, obj); }
       for (let t = 0; t < isBack.length; t++) if (!isBack[t]) for (let j = 0; j < 9; j++) lit.push(p[t * 9 + j]);
     });
-    const built = timed('теневые объёмы', () => buildVolumes(lit, [[0, lit.length / 3]]));
+    const built = timed('теневые объёмы', () => buildVolumes(lit, [[0, lit.length / 3]], 0));
     const mesh = (a: Float32Array) => { const vg = new THREE.BufferGeometry(); vg.setAttribute('position', new THREE.BufferAttribute(a, 3)); return new THREE.Mesh(vg); };
     const caps = mesh(built.caps), sides = mesh(built.sides), occluder = mesh(new Float32Array(away));
     occluder.geometry.setAttribute('shadeTop', new THREE.BufferAttribute(new Float32Array(tops), 1));
@@ -1330,6 +1330,9 @@ export class BuildingsLayer implements CustomLayerInterface {
       g.mesh.material = DEPTH_ONLY_MATERIAL;
       try { renderer.render(g.mesh, g.camera); } finally { g.mesh.material = was; }
     }
+    // Отступ призм — 3 пикселя у центра экрана, не больше START
+    const c = this.map!.getCenter(), mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** this.map!.getZoom());
+    VOLUME_START.value = Math.min(START, 3 * mpp);
     const clamp = depthClamp(gl as WebGL2RenderingContext)!;
     gl.enable(clamp.DEPTH_CLAMP_EXT);
     try { for (const g of groups) {

@@ -250,10 +250,13 @@ export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms
     // длины (самая бледная), не полная тень: иначе по краю шли тёмные зубцы текселей
     float sunShade(vec3 p) {
       float f = layersF(p.xy, p.z);
-      for (int i = 0; i < 8 && f > 1e8; i++) {
-        vec2 o = vec2(i == 0 ? 1.0 : i == 1 ? -1.0 : i == 4 || i == 6 ? 1.0 : i == 5 || i == 7 ? -1.0 : 0.0,
-                      i == 2 ? 1.0 : i == 3 ? -1.0 : i == 4 || i == 5 ? 1.0 : i == 6 || i == 7 ? -1.0 : 0.0);
-        f = layersF(p.xy + o * sunTexel, p.z);
+      // Кольцами до 4 текселей: на крупных зумах край тени мелкой части (парапет мавзолея) шире текселя, и
+      // с одним кольцом у края шли светлые зубцы
+      for (int i = 0; i < 32 && f > 1e8; i++) {
+        int d = i - (i / 8) * 8;
+        vec2 o = vec2(d == 0 ? 1.0 : d == 1 ? -1.0 : d == 4 || d == 6 ? 1.0 : d == 5 || d == 7 ? -1.0 : 0.0,
+                      d == 2 ? 1.0 : d == 3 ? -1.0 : d == 4 || d == 5 ? 1.0 : d == 6 || d == 7 ? -1.0 : 0.0);
+        f = layersF(p.xy + o * float(i / 8 + 1) * sunTexel, p.z);
       }
       if (f > 1e8) f = shadeGradLen;
       return shadeShadow * (1.0 - shadeGrad * clamp(f / shadeGradLen, 0.0, 1.0));

@@ -553,6 +553,9 @@ export class OverpassTiles {
   }
 
   private isStale(e: Extract<Entry, { state: 'ready' }>): boolean {
+    // Слой JOSM обновляется по изменению слоя (refreshJosm), а не по возрасту. Его тайлы без woodRels иначе
+    // признавались устаревшими всегда: перезагрузка отвечает сразу, и цикл в микрозадачах вешал страницу
+    if (this.source?.josm) return false;
     const now = Date.now();
     // Тайл из кеша старого формата (без полос дорог и водотоков для леса, без списка чужих лесов) — перекачать
     const old = now - e.fetchedAt > MAX_AGE_MS || (this.roadsWanted && !e.roads && !e.partial) || (!!e.trees && (!e.trees.clear || !e.trees.woodRels));

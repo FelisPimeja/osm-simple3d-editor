@@ -16839,7 +16839,9 @@ function bundleIssues(list: Issue[]): Issue[] {
   const byKind = new Map<string, Issue[]>();
   for (const i of list) { const id = issueKind(i).id; (byKind.get(id) ?? byKind.set(id, []).get(id)!).push(i); }
   const kinds = [...byKind.values()];
-  return [...kinds.filter((k) => k.length > 1), ...kinds.filter((k) => k.length === 1)].flat();
+  // Исправления состава здания — над группами
+  const lead = (k: Issue[]) => k.some((i) => i.fix?.addPart || i.fix?.createRelation);
+  return [...kinds.filter(lead), ...kinds.filter((k) => !lead(k) && k.length > 1), ...kinds.filter((k) => !lead(k) && k.length === 1)].flat();
 }
 /** Развёрнутые группы одного вида (по id вида): список пересобирается, раскрытое не схлопываем. */
 const openIssueBundles = new Set<string>();
@@ -16886,7 +16888,10 @@ function renderIssues() {
   const errors = currentIssues.filter((i) => i.level === 'error').length;
   const warnings = currentIssues.length - errors;
   issuesCount.textContent = `(${[errors ? tr('ошибок {n}', { n: errors }) : '', warnings || !errors ? tr('предупреждений {n}', { n: warnings }) : ''].filter(Boolean).join(', ')})`;
-  const sorted = (list: Issue[]) => [...list].sort((a, b) => (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
+  // Исправления состава здания (недостающие части, отношение) — первыми: правки высот контура до них дали бы
+  // новым частям неверную высоту
+  const first = (i: Issue) => (i.fix?.addPart || i.fix?.createRelation ? 0 : 1);
+  const sorted = (list: Issue[]) => [...list].sort((a, b) => first(a) - first(b) || (a.level === b.level ? 0 : a.level === 'error' ? -1 : 1));
   const mapGroups = new Map<string, Issue[]>();
   if (!focus) for (const issue of currentIssues) {
     const key = issueBuildingKey(issue);

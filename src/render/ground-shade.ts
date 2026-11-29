@@ -294,8 +294,8 @@ export const SHADE_MATERIAL = new THREE.ShaderMaterial({
  * На рельефе (onBase = 1) земля — плоскость на отметке основания объекта.
  */
 export const CAST_MATERIAL = new THREE.ShaderMaterial({
-  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, top: { value: 1 }, height: { value: 0 }, k: { value: new THREE.Vector2(SUN.x / SUN.z, SUN.y / SUN.z) }, center: { value: new THREE.Vector2() }, radius: { value: 1e9 }, onBase: { value: 0 }, groundZ: { value: 0 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
-  vertexShader: `uniform vec2 k; uniform float onBase; uniform float groundZ; uniform float top; uniform float height; varying vec2 vXY; varying float vDist;
+  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, top: { value: 1 }, height: { value: 0 }, k: { value: new THREE.Vector2(SUN.x / SUN.z, SUN.y / SUN.z) }, center: { value: new THREE.Vector2() }, radius: { value: 1e9 }, onBase: { value: 0 }, groundZ: { value: 0 }, lift: { value: -0.05 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
+  vertexShader: `uniform vec2 k; uniform float onBase; uniform float groundZ; uniform float top; uniform float height; varying vec2 vXY; varying float vDist; varying float vUp;
     ${TO_EYE}
     void main() {
       vec4 w = vec4(position, 1.0), o = vec4(0.0, 0.0, groundZ, 1.0), t = vec4(0.0, 0.0, top, 1.0);
@@ -307,7 +307,9 @@ export const CAST_MATERIAL = new THREE.ShaderMaterial({
       float full = height > 0.0 ? height : max(t.z - o.z, 0.1);
       // Земля — z = 0, а на рельефе — отметка основания объекта (начало его координат: дерево, модель)
       float base = onBase * o.z;
-      float up = max(w.z - base, 0.0);
+      // Ниже земли (съезд в выемку, тоннель) и ниже lift — не тень: такие грани сплющились бы на землю тёмным пятном
+      vUp = w.z - base;
+      float up = max(vUp, 0.0);
       vDist = up / full;
       w.xy -= k * up;
       w.z = base;
@@ -315,12 +317,12 @@ export const CAST_MATERIAL = new THREE.ShaderMaterial({
       vXY = w.xy;
       gl_Position = projectionMatrix * viewMatrix * w;
     }`,
-  fragmentShader: `uniform float shadow; uniform vec2 center; uniform float radius; varying vec2 vXY; varying float vDist;
+  fragmentShader: `uniform float shadow; uniform vec2 center; uniform float radius; uniform float lift; varying vec2 vXY; varying float vDist; varying float vUp;
     uniform float grad; uniform float gradLen;
     float gradient(float dist) { return 1.0 - grad * clamp(dist / gradLen, 0.0, 1.0); }
     ${FADE}
     ${FROM_BUF}
-    void main() { float v = shadow * gradient(vDist) * fade(vXY); gl_FragColor = vec4(fromBuf(v), 1.0); }`,
+    void main() { if (vUp < lift) discard; float v = shadow * gradient(vDist) * fade(vXY); gl_FragColor = vec4(fromBuf(v), 1.0); }`,
   blending: THREE.CustomBlending,
   blendEquation: THREE.MaxEquation,
   blendSrc: THREE.OneFactor,
@@ -335,7 +337,8 @@ export const CAST_MATERIAL = new THREE.ShaderMaterial({
  * в его собственных координатах земля: у кроны дерева начало — низ кроны, а земля ниже (на рельефе тень — на ней).
  */
 /** groundZ — земля, top — верх объекта (в координатах экземпляра); height — высота объекта, м (вместо top). */
-export interface ShadeCasters { objects: THREE.Object3D[]; model: THREE.Matrix4; groundZ?: number; top?: number; height?: number }
+/** lift — ниже этой высоты над землёй, м, тени нет (у мостов — подходы у самой земли: их тень лежала бы пятном рядом). */
+export interface ShadeCasters { objects: THREE.Object3D[]; model: THREE.Matrix4; groundZ?: number; top?: number; height?: number; lift?: number }
 
 /**
  * Те же материалы — прямо на карту, с проверкой глубины (рельеф: бровка перед тенью её закрывает): цвет карты

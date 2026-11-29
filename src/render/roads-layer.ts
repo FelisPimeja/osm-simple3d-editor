@@ -14,8 +14,13 @@ const HIGHLIGHT = new THREE.Color('#97beff');
 const MONO = new THREE.Color('#ffffff');
 const GLASS_MONO = new THREE.Color('#bfe3e6');
 
-/** Высота объекта для градиента тени мостов, м. */
-const BRIDGE_SHADE_HEIGHT = 10;
+/**
+ * Высота для градиента тени мостов, м. Градиент от высоты над землёй давал тени низкого съезда полную темноту, а эстакады
+ * над ним — светлую: рядом тёмное и светлое пятно. Малая высота — тень полотна выше неё ровная, как у дальней тени.
+ */
+const BRIDGE_SHADE_HEIGHT = 1;
+/** Полотно ниже этого над землёй, м, тени не даёт: подходы у земли и их низ дают тёмные пятна рядом с дорогой. */
+const BRIDGE_SHADE_LIFT = 1;
 
 let worker: Worker | undefined;
 let nextJob = 1;
@@ -121,13 +126,12 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   /**
-   * Тень на земле: непрозрачное полотно мостов и развязок (тоннели — стекло — без тени). Высота для градиента — типичная
-   * высота моста: тень от полотна на 5–10 м почти не светлеет, как и тень невысокого здания.
+   * Тень на земле: непрозрачное полотно мостов и развязок (тоннели — стекло — без тени).
    */
   shadowCasters(): ShadeCasters[] {
     if (!this.enabled || this.hidden()) return [];
     const objects = this.meshes.filter((m) => m.userData.part === 0);
-    return objects.length ? [{ objects, model: this.model, height: BRIDGE_SHADE_HEIGHT }] : [];
+    return objects.length ? [{ objects, model: this.model, height: BRIDGE_SHADE_HEIGHT, lift: BRIDGE_SHADE_LIFT }] : [];
   }
 
   setEnabled(on: boolean) {

@@ -5,6 +5,7 @@ import type { LonLat } from '../osm/model';
 import { isBridge, isTunnel, roadLevel, type RoadWay } from '../osm/roads';
 import { timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
+import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
 import { buildRoadMesh, type Obstacle, type RoadMeshData, type RoadPart } from './road-geometry';
 
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
@@ -21,6 +22,16 @@ const GLASS_MONO = new THREE.Color('#bfe3e6');
 const BRIDGE_SHADE_HEIGHT = 1e6;
 /** Полотно ниже этого над землёй, м, тени не даёт: подходы у земли и их низ дают тёмные пятна рядом с дорогой. */
 const BRIDGE_SHADE_LIFT = 1;
+
+/**
+ * Полотно в тени другого (развязка в несколько уровней): поверх — затемнение там, где трафарет теневых объёмов ≠ 0.
+ * Глубина — та же, что у полотна (Equal), поэтому ложится только на него.
+ */
+const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
+  stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0,
+  stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp });
+/** Объёмы строим от верха полотна выше этого над землёй, м: подходы у земли на нижние уровни тень не бросают. */
+const DECK_CAST_LIFT = 1;
 
 let worker: Worker | undefined;
 let nextJob = 1;
@@ -116,6 +127,50 @@ export class RoadsLayer implements CustomLayerInterface {
     this.renderer.resetState();
     toneMapping(this.renderer);
     this.renderer.render(this.scene, this.camera);
+    this.deckShadows(_gl);
+  }
+
+  /** Теневые объёмы верха полотна (по сборке). */
+  private volumes?: { caps: THREE.Mesh; sides: THREE.Mesh };
+  /**
+   * Тени полотна на полотно: глубина уже записана отрисовкой; объёмы верха полотна — в трафарет (z-fail, как у
+   * зданий), затем полотно ещё раз — затемнение там, где трафарет ≠ 0. Трафарет общий с MapLibre — после очистить.
+   */
+  private deckShadows(gl: WebGL2RenderingContext) {
+    const v = this.volumes, solid = this.meshes.find((m) => m.userData.part === 0), renderer = this.renderer!;
+    const clamp = depthClamp(gl);
+    if (!v || !solid || !clamp || !this.map) return;
+    const c = this.map.getCenter(), mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** this.map.getZoom());
+    VOLUME_START.value = Math.min(START, 3 * mpp);
+    renderer.resetState();
+    gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
+    gl.enable(clamp.DEPTH_CLAMP_EXT);
+    try { for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { v[part].material = m; renderer.render(v[part], this.camera); } } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
+    const was = solid.material;
+    solid.material = DECK_SHADE;
+    try { renderer.render(solid, this.camera); } finally { solid.material = was; }
+    renderer.resetState();
+    gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
+    (this.map as unknown as { painter?: { frameRenderContext?: { invalidateTileClippingMasks?: () => void } } })
+      .painter?.frameRenderContext?.invalidateTileClippingMasks?.();
+  }
+
+  /** Объёмы от треугольников верха полотна (почти горизонтальные, выше DECK_CAST_LIFT). */
+  private buildDeckVolumes(pos: Float32Array) {
+    const top: number[] = [];
+    for (let i = 0; i < pos.length; i += 9) {
+      if (Math.min(pos[i + 2], pos[i + 5], pos[i + 8]) < DECK_CAST_LIFT) continue;
+      const ux = pos[i + 3] - pos[i], uy = pos[i + 4] - pos[i + 1], uz = pos[i + 5] - pos[i + 2];
+      const vx = pos[i + 6] - pos[i], vy = pos[i + 7] - pos[i + 1], vz = pos[i + 8] - pos[i + 2];
+      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+      // Верх и низ полотна; стены — нет (их тень почти вся под полотном)
+      if (Math.abs(nz) < 0.7 * Math.hypot(nx, ny, nz)) continue;
+      for (let k = 0; k < 9; k++) top.push(pos[i + k]);
+    }
+    if (!top.length) return;
+    const built = buildVolumes(top, [[0, top.length / 3]], 0);
+    const mesh = (a: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g); m.frustumCulled = false; return m; };
+    this.volumes = { caps: mesh(built.caps), sides: mesh(built.sides) };
   }
 
   /** Непрозрачное полотно для трафарета теней (BuildingsLayer.shadeOccluders): тени с земли не ложатся на мосты. */
@@ -237,6 +292,7 @@ export class RoadsLayer implements CustomLayerInterface {
       this.meshes.push(mesh);
       this.scene.add(mesh);
     }
+    if (data.solid.positions.length) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
     this.paint();
     this.onBuilt?.();
   }
@@ -281,6 +337,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   private clearMeshes() {
     for (const mesh of this.meshes) { mesh.geometry.dispose(); this.scene.remove(mesh); }
+    if (this.volumes) { this.volumes.caps.geometry.dispose(); this.volumes.sides.geometry.dispose(); this.volumes = undefined; }
     this.meshes = [];
     this.parts = [];
     this.ways = [];

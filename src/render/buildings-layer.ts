@@ -276,6 +276,11 @@ const OPEN_ROOF_MATERIAL = new THREE.MeshLambertMaterial({ vertexColors: true, s
 /** Забор внутри (barrier=fence, не перила и не стекло) — полупрозрачный, как сетчатые заборы снаружи. */
 const INDOOR_FENCE_MATERIAL = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.6, depthWrite: false });
 const INDOOR_SLAB_MATERIAL = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+/**
+ * Низ перекрытия (потолок нижнего этажа) — дальше по глубине: он лишь на толщину плиты ниже пола, и в аксонометрии
+ * (камера очень далеко) буфер глубины их не различал — низ, нарисованный позже, белил полы помещений.
+ */
+const INDOOR_SLAB_UNDERSIDE_MATERIAL = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 4, polygonOffsetUnits: 16 });
 const INDOOR_VOID_EDGE = new THREE.LineBasicMaterial({ color: 0x57534e });
 const ESCALATOR_BELT = new THREE.MeshLambertMaterial({ color: 0xb0b6ba, side: THREE.DoubleSide });
 const ESCALATOR_SIDE = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide });
@@ -3149,7 +3154,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.Float32BufferAttribute(under, 3));
         geo.computeVertexNormals();
-        const mesh = decor(new THREE.Mesh(geo, INDOOR_SLAB_MATERIAL));
+        const mesh = decor(new THREE.Mesh(geo, INDOOR_SLAB_UNDERSIDE_MATERIAL));
         mesh.name = 'indoor-slab-underside';
         mesh.frustumCulled = false;
         root.add(mesh);

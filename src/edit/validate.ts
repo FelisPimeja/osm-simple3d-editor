@@ -104,6 +104,8 @@ export function partGround(tags: Record<string, string>): 'raised' | 'undergroun
 }
 
 /** Разрыв между отдельными корпусами, после которого предлагаем проверить принадлежность, м. */
+/** Часть, лежащая в контуре здания на эту долю площади, — не удалённая. */
+const REMOTE_INSIDE = 0.9;
 const REMOTE_PART_GAP = 20;
 /**
  * Дубликат объёма: две части совпадают по высоте (общий интервал — от этой доли большего) и в плане (DUPLICATE_PLAN). Просто пересечения не ищем: башня с min_height=0 внутри основания —
@@ -741,11 +743,15 @@ export function validateBuilding(g: BuildingGroup, features: Feature3D[]): Issue
       clusters.push(cluster);
     }
     if (clusters.length > 1) {
+      const om = outline && !broken.has(outline.key) ? multi(outline) : undefined;
+      const inOutline = (f: Feature3D) => !!om && (safe(() => multiArea(polygonClipping.intersection(multi(f), om))) ?? 0) >= multiArea(multi(f)) * REMOTE_INSIDE;
       const main = clusters.reduce((best, cluster) => cluster.reduce((sum, i) => sum + boxes[i].area, 0) > best.reduce((sum, i) => sum + boxes[i].area, 0) ? cluster : best);
       for (const cluster of clusters) {
         if (cluster === main) continue;
         for (const i of cluster) {
           const f = solidParts[i];
+          // Часть внутри контура здания — его часть, как бы далеко ни стояли остальные (две башни на одном подиуме)
+          if (inOutline(f)) continue;
           const distance = Math.min(...main.map((j) => gap(boxes[i], boxes[j])));
           const standalone = !g.members.some((key, j) => key === f.key && g.roles[j] === 'outline');
           out.push({ key: f.key, level: 'warning', code: 'remote-part',

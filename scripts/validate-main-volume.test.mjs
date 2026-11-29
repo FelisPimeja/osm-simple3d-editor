@@ -88,3 +88,10 @@ test('ground parts splitting the outline get one main volume part per piece', ()
   assert.equal(fix?.pieces.length, 2);
   assert.equal(fix.tags.height, '30');
 });
+
+test('parts far apart but inside the outline are not remote; one outside it is', () => {
+  const remote = (issues) => issues.filter((i) => i.code === 'remote-part').map((i) => i.key);
+  const parts = [{ tags: { height: '30' }, poly: sq(0, 0, 0.5e-4, 0.5e-4, 100) }, { tags: { height: '30' }, poly: sq(3.5e-4, 3.5e-4, 4e-4, 4e-4, 200) }];
+  assert.deepEqual(remote(B(parts)), []);
+  assert.deepEqual(remote(B([...parts.slice(0, 1), { tags: { height: '30' }, poly: sq(9e-4, 9e-4, 9.5e-4, 9.5e-4, 200) }])), ['way/3']);
+});

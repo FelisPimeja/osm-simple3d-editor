@@ -908,7 +908,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // (при широком зазоре — по середине настила между ними)
   const isRoad = (wi: number) => !PATHS.has(ways[wi].tags.highway) && !isRailTags(ways[wi].tags);
   const wayEdges = new Map<number, number[]>();
-  const dividerAt = new Map<string, { p: number[][]; lo: number; hi: number }>();
+  const dividerAt = new Map<string, { p: number[][]; own: number; opp: number; hi: number }>();
   edges.forEach((g, gi) => { const l = wayEdges.get(g.way); if (l) l.push(gi); else wayEdges.set(g.way, [gi]); });
   // Встречные пути каждого пути (соседи его отрезков по любую сторону)
   const opposite = new Map<number, Set<number>>();
@@ -953,7 +953,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const w = DIVIDER_W_M / 2 / half;
         // Высота — по обоим полотнам: встречные ленты на уклоне бывают чуть разной высоты, а куски бортика строятся то от
         // одной, то от другой — по высоте своей ленты они шли ступеньками. Низ — по нижней, верх — над верхней
-        const r = { p: [[c[0] + lx * w, c[1] + ly * w], [c[0] - lx * w, c[1] - ly * w]], lo: Math.min(height[v], hOpp), hi: Math.max(height[v], hOpp) + DIVIDER_H_M };
+        const r = { p: [[c[0] + lx * w, c[1] + ly * w], [c[0] - lx * w, c[1] - ly * w]], own: height[v], opp: hOpp, hi: Math.max(height[v], hOpp) + DIVIDER_H_M };
         // Соседние куски в общей вершине — ровно в одной точке: иначе вершины не сливаются и на стыке рисуется ребро
         dividerAt.set(key, r);
         return r;
@@ -961,8 +961,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const A = along(e.a), B = along(e.b);
       const [a1, a2] = A.p, [b1, b2] = B.p;
       quad(solid, solidC, PARAPET, [a1[0], a1[1], A.hi], [b1[0], b1[1], B.hi], [b2[0], b2[1], B.hi], [a2[0], a2[1], A.hi]);
-      quad(solid, solidC, PARAPET, [a1[0], a1[1], A.lo], [b1[0], b1[1], B.lo], [b1[0], b1[1], B.hi], [a1[0], a1[1], A.hi]);
-      quad(solid, solidC, PARAPET, [a2[0], a2[1], A.lo], [b2[0], b2[1], B.lo], [b2[0], b2[1], B.hi], [a2[0], a2[1], A.hi]);
+      // Каждая сторона — от своей ленты: от нижней из двух основание уходило под верхнюю ленту, и его ребро рвалось.
+      // Сторона 1 (+left) смотрит на ленту за разделителем (sign > 0 — встречную), сторона 2 — на другую
+      const lo1 = (r: typeof A) => (sign > 0 ? r.opp : r.own), lo2 = (r: typeof A) => (sign > 0 ? r.own : r.opp);
+      quad(solid, solidC, PARAPET, [a1[0], a1[1], lo1(A)], [b1[0], b1[1], lo1(B)], [b1[0], b1[1], B.hi], [a1[0], a1[1], A.hi]);
+      quad(solid, solidC, PARAPET, [a2[0], a2[1], lo2(A)], [b2[0], b2[1], lo2(B)], [b2[0], b2[1], B.hi], [a2[0], a2[1], A.hi]);
     }
   });
 

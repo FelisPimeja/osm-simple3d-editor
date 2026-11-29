@@ -132,6 +132,8 @@ export class RoadsLayer implements CustomLayerInterface {
 
   /** Теневые объёмы верха полотна (по сборке). */
   private volumes?: { caps: THREE.Mesh; sides: THREE.Mesh };
+  /** Чужие теневые объёмы (здания): их тень тоже ложится на полотно. */
+  otherVolumes?: () => { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 }[];
   /**
    * Тени полотна на полотно: глубина уже записана отрисовкой; объёмы верха полотна — в трафарет (z-fail, как у
    * зданий), затем полотно ещё раз — затемнение там, где трафарет ≠ 0. Трафарет общий с MapLibre — после очистить.
@@ -139,13 +141,20 @@ export class RoadsLayer implements CustomLayerInterface {
   private deckShadows(gl: WebGL2RenderingContext) {
     const v = this.volumes, solid = this.meshes.find((m) => m.userData.part === 0), renderer = this.renderer!;
     const clamp = depthClamp(gl);
-    if (!v || !solid || !clamp || !this.map) return;
+    const others = this.otherVolumes?.() ?? [];
+    if ((!v && !others.length) || !solid || !clamp || !this.map) return;
     const c = this.map.getCenter(), mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** this.map.getZoom());
     VOLUME_START.value = Math.min(START, 3 * mpp);
     renderer.resetState();
     gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
     gl.enable(clamp.DEPTH_CLAMP_EXT);
-    try { for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { v[part].material = m; renderer.render(v[part], this.camera); } } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
+    const cam = new THREE.Camera(), main = this.camera.projectionMatrix.clone().multiply(this.model.clone().invert());
+    try {
+      for (const o of [...(v ? [{ ...v, model: this.model }] : []), ...others]) {
+        cam.projectionMatrix = main.clone().multiply(o.model);
+        for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { o[part].material = m; renderer.render(o[part], cam); }
+      }
+    } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
     const was = solid.material;
     solid.material = DECK_SHADE;
     try { renderer.render(solid, this.camera); } finally { solid.material = was; }

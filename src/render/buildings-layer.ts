@@ -631,6 +631,11 @@ THIN_MATERIAL.polygonOffsetFactor = -1;
 THIN_MATERIAL.polygonOffsetUnits = -4;
 /** Режим контуров: грани только пишут глубину — рёбра за ними скрыты, а самих граней не видно. */
 const DEPTH_ONLY_MATERIAL = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+/** Деревья в тени зданий: их глубина — в трафарет теней (до объёмов), после отрисовки — затемнение, где трафарет ≠ 0. */
+const TREE_DEPTH_MATERIAL = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide });
+const TREE_SHADE_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
+  stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0,
+  stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp });
 /**
  * Пол выбранного этажа (м сцены). Горизонтальные грани оболочки выше него и ниже среза — крыши частей внутри
  * этажа (relation/21547936: часть 6 м при этаже 3.5–7 м) — не рисуются: иначе накрывают план крышкой.
@@ -1333,6 +1338,16 @@ export class BuildingsLayer implements CustomLayerInterface {
       g.mesh.material = DEPTH_ONLY_MATERIAL;
       try { renderer.render(g.mesh, g.camera); } finally { g.mesh.material = was; }
     }
+    // Деревья — тоже приёмники теней: их глубина до объёмов
+    if (!this.focused && this.graphics.trees !== false) {
+      const height = gl.drawingBufferHeight;
+      for (const t of this.trees.values()) {
+        t.camera.projectionMatrix = main.clone().multiply(t.model);
+        if (!t.prepare(height)) continue;
+        t.scene.overrideMaterial = TREE_DEPTH_MATERIAL;
+        try { renderer.render(t.scene, t.camera); } finally { t.scene.overrideMaterial = null; }
+      }
+    }
     // Отступ призм — 3 пикселя у центра экрана, не больше START
     const c = this.map!.getCenter(), mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** this.map!.getZoom());
     VOLUME_START.value = Math.min(START, 3 * mpp);
@@ -1350,6 +1365,13 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { v[part].material = m; renderer.render(v[part], this.shadeCamera); }
     } } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
     return out;
+  }
+  /** Теневые объёмы зданий (с их матрицами) — для теней зданий на полотне мостов. */
+  volumesForOthers(): { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 }[] {
+    if (!this.renderer || this.sunShadowMode() !== 'volumes') return [];
+    const groups = [...this.activeGroups()];
+    if (!this.sunShadowsWanted(groups.length)) return [];
+    return groups.flatMap((g) => { const v = g.mesh ? this.shadowVolumes(g) : undefined; return v ? [{ caps: v.caps, sides: v.sides, model: g.model }] : []; });
   }
   /** Карта глубины от солнца для теней зданий на здания. */
   private readonly sunShadow = new SunShadow();
@@ -1550,6 +1572,10 @@ export class BuildingsLayer implements CustomLayerInterface {
         this.resetState();
         renderer.render(t.scene, t.camera);
         triangles += renderer.info.render.triangles;
+        if (shaded?.size) {
+          t.scene.overrideMaterial = TREE_SHADE_MATERIAL;
+          try { renderer.render(t.scene, t.camera); } finally { t.scene.overrideMaterial = null; }
+        }
       }
     }
     if (pass !== 'wire-lines' && this.drawLate) { this.resetState(); triangles += this.drawLate(renderer, main, this.lastMain); }

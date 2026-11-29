@@ -972,6 +972,7 @@ overpassLayer.drawLate = (renderer, main, plain) => modelsLayer.draw(renderer, m
 // Ограждения на рельефе поднимаются повершинно — плоскости их основания нет, тень от них там не рисуем
 overpassLayer.shadeExtra = () => [...(gfx.barriers && !terrainShown ? [barriersLayer.shadowCasters()] : []), ...(terrainShown ? [] : roadsLayer.shadowCasters()), ...modelsLayer.shadowCasters()];
 overpassLayer.shadeOccluders = () => roadsLayer.shadeOccluders();
+roadsLayer.otherVolumes = () => overpassLayer.volumesForOthers();
 overpassLayer.shadeVolumes = () => { const v = roadsLayer.shadowVolumes(); return v ? [v] : []; };
 overpassLayer.shadeDraped = () => { const m = gfx.barriers && terrainShown ? barriersLayer.shadeDraped() : undefined; return m ? [m] : []; };
 // Глубина MapLibre без сжатия: рядом мосты (их глубина — MapLibre) или рельеф (склон перед зданием должен его закрывать)

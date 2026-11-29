@@ -16,9 +16,11 @@ export const SUN_LAYERS = 4;
 /** Номер части в карте — двумя половинками (half float точен до 2048). */
 const ID_SPLIT = 1024;
 /** Мельче этого зума тени на соседях не видны — карту не строим. */
-export const SUN_SHADOW_ZOOM = 15.5;
+export const SUN_SHADOW_ZOOM = 14;
+/** К этому зуму тени на соседях — полной насыщенности; от SUN_SHADOW_ZOOM проявляются плавно (без скачка включения). */
+export const SUN_SHADOW_FULL_ZOOM = 15.5;
 /** Полуразмер карты, м: от и до — по охвату экрана. */
-const R_MIN = 120, R_MAX = 900;
+const R_MIN = 120, R_MAX = 2500;
 /** Сдвиг точки выборки вдоль нормали, м — против «акне» на освещённых гранях. */
 const NORMAL_BIAS = 0.25;
 /** Вершин оболочки части в текстуре (больше — прореживаются: оболочка чуть внутри). */
@@ -31,6 +33,8 @@ export const SUN_SHADOW = {
   on: { value: 0 },
   /** Насыщенность и градиент — те же, что у теней на земле (CONTRAST). */
   shadow: { value: 0.65 }, grad: { value: 0 }, gradLen: { value: 1 },
+  /** Доля проявления по зуму (0 на SUN_SHADOW_ZOOM, 1 на SUN_SHADOW_FULL_ZOOM). */
+  fade: { value: 1 },
   /** Слои карты: глубина и (высота части над землёй, высота поверхности, номер части — старшая и младшая половины). */
   maps: Array.from({ length: SUN_LAYERS }, () => ({ value: null as THREE.Texture | null })),
   infos: Array.from({ length: SUN_LAYERS }, () => ({ value: null as THREE.Texture | null })),
@@ -181,6 +185,7 @@ export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms
   shader.uniforms.shadeShadow = SUN_SHADOW.shadow;
   shader.uniforms.shadeGrad = SUN_SHADOW.grad;
   shader.uniforms.shadeGradLen = SUN_SHADOW.gradLen;
+  shader.uniforms.sunFade = SUN_SHADOW.fade;
   shader.uniforms.sunHulls = SUN_SHADOW.hulls;
   shader.uniforms.sunFrame = SUN_SHADOW.frame;
   const sun = `vec3(${SUN.x.toFixed(5)}, ${SUN.y.toFixed(5)}, ${SUN.z.toFixed(5)})`;
@@ -190,14 +195,14 @@ export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms
   // рассеянный свет неба, и тень на них почти пропадала рядом с тёмной на земле
   const shade = (v: string) => `{ float w = clamp(4.0 * dot(reflectedLight.directDiffuse, vec3(1.0))
         / max(dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(1.0)), 1e-4), 0.0, 1.0);
-      sunShadeMul = 1.0 - (${v}) * w; }`;
+      sunShadeMul = 1.0 - (${v}) * w * sunFade; }`;
   shader.vertexShader = 'uniform mat4 sunMatrix;\nuniform mat4 sunFrame;\nvarying vec4 vSunPos;\nvarying float vSunZ;\nvarying vec2 vSunXY;\n' + shader.vertexShader.replace('#include <begin_vertex>',
     `#include <begin_vertex>
   { vec3 n = normalize(normal); n *= sign(dot(n, ${sun}) + 1e-6);
     vSunPos = sunMatrix * vec4(position + n * ${NORMAL_BIAS.toFixed(2)}, 1.0); vSunZ = position.z; vSunXY = (sunFrame * vec4(position, 1.0)).xy; }`);
   shader.fragmentShader = `uniform float sunOn; uniform float sunTexel;
     ${Array.from({ length: SUN_LAYERS }, (_, i) => `uniform sampler2D sunMap${i}; uniform sampler2D sunInfo${i};`).join(' ')}
-    uniform float shadeShadow; uniform float shadeGrad; uniform float shadeGradLen;
+    uniform float shadeShadow; uniform float shadeGrad; uniform float shadeGradLen; uniform float sunFade;
     uniform sampler2D sunHulls; varying vec2 vSunXY;
     varying vec4 vSunPos; varying float vSunZ;
     // Расстояние в плане от точки до выпуклой оболочки части obj (внутри — 0), как distToHull у теней на земле

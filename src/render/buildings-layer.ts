@@ -15,7 +15,7 @@ import { estimatedPartLevels, generateWindows, partWindowSize, wantsGeneratedWin
 /** Ниши входов: по умолчанию включены (localStorage entranceNiches=0 и перезагрузка — выключить). */
 const entranceNiches = (() => { try { return localStorage.getItem('entranceNiches') !== '0'; } catch { return true; } })();
 import * as THREE from 'three';
-import { SunShadow, SUN_SHADOW, sunShadowShader, SUN_SHADOW_ZOOM, HULL_POINTS } from './sun-shadow';
+import { SunShadow, SUN_SHADOW, sunShadowShader, SUN_SHADOW_ZOOM, SUN_SHADOW_FULL_ZOOM, HULL_POINTS } from './sun-shadow';
 import { buildVolumes, VOLUME_MATERIALS, stencilTest, depthClamp, awayFromSun } from './shadow-volumes';
 import { CONTRAST, lit, setContrastLight, toneMapping } from './look';
 import polygonClipping, { type MultiPolygon as ClipMulti } from 'polygon-clipping';
@@ -1344,6 +1344,8 @@ export class BuildingsLayer implements CustomLayerInterface {
         // С рельефом земля у центра экрана — на высоте отметки, не на нуле
         this.map?.getTerrain() ? this.map.queryTerrainElevation(this.map.getCenter()) ?? 0 : 0);
     SUN_SHADOW.on.value = !on ? 0 : this.sunShadowMode() === 'map' ? 1 : 2;
+    const k = Math.min(1, Math.max(0, ((this.map?.getZoom() ?? 0) - SUN_SHADOW_ZOOM) / (SUN_SHADOW_FULL_ZOOM - SUN_SHADOW_ZOOM)));
+    SUN_SHADOW.fade.value = k * k * (3 - 2 * k);
     SUN_SHADOW.shadow.value = CONTRAST.shadow; SUN_SHADOW.grad.value = CONTRAST.grad; SUN_SHADOW.gradLen.value = CONTRAST.gradLen;
     if (on) this.sunShadow.render(this.renderer!, groups.flatMap((g) => { const v = this.shadowVolumes(g); return v ? [{ mesh: v.occluder, model: g.model, hulls: v.hulls }] : []; }));
     if (this.drawTarget) this.renderer!.setRenderTarget(this.drawTarget);

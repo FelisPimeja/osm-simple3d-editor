@@ -165,11 +165,11 @@ const userHidden = new Set<string>();
 /** tileBorders — отладка: границы тайлов данных; bridges3d, tunnels3d — объёмные мосты и тоннели (эксперимент). */
 interface GraphicsSettings extends GraphicsOptions { antialias: boolean; monochrome: boolean; tileBorders: boolean; bridges3d: boolean; tunnels3d: boolean; barriers: boolean; models3dmr: boolean; terrain: boolean; contoursRaster: boolean; labelOcclusion: boolean; windowTuner: boolean; showKeys: boolean }
 const GFX_KEY = 'osm3d.graphics';
-/** Телефон или планшет: по умолчанию графика полегче (деревья выключены, режим здания без окружения). */
+/** Телефон или планшет: по умолчанию графика полегче (деревья и тени выключены, режим здания без окружения). */
 const touchDevice = matchMedia('(pointer: coarse)').matches;
 /** Радиус попадания по входу пальцем, px экрана. */
 const ENTRANCE_TOUCH_PX = 24;
-const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: true, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: false, tunnels3d: false, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, ...loadGraphics() };
+const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: !touchDevice, buildingShadows: !touchDevice, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: false, tunnels3d: false, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, ...loadGraphics() };
 
 function loadGraphics(): Partial<GraphicsSettings> {
   try {
@@ -1825,7 +1825,8 @@ if (mapLoaded) syncTerrain(); else map.once('load', syncTerrain);
 
 function applyGraphics() {
   document.getElementById('light-tuner')!.hidden = !gfx.contrastLight;
-  document.getElementById('shadow-tuner')!.hidden = !gfx.shadows;
+  // Насыщенность и градиент — общие для теней на земле и на зданиях
+  document.getElementById('shadow-tuner')!.hidden = !gfx.shadows && !gfx.buildingShadows;
   syncTerrain();
   syncContours3d();
   overpassLayer.setGraphics(gfx);

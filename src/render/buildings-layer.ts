@@ -376,6 +376,8 @@ export interface GraphicsOptions {
   edges: boolean;
   /** Тени от солнца на земле (только на карте; на рельефе — на плоскости, вписанной в рельеф у объекта). */
   shadows?: boolean;
+  /** Тени зданий на соседних зданиях (теневые объёмы и карта от солнца); насыщенность и градиент — как у теней на земле. */
+  buildingShadows?: boolean;
   /** Контрастный свет: тонмаппинг Neutral, слабее рассеянный свет, сильнее солнце (look.ts). */
   contrastLight?: boolean;
   /** Размытые края теней и затенения (буфер в полразмера); иначе — чёткие, в CSS-пикселях со сглаживанием. */
@@ -1255,7 +1257,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     return SUN_SHADOW_MODE === 'volumes' && depthClamp(this.renderer!.getContext() as WebGL2RenderingContext) ? 'volumes' : 'map';
   }
   private sunShadowsWanted(groups: number): boolean {
-    return this.visible && !this.wireframe && !this.focused && !this.sketching && !!this.graphics.shadows && groups > 0 && (this.map?.getZoom() ?? 0) >= SUN_SHADOW_ZOOM;
+    return this.visible && !this.wireframe && !this.focused && !this.sketching && !!this.graphics.buildingShadows && groups > 0 && (this.map?.getZoom() ?? 0) >= SUN_SHADOW_ZOOM;
   }
   /** Теневые объёмы и затенённая копия оболочки группы — по слитой геометрии и скрытым. */
   private volumeCache = new WeakMap<THREE.BufferGeometry, { sig: string; caps: THREE.Mesh; sides: THREE.Mesh; unlit: THREE.Mesh; occluder: THREE.Mesh; hulls: Float32Array }>();

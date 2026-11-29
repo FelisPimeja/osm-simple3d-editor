@@ -57,6 +57,8 @@
   "Тени от солнца на земле (на карте и на рельефе)": "Sun shadows on the ground (on the map, also on terrain)",
   "Мягкие тени": "Soft shadows",
   "Размытые края теней на земле; без этого — чёткий силуэт": "Blurred edges of ground shadows; without it, a crisp outline",
+  "Тени на зданиях": "Shadows on buildings",
+  "Тени зданий на соседних зданиях: на крышах и стенах (с зума 14)": "Building shadows on neighbouring buildings: on roofs and walls (from zoom 14)",
   "Контуры рёбер": "Edge outlines",
   "Скрывать стыки частей": "Hide part seams",
   "Не рисовать ребро между соседними частями, если их грани у него продолжают друг друга (фасад через две части, часть на части с тем же контуром). Сборка рёбер заметно дольше": "Don't draw the edge between adjacent parts where their faces continue each other (a facade across two parts, a part on top of another with the same outline). Building edges takes noticeably longer",

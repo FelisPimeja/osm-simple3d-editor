@@ -155,6 +155,12 @@ export class RoadsLayer implements CustomLayerInterface {
       .painter?.frameRenderContext?.invalidateTileClippingMasks?.();
   }
 
+  /** Теневые объёмы полотна для трафарета теней зданий: мост затеняет здания под ним. */
+  shadowVolumes(): { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 } | undefined {
+    if (!this.enabled || this.hidden() || !this.volumes) return;
+    return { ...this.volumes, model: this.model };
+  }
+
   /** Объёмы от треугольников верха полотна (почти горизонтальные, выше DECK_CAST_LIFT). */
   private buildDeckVolumes(pos: Float32Array) {
     const top: number[] = [];

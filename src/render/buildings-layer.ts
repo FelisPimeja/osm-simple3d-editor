@@ -955,6 +955,8 @@ export class BuildingsLayer implements CustomLayerInterface {
   drawLate?: (renderer: THREE.WebGLRenderer, main: THREE.Matrix4, plain: THREE.Matrix4) => number;
   /** Свои объекты, отбрасывающие тень на землю (ограждения, модели 3dmr). */
   shadeExtra?: () => ShadeCasters[];
+  /** Чужие теневые объёмы (полотно мостов): тоже затеняют здания. */
+  shadeVolumes?: () => { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 }[];
   /** Готовые тени на рельефе (userData.model — матрица): ограждения. */
   shadeDraped?: () => THREE.Mesh[];
   private drawMain(options: CustomRenderMethodInput): THREE.Matrix4 {
@@ -1342,6 +1344,10 @@ export class BuildingsLayer implements CustomLayerInterface {
       g.camera.projectionMatrix = main.clone().multiply(g.model);
       for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { v[part].material = m; renderer.render(v[part], g.camera); }
       out.set(g, v.unlit);
+    }
+    for (const v of this.shadeVolumes?.() ?? []) {
+      this.shadeCamera.projectionMatrix = main.clone().multiply(v.model);
+      for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { v[part].material = m; renderer.render(v[part], this.shadeCamera); }
     } } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
     return out;
   }

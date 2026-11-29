@@ -8428,12 +8428,19 @@ export class BuildingsLayer implements CustomLayerInterface {
     const fade = Math.max(0.5, Math.min(AO_HEIGHT, AO_FADE_SHARE * tall));
     const depth = (1 - AO_MIN) * Math.min(1, tall / AO_HEIGHT);
     const n = it.positions.length / 3;
+    const aoAt = (z: number) => { const t = Math.min(1, Math.max(0, (z - foot) / fade)); return 1 - depth * (1 - t * t * (3 - 2 * t)); };
+    // Стёкла окон — с затемнением стены в своей точке: у стены оно тянется между нижними и верхними вершинами
+    // (линейно по высоте), и стекло со своим затемнением выделялось бы на ней пятном
+    const panesFrom = n - (it.paneVertices ?? 0);
+    let wz0 = Infinity, wz1 = -Infinity;
+    if (ao && panesFrom < n) for (let v = 0; v < it.wallVertices; v++) { const z = it.positions[v * 3 + 2]; wz0 = Math.min(wz0, z); wz1 = Math.max(wz1, z); }
+    const k0 = aoAt(wz0), k1 = aoAt(wz1);
     for (let v = 0; v < n; v++) {
       const base = selected ? HIGHLIGHT : v >= n - (it.paneVertices ?? 0) ? (this.graphics.windowFill === false ? (this.monochrome ? MONOCHROME : it.wall) : this.monochrome ? WINDOW_PANE_MONO : WINDOW_PANE) : this.monochrome ? MONOCHROME : v < it.wallVertices ? it.wall : v >= n - (it.paneVertices ?? 0) ? WINDOW_PANE : v >= n - it.floorVertices ? FLOOR_SLAB : it.roof;
       let k = 1;
       if (ao) {
-        const t = Math.min(1, Math.max(0, (it.positions[v * 3 + 2] - foot) / fade));
-        k = 1 - depth * (1 - t * t * (3 - 2 * t));
+        const z = it.positions[v * 3 + 2];
+        k = v >= panesFrom && wz1 > wz0 ? k0 + (k1 - k0) * Math.min(1, Math.max(0, (z - wz0) / (wz1 - wz0))) : aoAt(z);
       }
       const o = (it.start + v) * 3;
       colors[o] = base.r * k;

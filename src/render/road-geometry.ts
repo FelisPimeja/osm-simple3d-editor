@@ -828,7 +828,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       for (const [v, L, R, h, out] of [[e.a, La, Ra, ha, -1], [e.b, Lb, Rb, hb, 1]] as const) {
         if (h <= GROUND_EPS) continue;
         if (drawnAdj[v].length !== 1 && !drawnAdj[v].some((ej) => ej !== ei && isDeck(ej))) continue;
-        if (!rail) { quad(solid, solidC, EMBANKMENT, at(L, h), at(R, h), at(R, 0), at(L, 0)); continue; }
+        // Переход в мост: стенка — от низа настила, её верх не ложится на полотно швом поперёк дороги
+        const top = drawnAdj[v].some((ej) => ej !== ei && isDeck(ej)) ? Math.max(0, h - DECK_M) : h;
+        if (!rail) { quad(solid, solidC, EMBANKMENT, at(L, top), at(R, top), at(R, 0), at(L, 0)); continue; }
         const l = len(e) || 1, dx = (bx - ax) / l * out, dy = (by - ay) / l * out;
         const w = Math.min(h * SLOPE_RUN, freeSide(xs[v], ys[v], dx, dy, e.way, h));
         const z = Math.max(0, h - w / SLOPE_RUN);

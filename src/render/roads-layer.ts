@@ -14,6 +14,37 @@ const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.Do
 const EDGES = new THREE.LineBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55 });
 /** Порог угла ребра, °: изгиб настила по кривой (несколько градусов на отрезок) ребром не считается. */
 const EDGE_ANGLE = 30;
+/**
+ * Рёбра полотна: изломы круче EDGE_ANGLE и края вертикальных граней. Края горизонтальных граней (верх полотна) — нет:
+ * верх собран из кусков (мост, подход, вставка между лентами) без общих вершин, и их стыки шли швами поперёк дороги.
+ */
+function deckEdges(p: ArrayLike<number>): THREE.BufferGeometry {
+  const key = (i: number) => `${Math.round(p[i] * 50)},${Math.round(p[i + 1] * 50)},${Math.round(p[i + 2] * 50)}`;
+  const faces = new Map<string, { a: number; b: number; n: number[][] }>();
+  for (let t = 0; t + 8 < p.length; t += 9) {
+    const ux = p[t + 3] - p[t], uy = p[t + 4] - p[t + 1], uz = p[t + 5] - p[t + 2], vx = p[t + 6] - p[t], vy = p[t + 7] - p[t + 1], vz = p[t + 8] - p[t + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz);
+    if (l < 1e-9) continue;
+    nx /= l; ny /= l; nz /= l;
+    for (const [i, j] of [[t, t + 3], [t + 3, t + 6], [t + 6, t]]) {
+      const ki = key(i), kj = key(j), k = ki < kj ? `${ki}|${kj}` : `${kj}|${ki}`;
+      const f = faces.get(k);
+      if (f) f.n.push([nx, ny, nz]); else faces.set(k, { a: i, b: j, n: [[nx, ny, nz]] });
+    }
+  }
+  const cos = Math.cos(EDGE_ANGLE * Math.PI / 180), out: number[] = [];
+  for (const { a, b, n } of faces.values()) {
+    // Грани по обе стороны DoubleSide-сетки бывают закручены по-разному: угол — без знака нормали
+    const crease = n.length > 1 && n.some((x, i) => n.slice(i + 1).some((y) => Math.abs(x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) < cos));
+    const openSide = n.length === 1 && Math.abs(n[0][2]) < 0.9;
+    if (crease || openSide) out.push(p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
+  return g;
+}
+
 const GLASS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false });
 /** Цвета как у зданий: выделенное, монохром непрозрачного и стекла. */
 const HIGHLIGHT = new THREE.Color('#97beff');
@@ -313,7 +344,7 @@ export class RoadsLayer implements CustomLayerInterface {
       this.meshes.push(mesh);
       this.scene.add(mesh);
       if (order === 0) {
-        const lines = new THREE.LineSegments(new THREE.EdgesGeometry(g, EDGE_ANGLE), EDGES);
+        const lines = new THREE.LineSegments(deckEdges(part.positions), EDGES);
         lines.frustumCulled = false;
         lines.renderOrder = 2;
         this.edges.push(lines);

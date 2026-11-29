@@ -115,3 +115,12 @@ test('glass casts a pale shadow: its vertices are marked for the shader', () => 
   for (let i = 3; i < part.length; i += 4) assert.ok(part[i] <= -10 + 1e-6 && part[i] > -12, `${part[i]}`);
   assert.ok(m.GLASS_SHADOW < 0.5);
 });
+
+test('towers a narrow gap apart share one gradient, far ones keep their own', () => {
+  const at = (b, dx) => { const p = b.positions.slice(); for (let i = 0; i < p.length; i += 3) p[i] += dx; return { positions: p, vertices: b.vertices }; };
+  const a = box(30), near = at(box(20), 12), far = at(box(20), 100);
+  m.buildShade([a, near, far]);
+  assert.ok(a.shape && a.shape.key === near.shape?.key);
+  assert.equal(a.shape.top, 30);
+  assert.equal(far.shape, undefined);
+});

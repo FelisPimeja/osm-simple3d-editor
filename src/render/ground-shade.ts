@@ -104,8 +104,10 @@ function partTop(p: Float32Array, count: number, h: (x: number, y: number) => nu
   return top;
 }
 
-/** Части в плане ближе — одно целое. */
-const TOUCH = 0.3;
+/** Части в плане ближе, м, — одно целое (башни одного комплекса стоят через узкий зазор). */
+const TOUCH = 3;
+/** Ячейка сетки поиска соседей, м. */
+const CELL = 50;
 
 /**
  * Части одного здания (соприкасаются в плане) — одна тень: у каждой свой градиент (своя оболочка и высота), и тени
@@ -123,9 +125,24 @@ function shareShapes(sources: ShadeSource[]) {
     for (const [P, Q] of [[A, B], [B, A]]) for (let i = 0; i < P.n * 5; i += 5) if (distToHull(Q, P.e[i], P.e[i + 1]) < TOUCH) return true;
     return false;
   };
-  for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (find(a) !== find(b) && touch(a, b)) root[find(a)] = find(b);
+  // Сетка по рамкам: попарно — только соседи (частей в группе — тысячи)
+  const grid = new Map<string, number[]>();
+  for (let a = 0; a < n; a++) {
+    const H = hulls[a];
+    if (!H.n) continue;
+    const near = new Set<number>();
+    for (let cx = Math.floor((H.minX - TOUCH) / CELL); cx <= Math.floor((H.maxX + TOUCH) / CELL); cx++)
+      for (let cy = Math.floor((H.minY - TOUCH) / CELL); cy <= Math.floor((H.maxY + TOUCH) / CELL); cy++) {
+        const k = `${cx},${cy}`;
+        let c = grid.get(k);
+        if (!c) grid.set(k, c = []);
+        for (const b of c) near.add(b);
+        c.push(a);
+      }
+    for (const b of near) if (find(a) !== find(b) && touch(a, b)) root[find(a)] = find(b);
+  }
   const groups = new Map<number, number[]>();
-  for (let i = 0; i < n; i++) { const r = find(i); groups.set(r, [...(groups.get(r) ?? []), i]); }
+  for (let i = 0; i < n; i++) { const r = find(i), c = groups.get(r); if (c) c.push(i); else groups.set(r, [i]); }
   for (const g of groups.values()) {
     if (g.length < 2) { delete sources[g[0]].shape; continue; }
     // Оболочка — по вершинам оболочек частей

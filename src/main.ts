@@ -34,6 +34,7 @@ import { isStairEntrance, predictEntrance } from './edit/entrance-predict';
 import { inputMode, type Keyboard } from './edit/keyboard';
 import { allowPrefsScope, fetchUser, getToken, login, logout, type OsmUser } from './osm/auth';
 import { SERVERS, SERVER_LIST, server, setServer, type ServerId } from './osm/servers';
+import { clipBasemapPois } from './view/basemap-pois';
 import { applyBasemapDate, dateSpan, decimalDate, existsIn, isoDay, parseDate, shiftDate } from './osm/dates';
 import { buildingRefreshMembers, refreshBuildingFeatures } from './osm/building-refresh';
 import { BrokenRingsError, ConflictError, dryRunUpload, UploadRejectedError, uploadEdits } from './osm/upload';
@@ -16002,6 +16003,7 @@ function renderLevelsImpl() {
     levelsEl.innerHTML = '';
     overpassLayer.setUnderground(undefined);
     indoorPois.set([], 0);
+    clipBasemapPois(map, undefined);
     shownLevel = undefined;
     syncPlanTools();
     shownIndoor = [];
@@ -16210,6 +16212,8 @@ function renderLevelsImpl() {
     // Без разметки этажа polygons пусты — коробку строит рендер по сечению оболочки
     .filter((b) => b.top > b.bottom) : [];
   const sig = plan ? `${level!.n}|${level!.ceil}|${plan.items.map((i) => i.key).join(',')}|${plan.doors.map((d) => d.join(',')).join(';')}|${voids.length}|${cutEscalators.map((e) => `${e.key}:${e.bottom}:${e.top}:${e.noHole ? 1 : 0}`).join(',')}|${indoorEditRev}|${[...indoorHidden].sort().join(',')}|${boxes.map((b) => `${b.bottom}:${b.polygons.length}:${+b.seen}`).join(',')}` : '';
+  // POI подложки внутри здания на плане этажа — дубли значков помещений: скрыть
+  clipBasemapPois(map, level ? groupFeatures(focus).flatMap((f) => (f.polygons ?? []).map((p) => p.outer)) : undefined);
   syncContextIndoor(level);
   if (sig === levelSignature) return;
   levelSignature = sig;

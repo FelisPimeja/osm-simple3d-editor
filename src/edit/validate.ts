@@ -202,8 +202,11 @@ export function validateTags(key: string, t: Record<string, string>, hasParts = 
       add('error', 'number', tr('{tag} — не число: {hint}.', { tag: `${k}=${v}`, hint: lengthHint(v) }), dot && parseLength(dot) !== undefined ? set({ [k]: dot }) : undefined);
     }
     else if (n < 0) add('error', 'number', tr('{tag} — отрицательное значение.', { tag: `${k}=${v}` }));
-    else if (/^\s*\d+(\.\d+)?(m|ft)$/.test(v)) add('warning', 'number', tr('{tag} — единицу пишут через пробел («{example}») или вовсе без «m».', { tag: `${k}=${v}`, example: v.replace(/(m|ft)$/, ' $1') }),
-      set({ [k]: v.trim().replace(/\s*m$/, '').replace(/\s*ft$/, ' ft') }));
+    // Метры — единица по умолчанию (вики Map_features/Units): «m» убираем; футы пишут через пробел
+    else if (/^\s*\d+(\.\d+)?\s*m$/.test(v)) add('warning', 'number', tr('{tag} — метры подразумеваются по умолчанию, «m» лишнее: {example}.', { tag: `${k}=${v}`, example: v.trim().replace(/\s*m$/, '') }),
+      set({ [k]: v.trim().replace(/\s*m$/, '') }));
+    else if (/^\s*\d+(\.\d+)?ft$/.test(v)) add('warning', 'number', tr('{tag} — единицу пишут через пробел: {example}.', { tag: `${k}=${v}`, example: v.trim().replace(/ft$/, ' ft') }),
+      set({ [k]: v.trim().replace(/ft$/, ' ft') }));
     else if (k === 'height' && n === 0) add('warning', 'number', tr('height=0 — у здания нулевая высота.'));
   }
   // Низ задан в метрах (min_height) — building:min_level с ним лишний: убрать

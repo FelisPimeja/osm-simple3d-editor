@@ -18,6 +18,8 @@ export interface ShadeSource {
   ground?: number;
   /** Стеклянные вершины [от, до): их тень почти прозрачная. */
   glass?: [number, number][];
+  /** Общая форма соприкасающихся частей (одно здание): градиент — от их общей оболочки и в долях общей длины тени. */
+  shape?: { key: string; hull: Hull; top: number };
 }
 
 /** d стеклянной тени: GLASS_D − доля (у обычной −1 − доля); шейдер различает по d < −5. */
@@ -30,7 +32,7 @@ const STRIDE = 4;
 const cache = new WeakMap<Float32Array, { key: string; part: Float32Array }>();
 
 export function shadePart(s: ShadeSource): Float32Array {
-  const key = `${s.vertices}|${s.height ? s.ground ?? 0 : '-'}|${s.glass?.join(';') ?? ''}`;
+  const key = `${s.vertices}|${s.height ? s.ground ?? 0 : '-'}|${s.glass?.join(';') ?? ''}|${s.shape?.key ?? ''}`;
   const glassAt = (vi: number) => !!s.glass?.some(([a, b]) => vi >= a && vi < b);
   const hit = cache.get(s.positions);
   if (hit?.key === key) return hit.part;
@@ -60,12 +62,11 @@ export function shadePart(s: ShadeSource): Float32Array {
     };
     const poly: number[] = [], shadow: number[] = [];
     // Полная длина тени объекта — от его высшей точки над землёй: градиент тени — в её долях
-    let top = 0;
-    for (let i = 0; i < s.vertices * 3; i += 3) top = Math.max(top, p[i + 2] - h(p[i], p[i + 1]));
+    const top = s.shape?.top ?? partTop(p, s.vertices, h);
     const full = Math.max(top, 0.1) * Math.hypot(kx, ky);
     // Градиент — от контура объекта (выпуклая оболочка его проекции), а не от точки, отбросившей тень: под навесом
     // и у стен тень сплошная — иначе тени колонн проступали полосами в светлой (дальней) тени высокого навеса
-    const hull = hull2d(p, s.vertices);
+    const hull = s.shape?.hull ?? hull2d(p, s.vertices);
     const outside = (x: number, y: number) => distToHull(hull, x, y);
     for (let i = 0; i < s.vertices * 3; i += 9) {
       poly.length = 0;
@@ -94,6 +95,49 @@ export function shadePart(s: ShadeSource): Float32Array {
   const part = n === out.length ? out : out.slice(0, n);
   cache.set(s.positions, { key, part });
   return part;
+}
+
+/** Высота части над землёй (по её высшей точке). */
+function partTop(p: Float32Array, count: number, h: (x: number, y: number) => number): number {
+  let top = 0;
+  for (let i = 0; i < count * 3; i += 3) top = Math.max(top, p[i + 2] - h(p[i], p[i + 1]));
+  return top;
+}
+
+/** Части в плане ближе — одно целое. */
+const TOUCH = 0.3;
+
+/**
+ * Части одного здания (соприкасаются в плане) — одна тень: у каждой свой градиент (своя оболочка и высота), и тени
+ * башни и пристройки ложились друг на друга с резким переходом. Общие оболочка и высота — одна функция градиента,
+ * наложение по максимуму её не ломает.
+ */
+function shareShapes(sources: ShadeSource[]) {
+  const n = sources.length;
+  const hulls = sources.map((s) => hull2d(s.positions, s.vertices));
+  const root = Array.from({ length: n }, (_, i) => i);
+  const find = (i: number): number => (root[i] === i ? i : (root[i] = find(root[i])));
+  const touch = (a: number, b: number) => {
+    const A = hulls[a], B = hulls[b];
+    if (A.minX > B.maxX + TOUCH || B.minX > A.maxX + TOUCH || A.minY > B.maxY + TOUCH || B.minY > A.maxY + TOUCH) return false;
+    for (const [P, Q] of [[A, B], [B, A]]) for (let i = 0; i < P.n * 5; i += 5) if (distToHull(Q, P.e[i], P.e[i + 1]) < TOUCH) return true;
+    return false;
+  };
+  for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) if (find(a) !== find(b) && touch(a, b)) root[find(a)] = find(b);
+  const groups = new Map<number, number[]>();
+  for (let i = 0; i < n; i++) { const r = find(i); groups.set(r, [...(groups.get(r) ?? []), i]); }
+  for (const g of groups.values()) {
+    if (g.length < 2) { delete sources[g[0]].shape; continue; }
+    // Оболочка — по вершинам оболочек частей
+    const pts = new Float32Array(g.reduce((k, i) => k + hulls[i].n, 0) * 3);
+    let o = 0;
+    for (const i of g) for (let j = 0; j < hulls[i].n * 5; j += 5) { pts[o] = hulls[i].e[j]; pts[o + 1] = hulls[i].e[j + 1]; o += 3; }
+    const hull = hull2d(pts, pts.length / 3);
+    let top = 0;
+    for (const i of g) { const s = sources[i]; top = Math.max(top, partTop(s.positions, s.vertices, s.height ?? (() => 0))); }
+    const key = `${top.toFixed(2)}:${Array.from(hull.e).map((v) => v.toFixed(2)).join(',')}`;
+    for (const i of g) sources[i].shape = { key, hull, top };
+  }
 }
 
 /** Выпуклая оболочка плана: вершины против часовой и рёбра (начало, направление, 1/длина²) — для distToHull. */
@@ -143,6 +187,7 @@ export function distToHull(h: Hull, x: number, y: number): number {
 
 /** Геометрия затенения группы: части зданий (из кеша) одним буфером; position — (x, y, z), d — отдельно. */
 export function buildShade(sources: ShadeSource[]): THREE.BufferGeometry | undefined {
+  shareShapes(sources);
   const parts = sources.map((s) => shadePart(s));
   let total = 0;
   for (const p of parts) total += p.length;

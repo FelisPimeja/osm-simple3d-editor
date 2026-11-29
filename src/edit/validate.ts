@@ -58,7 +58,7 @@ export interface Fix {
   /** Убрать узлы (дрожание оцифровки) из всех путей, где они есть, — как Del на вершине со склейкой. */
   dropNodes?: number[];
   /** Добавить часть основного объёма: кольцо (без повтора первой точки), узлы (undefined — новый узел) и теги. */
-  addPart?: { outer: LonLat[]; ids: (number | undefined)[]; tags: Record<string, string> };
+  addPart?: { pieces: { outer: LonLat[]; ids: (number | undefined)[] }[]; tags: Record<string, string> };
   /** Вставить узел входа id в контур объекта key между узлами u и v (вход на стене, но не узел контура). */
   threadEntrance?: { id: number; u: number; v: number };
 }
@@ -935,6 +935,8 @@ export function validateBuilding(g: BuildingGroup, features: Feature3D[]): Issue
 /** Основной объём: остаток контура без частей на земле — от этой площади, м², и средней ширины, м (иначе щель обрисовки). */
 const BASE_MIN_AREA = 4;
 const BASE_MIN_WIDTH = 1;
+/** Кусков остатка не больше: дальше это, скорее, недорисованные части, а не основной объём. */
+const BASE_MAX_PIECES = 6;
 /** Приподнятая часть над остатком — от этой площади пересечения, м². */
 const BASE_TOUCH = 1;
 /** Низы приподнятых частей считаем одним уровнем в этих пределах, м. */
@@ -965,8 +967,9 @@ function mainVolumeFix(g: BuildingGroup, outline: Feature3D, parts: Feature3D[],
     const a = multiArea([poly]);
     return a >= BASE_MIN_AREA && (2 * a) / perimeter(poly[0] as [number, number][]) >= BASE_MIN_WIDTH;
   });
-  if (kept.length !== 1 || kept[0].length !== 1) return;
-  const piece: MultiPolygon = [kept[0]];
+  // Несколько кусков (части на земле делят контур) — по части на каждый; с дырой — пусть решает человек
+  if (!kept.length || kept.length > BASE_MAX_PIECES || kept.some((poly) => poly.length !== 1)) return;
+  const piece: MultiPolygon = kept;
   const over = raised.map((f) => ({ f, x: polygonClipping.intersection(multi(f), piece), min: computeHeights(f.tags).min }))
     .filter((r) => multiArea(r.x) > BASE_TOUCH).sort((a, b) => a.min - b.min);
   const tags: Record<string, string> = { 'building:part': 'yes' };
@@ -1000,13 +1003,16 @@ function mainVolumeFix(g: BuildingGroup, outline: Feature3D, parts: Feature3D[],
     poly.outer.forEach((c, i) => { const id = poly.outerIds?.[i]; if (id !== undefined) nodes.push({ q: p(c), id, c }); });
     poly.inners.forEach((r, j) => r.forEach((c, i) => { const id = poly.innerIds?.[j]?.[i]; if (id !== undefined) nodes.push({ q: p(c), id, c }); }));
   }
-  const ring = kept[0][0].slice(0, -1);
-  const hit = ring.map((q) => nodes.find((n) => Math.hypot(n.q[0] - q[0], n.q[1] - q[1]) <= BASE_NODE));
-  const ids = hit.map((n) => n?.id);
-  if (new Set(ids.filter((id) => id !== undefined)).size !== ids.filter((id) => id !== undefined).length) return;
-  const outer = ring.map((q, i) => hit[i]?.c ?? p.back(q));
+  const pieces: { outer: LonLat[]; ids: (number | undefined)[] }[] = [];
+  for (const poly of kept) {
+    const ring = poly[0].slice(0, -1);
+    const hit = ring.map((q) => nodes.find((n) => Math.hypot(n.q[0] - q[0], n.q[1] - q[1]) <= BASE_NODE));
+    const ids = hit.map((n) => n?.id);
+    if (new Set(ids.filter((id) => id !== undefined)).size !== ids.filter((id) => id !== undefined).length) return;
+    pieces.push({ outer: ring.map((q, i) => hit[i]?.c ?? p.back(q)), ids });
+  }
   const what = tags.height !== undefined ? `height=${tags.height}` : tags['building:levels'] !== undefined ? `building:levels=${tags['building:levels']}` : '';
-  return { label: what ? tr('добавить часть основного объёма ({tags})', { tags: what }) : tr('добавить часть основного объёма'), tags: {}, addPart: { outer, ids, tags } };
+  return { label: what ? tr('добавить часть основного объёма ({tags})', { tags: what }) : tr('добавить часть основного объёма'), tags: {}, addPart: { pieces, tags } };
 }
 
 /** Значения room, к которым нужен парный тег amenity. */

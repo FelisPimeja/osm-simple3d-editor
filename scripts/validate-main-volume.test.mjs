@@ -26,7 +26,7 @@ test('a roof storey without a main volume part offers the part, topped at the st
   // Bottom of the roof storey is given in levels — the new part uses levels too, not a metre guess
   assert.deepEqual(fix.tags, { 'building:part': 'yes', 'building:levels': '11' });
   const outline = features.find((f) => f.tags.building);
-  assert.deepEqual(fix.ids, outline.polygons[0].outerIds);
+  assert.deepEqual(fix.pieces[0].ids, outline.polygons[0].outerIds);
 });
 
 // Synthetic squares near the equator: 1e-4° ≈ 11 m
@@ -43,9 +43,9 @@ test('ground parts are subtracted, the rest gets the outline height and shares i
   const fix = fixOf(B([{ tags: { height: '10' }, poly: sq(0, 0, 2e-4, 4e-4, 100) }]));
   assert.ok(fix);
   assert.equal(fix.tags.height, '30');
-  assert.equal(fix.outer.length, 4);
+  assert.equal(fix.pieces[0].outer.length, 4);
   // Corners on the outline reuse its nodes; corners on the ground part reuse the part's
-  assert.ok(fix.ids.includes(11) && fix.ids.includes(12) && fix.ids.includes(101) && fix.ids.includes(102));
+  assert.ok(fix.pieces[0].ids.includes(11) && fix.pieces[0].ids.includes(12) && fix.pieces[0].ids.includes(101) && fix.pieces[0].ids.includes(102));
 });
 
 test('a raised part with min_height caps the new part at its bottom', () => {
@@ -79,6 +79,12 @@ test('a thin sliver left by ground parts is not a missing volume', () => {
 test('underground parts are not subtracted and canopy buildings get no fix', () => {
   const fix = fixOf(B([{ tags: { 'building:part': 'yes', layer: '-1', min_height: '-6', height: '0' }, poly: sq(0, 0, 2e-4, 2e-4, 100) },
     { tags: { min_height: '24', height: '30' }, poly: sq(1e-4, 1e-4, 3e-4, 3e-4, 200) }]));
-  assert.equal(fix?.outer.length, 4);
+  assert.equal(fix?.pieces[0].outer.length, 4);
   assert.equal(fixOf(B([{ tags: { 'building:part': 'roof', min_height: '4', height: '5' }, poly: sq(0, 0, 4e-4, 4e-4, 100) }], { building: 'roof' })), undefined);
+});
+
+test('ground parts splitting the outline get one main volume part per piece', () => {
+  const fix = fixOf(B([{ tags: { height: '10' }, poly: sq(1.5e-4, 0, 2.5e-4, 4e-4, 100) }]));
+  assert.equal(fix?.pieces.length, 2);
+  assert.equal(fix.tags.height, '30');
 });

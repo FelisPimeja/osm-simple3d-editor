@@ -1845,5 +1845,6 @@
   "добавить часть основного объёма": "add a main volume part",
   "У здания нет частей от земли — только приподнятые. Контур при частях не рисуется, и основной объём под ними пропал.": "The building has no parts starting from the ground, only raised ones. The outline is not rendered when there are parts, so the main volume under them is missing.",
   "Откройте здание, чтобы добавить часть основного объёма.": "Open the building to add the main volume part.",
-  "Добавлена часть основного объёма {key}.": "Added main volume part {key}."
+  "Добавлена часть основного объёма {key}.": "Added main volume part {key}.",
+  "Добавлены части основного объёма: {keys}.": "Added main volume parts: {keys}."
 }

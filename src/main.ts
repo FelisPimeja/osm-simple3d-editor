@@ -2990,6 +2990,8 @@ function highlightKeys(key: string | undefined): string[] {
   const g = groupOf(key);
   if (g) return g.key === key ? g.members : [key];
   const f = entity(key) as Feature3D | undefined;
+  // В здании режима контур — отдельный объект, как в отношении: подсвечивается один
+  if (focus?.members.includes(key)) return [key];
   const implicit = f?.polygons?.length ? implicitBuilding(f) : undefined;
   return implicit?.outline === key ? [key, ...implicit.parts] : [key];
 }
@@ -6189,17 +6191,21 @@ function createDrawn(ring: [number, number][], z: number, tagsFor?: Record<strin
 
 /** Исправление валидатора: часть основного объёма на узлах контура (недостающие узлы — новые) в здание режима. */
 function addMainPart(fix: NonNullable<Issue['fix']>['addPart'] & {}): string | undefined {
-  const ids = fix.ids.map((id) => id ?? nextNewId--);
-  const wayId = nextNewId--, key = `way/${wayId}`;
-  const part: Feature3D = { key, type: 'way', id: wayId, version: 0, kind: 'part', tags: { ...fix.tags },
-    polygons: [{ outer: fix.outer.slice(), inners: [], outerIds: ids, innerIds: [] }], hasParts: false };
-  const edits: Parameters<typeof session.editMany>[0] = [{ key, create: part }];
-  const group = attachParts(edits, [wayId]);
+  const edits: Parameters<typeof session.editMany>[0] = [], wayIds: number[] = [];
+  for (const piece of fix.pieces) {
+    const ids = piece.ids.map((id) => id ?? nextNewId--);
+    const wayId = nextNewId--;
+    edits.push({ key: `way/${wayId}`, create: { key: `way/${wayId}`, type: 'way', id: wayId, version: 0, kind: 'part', tags: { ...fix.tags },
+      polygons: [{ outer: piece.outer.slice(), inners: [], outerIds: ids, innerIds: [] }], hasParts: false } as Feature3D });
+    wayIds.push(wayId);
+  }
+  const group = attachParts(edits, wayIds);
   if (typeof group === 'string') return group;
   session.editMany(edits);
   if (group) enterFocus(group);
-  select(key);
-  setStatus(tr('Добавлена часть основного объёма {key}.', { key }));
+  const keys = wayIds.map((id) => `way/${id}`);
+  select(keys[0]);
+  setStatus(keys.length > 1 ? tr('Добавлены части основного объёма: {keys}.', { keys: keys.join(', ') }) : tr('Добавлена часть основного объёма {key}.', { key: keys[0] }));
 }
 
 /**
@@ -17173,7 +17179,7 @@ function applyFixes(list: Issue[]) {
   list = list.filter((i) => !i.fix?.splitLevels);
   const addPart = list.find((i) => i.fix?.addPart);
   if (addPart) {
-    if (focus && groupOf(addPart.key)?.key === focus.key) { const err = addMainPart(addPart.fix!.addPart!); if (err) setStatus(err, true); }
+    if (focus && (groupOf(addPart.key)?.key === focus.key || focus.members.includes(addPart.key))) { const err = addMainPart(addPart.fix!.addPart!); if (err) setStatus(err, true); }
     else setStatus(tr('Откройте здание, чтобы добавить часть основного объёма.'), true);
     list = list.filter((i) => !i.fix?.addPart);
   }

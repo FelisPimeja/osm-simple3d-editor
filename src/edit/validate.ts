@@ -115,7 +115,7 @@ const HIDDEN_BASE_PLAN = 0.98;
 const HIDDEN_BASE_MIN = 1;
 
 const KNOWN_ROOFS = new Set(ROOF_SHAPES);
-const LENGTH_TAGS = ['height', 'min_height', 'roof:height'];
+const LENGTH_TAGS = ['height', 'min_height', 'roof:height', 'circumference'];
 const COUNT_TAGS = ['building:levels', 'building:min_level', 'roof:levels'];
 
 /**
@@ -156,6 +156,27 @@ type Deprecation = { old: Record<string, string>; replace?: Record<string, strin
 let deprecatedList: readonly Deprecation[] = [];
 export function setDeprecatedTags(list: readonly Deprecation[]) { deprecatedList = list; }
 
+/**
+ * Длины в метрах: не число (запятая → точка), отрицательное, единица без пробела («0.98m» → «0.98 m»,
+ * вики Map_features/Units — данные единообразнее).
+ */
+function lengthIssues(t: Record<string, string>, keys: readonly string[], add: (level: IssueLevel, code: string, text: string, fix?: Fix) => void): void {
+  const set = (tags: Record<string, string>): Fix => ({ label: Object.entries(tags).map(([k, v]) => `${k}=${v}`).join(', '), tags });
+  for (const k of keys) {
+    const v = t[k];
+    if (v === undefined) continue;
+    const n = parseLength(v);
+    if (n === undefined) {
+      // Запятая вместо точки — заменить, если после этого число разбирается
+      const dot = /^\s*-?\d+,\d+/.test(v) && !/[;]/.test(v) ? v.replace(',', '.').trim() : undefined;
+      add('error', 'number', tr('{tag} — не число: {hint}.', { tag: `${k}=${v}`, hint: lengthHint(v) }), dot && parseLength(dot) !== undefined ? set({ [k]: dot }) : undefined);
+    }
+    else if (n < 0) add('error', 'number', tr('{tag} — отрицательное значение.', { tag: `${k}=${v}` }));
+    else if (/^\s*\d+(\.\d+)?(m|ft)$/.test(v)) add('warning', 'number', tr('{tag} — единицу пишут через пробел: {example}.', { tag: `${k}=${v}`, example: v.trim().replace(/(m|ft)$/, ' $1') }),
+      set({ [k]: v.trim().replace(/(m|ft)$/, ' $1') }));
+  }
+}
+
 /** Проблемы тегов одного объекта. */
 export function validateTags(key: string, t: Record<string, string>, hasParts = false): Issue[] {
   const out: Issue[] = [];
@@ -192,23 +213,9 @@ export function validateTags(key: string, t: Record<string, string>, hasParts = 
     if (t.min_level !== undefined && t.max_level !== undefined && Number.isFinite(minIndoor) && Number.isFinite(maxIndoor) && minIndoor > maxIndoor)
       add('error', 'indoor-level', tr('min_level={min} выше max_level={max} — проверьте границы этажей здания.', { min: t.min_level, max: t.max_level }));
   }
-  for (const k of LENGTH_TAGS) {
-    const v = t[k];
-    if (v === undefined) continue;
-    const n = parseLength(v);
-    if (n === undefined) {
-      // Запятая вместо точки — заменить, если после этого число разбирается
-      const dot = /^\s*-?\d+,\d+/.test(v) && !/[;]/.test(v) ? v.replace(',', '.').trim() : undefined;
-      add('error', 'number', tr('{tag} — не число: {hint}.', { tag: `${k}=${v}`, hint: lengthHint(v) }), dot && parseLength(dot) !== undefined ? set({ [k]: dot }) : undefined);
-    }
-    else if (n < 0) add('error', 'number', tr('{tag} — отрицательное значение.', { tag: `${k}=${v}` }));
-    // Метры — единица по умолчанию (вики Map_features/Units): «m» убираем; футы пишут через пробел
-    else if (/^\s*\d+(\.\d+)?\s*m$/.test(v)) add('warning', 'number', tr('{tag} — метры подразумеваются по умолчанию, «m» лишнее: {example}.', { tag: `${k}=${v}`, example: v.trim().replace(/\s*m$/, '') }),
-      set({ [k]: v.trim().replace(/\s*m$/, '') }));
-    else if (/^\s*\d+(\.\d+)?ft$/.test(v)) add('warning', 'number', tr('{tag} — единицу пишут через пробел: {example}.', { tag: `${k}=${v}`, example: v.trim().replace(/ft$/, ' ft') }),
-      set({ [k]: v.trim().replace(/ft$/, ' ft') }));
-    else if (k === 'height' && n === 0) add('warning', 'number', tr('height=0 — у здания нулевая высота.'));
-  }
+  lengthIssues(t, LENGTH_TAGS, add);
+  if (parseLength(t.height) === 0) add('warning', 'number', tr('height=0 — у здания нулевая высота.'));
+
   // Низ задан в метрах (min_height) — building:min_level с ним лишний: убрать
   const dropMinLevel = t['building:min_level'] !== undefined && parseLength(t.min_height) !== undefined ? set({ 'building:min_level': undefined }) : undefined;
   for (const k of COUNT_TAGS) {
@@ -321,6 +328,7 @@ export function validateIndoor(f: Pick<IndoorFeature, 'key' | 'tags'>, interiorD
   const out: Issue[] = [];
   const add = (level: IssueLevel, code: string, text: string, fix?: Fix) => out.push({ key, level, code, text, ...(fix ? { fix } : {}) });
   const space = ['room', 'area', 'corridor', 'wall', 'level', 'column'].includes(t.indoor);
+  lengthIssues(t, ['circumference'], add);
 
   if (t.inside !== undefined) add('warning', 'indoor-key', tr('inside=* — неустоявшийся ключ; проверьте, нужен ли здесь indoor=*.'));
   if (t.indoor === 'highway' || t.indoor === 'stairs') add('warning', 'indoor-key',

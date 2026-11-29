@@ -235,7 +235,9 @@ export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms
     float layerF(vec4 o, float depth, float pz) {
       // Допуск ~1 м: точка выборки сдвинута к солнцу, а у подножия заслоняющего луч входит в его теневую стену на
       // сантиметры выше точки — без допуска стена оказывалась «за точкой», и по стыку шла светлая полоса
-      if (o.r < 0.1 || depth >= pz + ${(1 / 2000).toFixed(5)}) return 1e9;
+      // Заслоняющее — выше точки (луч к солнцу идёт вверх): иначе в допуск попадала своя теневая стена под краем
+      // крыши, и по краю шла тёмная лесенка
+      if (o.r < 0.1 || depth >= pz + ${(1 / 2000).toFixed(5)} || o.g < vSunZ) return 1e9;
       return min(max(o.g - vSunZ, 0.0), hullDist(o.b * ${ID_SPLIT}.0 + o.a, vSunXY) / ${(Math.hypot(SUN.x, SUN.y) / SUN.z).toFixed(5)}) / o.r;
     }
     float layersF(vec2 uv, float pz) {

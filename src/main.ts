@@ -25,7 +25,7 @@ import './style.css';
 import { IndoorPois, poiSvg } from './view/indoor-pois';
 import { EntranceLabels } from './view/entrance-labels';
 import { Toasts } from './view/toasts';
-import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateEscalators, validateTags, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
+import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateEscalators, validateTags, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
 import { IndoorBadges, type IndoorBadge } from './view/indoor-badges';
 import { buildPlans, findVoids, voidCaps } from './view/indoor-voids';
 import { completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
@@ -971,6 +971,7 @@ overpassLayer.drawExtra = (renderer, main, plain) => barriersLayer.draw(renderer
 overpassLayer.drawLate = (renderer, main, plain) => modelsLayer.draw(renderer, main, plain);
 // Ограждения на рельефе поднимаются повершинно — плоскости их основания нет, тень от них там не рисуем
 overpassLayer.shadeExtra = () => [...(gfx.barriers && !terrainShown ? [barriersLayer.shadowCasters()] : []), ...modelsLayer.shadowCasters()];
+overpassLayer.shadeOccluders = () => roadsLayer.shadeOccluders();
 overpassLayer.shadeDraped = () => { const m = gfx.barriers && terrainShown ? barriersLayer.shadeDraped() : undefined; return m ? [m] : []; };
 // Глубина MapLibre без сжатия: рядом мосты (их глубина — MapLibre) или рельеф (склон перед зданием должен его закрывать)
 overpassLayer.plainDepth = () => (roadsLayer.isEnabled && !roadsLayer.hidden()) || terrainShown;
@@ -16609,6 +16610,13 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   issues.push(...timed('проверка зданий без отношения', () => implicitIssues(singles), (r) => `${r.length}`));
   yield;
   issues.push(...timed('проверка частей вне отношения', () => strayPartIssues(singles), (r) => `${r.length}`));
+  yield;
+  // Отдельные деревья в кадре (не входят в здания): размеры
+  const b = map.getBounds();
+  for (const key of new Set([...overpass.treePoints().map((t) => t.key), ...editedTrees()])) {
+    const t = key ? liveTree(key) : undefined;
+    if (t && b.contains({ lng: t.p[0], lat: t.p[1] })) issues.push(...validateTree(t.key, t.tags));
+  }
   return issues;
 }
 
@@ -17426,6 +17434,8 @@ function changeIssues(keys: string[]): Issue[] {
       }
       continue;
     }
+    const tree = liveTree(k);
+    if (tree) { out.push(...validateTree(k, tree.tags)); continue; }
     const g = groupOf(k) ?? soloGroup(k);
     if (!g || seen.has(g.key)) continue;
     seen.add(g.key);

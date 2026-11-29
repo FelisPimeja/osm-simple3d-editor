@@ -115,7 +115,7 @@ const HIDDEN_BASE_PLAN = 0.98;
 const HIDDEN_BASE_MIN = 1;
 
 const KNOWN_ROOFS = new Set(ROOF_SHAPES);
-const LENGTH_TAGS = ['height', 'min_height', 'roof:height', 'circumference'];
+const LENGTH_TAGS = ['height', 'min_height', 'roof:height'];
 const COUNT_TAGS = ['building:levels', 'building:min_level', 'roof:levels'];
 
 /**
@@ -321,6 +321,16 @@ export function entranceIndoorIssue(key: string, t: Record<string, string>): Iss
  * Ошибки Simple Indoor Tagging и страниц его ключей. Проверяем только загруженные indoor-объекты.
  * interiorDoor и outerDoor — по геометрии: дверь далеко от наружных стен / на наружной стене на своём этаже.
  */
+/** Размеры дерева в метрах (вики Key:circumference, Key:diameter_crown). */
+const TREE_LENGTH_TAGS = ['height', 'circumference', 'diameter_crown'];
+
+/** Отдельное дерево на карте (natural=tree): размеры — числа, единица через пробел. */
+export function validateTree(key: string, t: Record<string, string>): Issue[] {
+  const out: Issue[] = [];
+  lengthIssues(t, TREE_LENGTH_TAGS, (level, code, text, fix) => out.push({ key, level, code, text, ...(fix ? { fix } : {}) }));
+  return out;
+}
+
 /** innerEntrance — вход (entrance=*) не на наружной оболочке своего этажа, а внутри здания. */
 export function validateIndoor(f: Pick<IndoorFeature, 'key' | 'tags'>, interiorDoor = false, outerDoor = false, innerEntrance = false): Issue[] {
   if (f.key.endsWith('#poi')) return []; // значок уже представлен площадным объектом
@@ -328,7 +338,7 @@ export function validateIndoor(f: Pick<IndoorFeature, 'key' | 'tags'>, interiorD
   const out: Issue[] = [];
   const add = (level: IssueLevel, code: string, text: string, fix?: Fix) => out.push({ key, level, code, text, ...(fix ? { fix } : {}) });
   const space = ['room', 'area', 'corridor', 'wall', 'level', 'column'].includes(t.indoor);
-  lengthIssues(t, ['circumference'], add);
+  if (t.natural === 'tree') lengthIssues(t, TREE_LENGTH_TAGS, add);
 
   if (t.inside !== undefined) add('warning', 'indoor-key', tr('inside=* — неустоявшийся ключ; проверьте, нужен ли здесь indoor=*.'));
   if (t.indoor === 'highway' || t.indoor === 'stairs') add('warning', 'indoor-key',

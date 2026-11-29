@@ -4,6 +4,7 @@ import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodI
 import type { LonLat } from '../osm/model';
 import { isBridge, isTunnel, roadLevel, type RoadWay } from '../osm/roads';
 import { timed } from '../perf';
+import type { ShadeCasters } from './ground-shade';
 import { buildRoadMesh, type Obstacle, type RoadMeshData, type RoadPart } from './road-geometry';
 
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
@@ -12,6 +13,9 @@ const GLASS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.Do
 const HIGHLIGHT = new THREE.Color('#97beff');
 const MONO = new THREE.Color('#ffffff');
 const GLASS_MONO = new THREE.Color('#bfe3e6');
+
+/** Высота объекта для градиента тени мостов, м. */
+const BRIDGE_SHADE_HEIGHT = 10;
 
 let worker: Worker | undefined;
 let nextJob = 1;
@@ -114,6 +118,16 @@ export class RoadsLayer implements CustomLayerInterface {
     if (!this.enabled || this.hidden()) return [];
     const meshes = this.meshes.filter((m) => m.userData.part === 0);
     return meshes.length ? [{ meshes, model: this.model }] : [];
+  }
+
+  /**
+   * Тень на земле: непрозрачное полотно мостов и развязок (тоннели — стекло — без тени). Высота для градиента — типичная
+   * высота моста: тень от полотна на 5–10 м почти не светлеет, как и тень невысокого здания.
+   */
+  shadowCasters(): ShadeCasters[] {
+    if (!this.enabled || this.hidden()) return [];
+    const objects = this.meshes.filter((m) => m.userData.part === 0);
+    return objects.length ? [{ objects, model: this.model, height: BRIDGE_SHADE_HEIGHT }] : [];
   }
 
   setEnabled(on: boolean) {

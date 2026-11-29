@@ -95,9 +95,11 @@ export function depthClamp(gl: WebGL2RenderingContext): { DEPTH_CLAMP_EXT: numbe
  * точки к солнцу первым встречает теневую сторону заслоняющего, а не дальнюю освещённую), остальные — теневым объёмам.
  * Обход граней ненадёжен: у частей с min_height стены и крыша закручены по-разному, низ — нормалью вверх. Поэтому
  * «наружу» — по самой форме: негоризонтальная грань — вверх, у низа части — вниз; вертикальная стена — в ту сторону,
- * где точка рядом со стеной не накрыта сверху крышей части (её проекцией в плане).
+ * где точка рядом со стеной вне контура части в плане. Контур — из данных (footprint): крыша оболочки обрезана там, где
+ * на ней стоит соседняя часть, и у стены Кремля, упёртой в башню, торцы по ней не определялись — полосы в тени.
+ * Без контура — по проекции крыш и низа самой оболочки.
  */
-export function awayFromSun(p: ArrayLike<number>): number[] {
+export function awayFromSun(p: ArrayLike<number>, footprint?: ArrayLike<number>[][]): number[] {
   const tris = p.length / 9;
   let zMin = Infinity;
   for (let i = 2; i < p.length; i += 3) zMin = Math.min(zMin, p[i]);
@@ -111,7 +113,15 @@ export function awayFromSun(p: ArrayLike<number>): number[] {
   // Крыши (и низ) в плане — для проверки «накрыта ли точка»
   const covers: number[] = [];
   for (let t = 0; t < tris; t++) if (Math.abs(normal(t)[2]) > 0.05) covers.push(t);
-  const covered = (x: number, y: number) => covers.some((t) => {
+  const inFootprint = (x: number, y: number) => {
+    let c = false;
+    for (const r of footprint!) for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+      const xi = r[i][0], yi = r[i][1], xj = r[j][0], yj = r[j][1];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  const covered = footprint?.length ? inFootprint : (x: number, y: number) => covers.some((t) => {
     const i = t * 9, ax = p[i], ay = p[i + 1], bx = p[i + 3], by = p[i + 4], cx = p[i + 6], cy = p[i + 7];
     const d1 = (x - bx) * (ay - by) - (ax - bx) * (y - by), d2 = (x - cx) * (by - cy) - (bx - cx) * (y - cy), d3 = (x - ax) * (cy - ay) - (cx - ax) * (y - ay);
     return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
@@ -123,7 +133,7 @@ export function awayFromSun(p: ArrayLike<number>): number[] {
     if (Math.abs(nz) > 0.05) {
       const bottom = Math.max(p[i + 2], p[i + 5], p[i + 8]) <= zMin + 0.01;
       if ((nz > 0) === bottom) { nx = -nx; ny = -ny; nz = -nz; }
-    } else if (covers.length) {
+    } else if (footprint?.length || covers.length) {
       const cx = (p[i] + p[i + 3] + p[i + 6]) / 3, cy = (p[i + 1] + p[i + 4] + p[i + 7]) / 3;
       if (covered(cx + nx * 0.05, cy + ny * 0.05) && !covered(cx - nx * 0.05, cy - ny * 0.05)) { nx = -nx; ny = -ny; }
     }

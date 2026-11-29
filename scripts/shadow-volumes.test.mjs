@@ -111,3 +111,14 @@ test('walls and roof wound differently, bottom facing up: still sorted by the sh
   assert.equal(kept.length, 6);
   assert.ok(!kept.some((t) => t >= 8 && t < 10), 'roof faces the sun');
 });
+
+test('walls are sorted by the footprint when the roof is trimmed under a neighbour', () => {
+  // Торец башни x = 0 (смотрит на запад, к солнцу) — крыша обрезана у торца: соседняя часть стоит сверху
+  const tri = box().slice(0, 4 * 18);
+  tri.push(5, 0, 100, 10, 0, 100, 10, 10, 100, 5, 0, 100, 10, 10, 100, 5, 10, 100);
+  // Западный торец — обратным обходом
+  for (let i = 3 * 18; i < 4 * 18; i += 9) for (let k = 0; k < 3; k++) [tri[i + 3 + k], tri[i + 6 + k]] = [tri[i + 6 + k], tri[i + 3 + k]];
+  const west = (t) => [0, 3, 6].every((k) => tri[t * 9 + k] === 0);
+  assert.ok(awayFromSun(tri).some(west), 'without the footprint the trimmed roof misleads');
+  assert.ok(!awayFromSun(tri, [[[0, 0], [10, 0], [10, 10], [0, 10]]]).some(west));
+});

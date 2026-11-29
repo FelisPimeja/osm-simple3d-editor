@@ -1269,11 +1269,14 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (hit && hit.sig === sig) return hit;
     if (hit) { hit.caps.geometry.dispose(); hit.sides.geometry.dispose(); hit.occluder.geometry.dispose(); }
     // Из исходных частей, не из слитого буфера: в нём стёкла (стены и крыши башен) — нули, они в своём меше
-    const solids: Float32Array[] = [];
+    const solids: Float32Array[] = [], footprints: number[][][][] = [];
     for (const it of g.items) {
       if (it.pending || g.hidden.has(it.feature.key) || strokeOnly(g, it)) continue;
       const n = it.positions.length / 3 - it.floorVertices;
-      if (n > 0) solids.push(it.positions.subarray(0, n * 3));
+      if (n > 0) {
+        solids.push(it.positions.subarray(0, n * 3));
+        footprints.push(it.feature.polygons.flatMap((q) => [q.outer, ...q.inners]).map((r) => r.map((ll) => g.toLocal(ll))));
+      }
     }
     // Карте от солнца — только теневые стороны частей, с высотой части над землёй (градиент тени, как у теней на
     // земле: в долях её полной длины)
@@ -1293,7 +1296,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       let top = -Infinity, cx = 0, cy = 0;
       for (let i = 0; i < p.length; i += 3) { top = Math.max(top, p[i + 2]); cx += p[i]; cy += p[i + 1]; }
       const k = 3 / p.length, base = ground.on ? ground.at(g.fromLocal([cx * k, cy * k])) : 0, h = Math.max(top - base, 0.1);
-      const back = awayFromSun(p), isBack = new Uint8Array(p.length / 9);
+      const back = awayFromSun(p, footprints[obj]), isBack = new Uint8Array(p.length / 9);
       for (const t of back) { isBack[t] = 1; for (let j = 0; j < 9; j++) away.push(p[t * 9 + j]); tops.push(h, h, h); objs.push(obj, obj, obj); }
       for (let t = 0; t < isBack.length; t++) if (!isBack[t]) for (let j = 0; j < 9; j++) lit.push(p[t * 9 + j]);
     });

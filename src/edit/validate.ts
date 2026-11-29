@@ -840,11 +840,7 @@ export function validateBuilding(g: BuildingGroup, features: Feature3D[]): Issue
     // Высота контура — максимум по частям (Key:building:part)
     const oh = parseLength(outline.tags.height);
     if (oh !== undefined) {
-      for (const f of parts) {
-        const ph = parseLength(f.tags.height);
-        if (ph !== undefined && ph > oh + 0.5) out.push({ key: f.key, level: 'warning', code: 'above', text: tr('height ({part} м) больше, чем у контура ({outline} м): на контуре указывают максимальную высоту здания.', { part: fmt(ph), outline: fmt(oh) }) });
-      }
-      // На самом контуре — одно предупреждение с исправлением: height = самая высокая часть
+      // Одно предупреждение на контуре с исправлением (height = самая высокая часть), не по одному на каждую часть выше
       const top = parts.map((f) => ({ f, h: parseLength(f.tags.height) })).filter((x): x is { f: Feature3D; h: number } => x.h !== undefined)
         .reduce<{ f: Feature3D; h: number } | undefined>((a, x) => (!a || x.h > a.h ? x : a), undefined);
       if (top && top.h > oh + 0.5) out.push({ key: outline.key, level: 'warning', code: 'above',
@@ -854,10 +850,6 @@ export function validateBuilding(g: BuildingGroup, features: Feature3D[]): Issue
     // Этажность контура — максимум по частям
     const ol = Number(outline.tags['building:levels']);
     if (Number.isFinite(ol)) {
-      for (const f of parts) {
-        const l = Number(f.tags['building:levels']);
-        if (Number.isFinite(l) && l > ol) out.push({ key: f.key, level: 'warning', code: 'above', text: tr('building:levels ({part}) больше, чем у контура ({outline}): на контуре указывают максимальную этажность здания.', { part: l, outline: ol }) });
-      }
       const maxLevels = Math.max(...parts.map((f) => Number(f.tags['building:levels'])).filter((l) => Number.isInteger(l)));
       if (maxLevels > ol) out.push({ key: outline.key, level: 'warning', code: 'above',
         text: tr('building:levels контура ({outline}) меньше, чем у самой высокой части ({part}): на контуре указывают максимальную этажность здания.', { outline: ol, part: maxLevels }),

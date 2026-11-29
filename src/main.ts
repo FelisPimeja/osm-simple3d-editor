@@ -16612,9 +16612,18 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   issues.push(...timed('проверка частей вне отношения', () => strayPartIssues(singles), (r) => `${r.length}`));
   yield;
   // Отдельные деревья в кадре (не входят в здания): размеры
+  // Загруженные — по своим тегам (без liveTree: тот ищет дерево перебором — O(n²) на тысячах деревьев вешал страницу);
+  // правленые и новые — отдельно, по сессии
   const b = map.getBounds();
-  for (const key of new Set([...overpass.treePoints().map((t) => t.key), ...editedTrees()])) {
-    const t = key ? liveTree(key) : undefined;
+  const edited = new Set(editedTrees());
+  const trees = overpass.treePoints();
+  for (let i = 0; i < trees.length; i++) {
+    const t = trees[i];
+    if (t.key && t.tags && !edited.has(t.key) && !session.isDeleted(t.key) && b.contains({ lng: t.p[0], lat: t.p[1] })) issues.push(...validateTree(t.key, t.tags));
+    if (i % 2000 === 1999) yield;
+  }
+  for (const key of edited) {
+    const t = liveTree(key);
     if (t && b.contains({ lng: t.p[0], lat: t.p[1] })) issues.push(...validateTree(t.key, t.tags));
   }
   return issues;

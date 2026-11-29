@@ -57,6 +57,8 @@ export interface Fix {
   fitOutline?: boolean;
   /** Убрать узлы (дрожание оцифровки) из всех путей, где они есть, — как Del на вершине со склейкой. */
   dropNodes?: number[];
+  /** Добавить часть основного объёма: кольцо (без повтора первой точки), узлы (undefined — новый узел) и теги. */
+  addPart?: { outer: LonLat[]; ids: (number | undefined)[]; tags: Record<string, string> };
   /** Вставить узел входа id в контур объекта key между узлами u и v (вход на стене, но не узел контура). */
   threadEntrance?: { id: number; u: number; v: number };
 }
@@ -815,12 +817,18 @@ export function validateBuilding(g: BuildingGroup, features: Feature3D[]): Issue
         const foot = g.type === 'relation' && g.id !== 0 && ground.length ? safe(() => polygonClipping.union(multi(ground[0]), ...ground.slice(1).map(multi))) : undefined;
         const edges = foot?.length === 1 ? foot[0].flatMap((r) => r.slice(0, -1).map((a, i) => [a, r[i + 1]] as const)) : [];
         const fit = edges.length > 0 && gap.every((poly) => poly.every((r) => r.every((q) => edges.some(([a, b]) => segDist(q, a, b) <= FIT_OUTLINE_DIST))));
+        const base = fit ? undefined : safe(() => mainVolumeFix(g, outline, coverParts, o, multi, p));
         out.push({ key: outline.key, level: 'warning', code: 'coverage', text: fit
           ? tr('Контур отступает от частей до {dist} м: {pct}% контура не покрыто частями. Похоже, контур нарисован не по следу здания — подгоните его под части.',
             { dist: fmt(FIT_OUTLINE_DIST), pct: Math.round((missing / outlineArea) * 100) })
           : tr('Части не покрывают {pct}% контура — этот участок не нарисован. Добавьте недостающую часть или проверьте роли в отношении.',
             { pct: Math.round((missing / outlineArea) * 100) }), area: gap.map(([outer, ...holes]) => ({ outer: ring(outer), inners: holes.map(ring) })),
-          ...(fit ? { fix: { label: tr('подогнать контур под части (входы — на новые стены)'), tags: {}, fitOutline: true } } : {}) });
+          ...(fit ? { fix: { label: tr('подогнать контур под части (входы — на новые стены)'), tags: {}, fitOutline: true } } : base ? { fix: base } : {}) });
+      } else if (!coverParts.some((f) => partGround(f.tags) === 'ground') && coverParts.some((f) => partGround(f.tags) === 'raised')) {
+        // Все части приподняты и закрывают контур сверху, а от земли — ничего: контур при частях не рисуется
+        const base = safe(() => mainVolumeFix(g, outline, coverParts, o, multi, p));
+        if (base) out.push({ key: outline.key, level: 'warning', code: 'no-base', fix: base,
+          text: tr('У здания нет частей от земли — только приподнятые. Контур при частях не рисуется, и основной объём под ними пропал.') });
       }
     }
     // Высота контура — максимум по частям (Key:building:part)
@@ -922,6 +930,83 @@ export function validateBuilding(g: BuildingGroup, features: Feature3D[]): Issue
     }
   }
   return out;
+}
+
+/** Основной объём: остаток контура без частей на земле — от этой площади, м², и средней ширины, м (иначе щель обрисовки). */
+const BASE_MIN_AREA = 4;
+const BASE_MIN_WIDTH = 1;
+/** Приподнятая часть над остатком — от этой площади пересечения, м². */
+const BASE_TOUCH = 1;
+/** Низы приподнятых частей считаем одним уровнем в этих пределах, м. */
+const BASE_SAME = 0.3;
+/** Приподнятые части, по которым берём высоту, лежат в контуре почти целиком: козырёк над тротуаром — не верх здания. */
+const BASE_INSIDE = 0.9;
+/** Совпадение вершины остатка с узлом контура или части, м. */
+const BASE_NODE = 0.05;
+const BASE_SKIP = new Set(['roof', 'carport', 'canopy', 'bridge']);
+const BASE_LOOK = /^(building:colou?r|building:material|colou?r|material)$/;
+const BASE_OUTLINE = /^(height|min_height|building:levels|building:min_level|roof:)/;
+
+/**
+ * Пропущенный основной объём: у здания есть части, поэтому контур не рисуется, а сам объём от земли автор,
+ * видимо, имел в виду контуром (relation/17231932 — одна надстройка на крыше). Новая часть — контур минус части
+ * на земле (подземные и приподнятые не вычитаются). Верх — по низу приподнятых частей над ней (в той же форме:
+ * этажи или метры, как у них), а если их нет — высота и крыша контура (или отношения). Спорное — без исправления:
+ * остаток из нескольких кусков или с дырой, узкая полоса, приподнятые части с разными низами (кроме ярусов
+ * друг на друге), козырёк за контуром, навесы и мосты вместо здания.
+ */
+function mainVolumeFix(g: BuildingGroup, outline: Feature3D, parts: Feature3D[], o: MultiPolygon, multi: (f: Feature3D) => MultiPolygon,
+  p: ReturnType<typeof projector>): Fix | undefined {
+  if (BASE_SKIP.has(outline.tags.building)) return;
+  const ground = parts.filter((f) => partGround(f.tags) === 'ground');
+  const raised = parts.filter((f) => partGround(f.tags) === 'raised');
+  const rest = ground.length ? polygonClipping.difference(o, ...ground.map(multi)) : o;
+  const kept = rest.filter((poly) => {
+    const a = multiArea([poly]);
+    return a >= BASE_MIN_AREA && (2 * a) / perimeter(poly[0] as [number, number][]) >= BASE_MIN_WIDTH;
+  });
+  if (kept.length !== 1 || kept[0].length !== 1) return;
+  const piece: MultiPolygon = [kept[0]];
+  const over = raised.map((f) => ({ f, x: polygonClipping.intersection(multi(f), piece), min: computeHeights(f.tags).min }))
+    .filter((r) => multiArea(r.x) > BASE_TOUCH).sort((a, b) => a.min - b.min);
+  const tags: Record<string, string> = { 'building:part': 'yes' };
+  if (over.length) {
+    if (over.some((r) => multiArea(polygonClipping.intersection(multi(r.f), o)) < multiArea(multi(r.f)) * BASE_INSIDE)) return;
+    const base = over[0].min;
+    if (base <= 0.01) return;
+    const seats = over.filter((r) => r.min - base <= BASE_SAME);
+    // Выше — только ярусы, стоящие на нижних (уступы башни): их след над остатком почти весь над нижними частями
+    const below = polygonClipping.union(seats[0].x, ...seats.slice(1).map((r) => r.x));
+    for (const r of over.slice(seats.length)) {
+      if (multiArea(polygonClipping.intersection(r.x, below)) < multiArea(r.x) * BASE_INSIDE) return;
+    }
+    const same = (key: string, num: (v: string) => number | undefined) => {
+      const v = seats.map((r) => r.f.tags[key]);
+      return v.every((x) => x !== undefined && num(x) !== undefined && Math.abs(num(x)! - num(v[0]!)!) < 0.01) ? v[0]!.trim() : undefined;
+    };
+    const h = same('min_height', parseLength), l = same('building:min_level', (v) => (Number.isFinite(Number(v)) ? Number(v) : undefined));
+    if (h === undefined && l === undefined) return; // низ задан у частей по-разному — пусть решает человек
+    if (h !== undefined) tags.height = h;
+    if (l !== undefined) tags['building:levels'] = l;
+  } else {
+    // Высота основного объёма — с контура; нет на нём — с отношения
+    const from = outline.tags.height !== undefined || outline.tags['building:levels'] !== undefined ? outline.tags : g.tags;
+    for (const [k, v] of Object.entries(from)) if (BASE_OUTLINE.test(k)) tags[k] = v;
+  }
+  for (const [k, v] of Object.entries(outline.tags)) if (BASE_LOOK.test(k)) tags[k] = v;
+  // Узлы: вершины остатка, совпавшие с узлами контура и частей на земле, — те же узлы, остальные — новые
+  const nodes: { q: number[]; id: number; c: LonLat }[] = [];
+  for (const f of [outline, ...ground]) for (const poly of f.polygons) {
+    poly.outer.forEach((c, i) => { const id = poly.outerIds?.[i]; if (id !== undefined) nodes.push({ q: p(c), id, c }); });
+    poly.inners.forEach((r, j) => r.forEach((c, i) => { const id = poly.innerIds?.[j]?.[i]; if (id !== undefined) nodes.push({ q: p(c), id, c }); }));
+  }
+  const ring = kept[0][0].slice(0, -1);
+  const hit = ring.map((q) => nodes.find((n) => Math.hypot(n.q[0] - q[0], n.q[1] - q[1]) <= BASE_NODE));
+  const ids = hit.map((n) => n?.id);
+  if (new Set(ids.filter((id) => id !== undefined)).size !== ids.filter((id) => id !== undefined).length) return;
+  const outer = ring.map((q, i) => hit[i]?.c ?? p.back(q));
+  const what = tags.height !== undefined ? `height=${tags.height}` : tags['building:levels'] !== undefined ? `building:levels=${tags['building:levels']}` : '';
+  return { label: what ? tr('добавить часть основного объёма ({tags})', { tags: what }) : tr('добавить часть основного объёма'), tags: {}, addPart: { outer, ids, tags } };
 }
 
 /** Значения room, к которым нужен парный тег amenity. */

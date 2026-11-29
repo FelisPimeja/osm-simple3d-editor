@@ -1838,5 +1838,10 @@
   "Где тень бледнеет полностью: доля полной длины тени объекта (зависит от его высоты)": "Where the fade is complete, as a share of the object's full shadow length (depends on its height)",
   "Источник рельефа": "Terrain source",
   "Откуда брать высоты для рельефа, отмывки и горизонталей. Esri — только для показа: высоты не попадают в правки": "Where heights for terrain, hillshade and contours come from. Esri is view only: its heights never go into edits",
-  "У рельефа «{name}» нет атрибуции": "Terrain “{name}” has no attribution"
+  "У рельефа «{name}» нет атрибуции": "Terrain “{name}” has no attribution",
+  "добавить часть основного объёма ({tags})": "add a main volume part ({tags})",
+  "добавить часть основного объёма": "add a main volume part",
+  "У здания нет частей от земли — только приподнятые. Контур при частях не рисуется, и основной объём под ними пропал.": "The building has no parts starting from the ground, only raised ones. The outline is not rendered when there are parts, so the main volume under them is missing.",
+  "Откройте здание, чтобы добавить часть основного объёма.": "Open the building to add the main volume part.",
+  "Добавлена часть основного объёма {key}.": "Added main volume part {key}."
 }

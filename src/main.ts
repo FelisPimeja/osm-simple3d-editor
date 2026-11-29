@@ -6186,6 +6186,21 @@ function createDrawn(ring: [number, number][], z: number, tagsFor?: Record<strin
   return;
 }
 
+/** Исправление валидатора: часть основного объёма на узлах контура (недостающие узлы — новые) в здание режима. */
+function addMainPart(fix: NonNullable<Issue['fix']>['addPart'] & {}): string | undefined {
+  const ids = fix.ids.map((id) => id ?? nextNewId--);
+  const wayId = nextNewId--, key = `way/${wayId}`;
+  const part: Feature3D = { key, type: 'way', id: wayId, version: 0, kind: 'part', tags: { ...fix.tags },
+    polygons: [{ outer: fix.outer.slice(), inners: [], outerIds: ids, innerIds: [] }], hasParts: false };
+  const edits: Parameters<typeof session.editMany>[0] = [{ key, create: part }];
+  const group = attachParts(edits, [wayId]);
+  if (typeof group === 'string') return group;
+  session.editMany(edits);
+  if (group) enterFocus(group);
+  select(key);
+  setStatus(tr('Добавлена часть основного объёма {key}.', { key }));
+}
+
 /**
  * Добавить новые пути частями здания режима: в его отношение, а у отдельного здания — в новое отношение
  * (исходный путь — контур). Правки дописываются в edits; созданное отношение возвращается (в него потом входим).
@@ -17155,6 +17170,12 @@ function applyFixes(list: Issue[]) {
   const splits = list.filter((i) => i.fix?.splitLevels);
   if (splits.length) void splitRoomsByLevel(splits);
   list = list.filter((i) => !i.fix?.splitLevels);
+  const addPart = list.find((i) => i.fix?.addPart);
+  if (addPart) {
+    if (focus && groupOf(addPart.key)?.key === focus.key) { const err = addMainPart(addPart.fix!.addPart!); if (err) setStatus(err, true); }
+    else setStatus(tr('Откройте здание, чтобы добавить часть основного объёма.'), true);
+    list = list.filter((i) => !i.fix?.addPart);
+  }
   const fitFix = list.find((i) => i.fix?.fitOutline);
   if (fitFix) {
     if (focus && groupOf(fitFix.key)?.key === focus.key) fixOutline(true);

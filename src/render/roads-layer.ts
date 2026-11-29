@@ -8,7 +8,12 @@ import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
 import { buildRoadMesh, type Obstacle, type RoadMeshData, type RoadPart } from './road-geometry';
 
-const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+// Сдвиг глубины (как у оболочек зданий): рёбра на гранях не тонут в них
+const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+/** Рёбра мостов — как у зданий: без них светлые настил, борта и опоры сливались между собой. */
+const EDGES = new THREE.LineBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55 });
+/** Порог угла ребра, °: изгиб настила по кривой (несколько градусов на отрезок) ребром не считается. */
+const EDGE_ANGLE = 30;
 const GLASS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false });
 /** Цвета как у зданий: выделенное, монохром непрозрачного и стекла. */
 const HIGHLIGHT = new THREE.Color('#97beff');
@@ -80,6 +85,7 @@ export class RoadsLayer implements CustomLayerInterface {
   private origin = new MercatorCoordinate(0, 0, 0);
   private metre = 1;
   private meshes: THREE.Mesh[] = [];
+  private edges: THREE.LineSegments[] = [];
   /** Для клика: части сборки и пути, на которые ссылаются их треугольники. */
   private parts: RoadPart[] = [];
   private ways: RoadWay[] = [];
@@ -306,6 +312,13 @@ export class RoadsLayer implements CustomLayerInterface {
       mesh.frustumCulled = false;
       this.meshes.push(mesh);
       this.scene.add(mesh);
+      if (order === 0) {
+        const lines = new THREE.LineSegments(new THREE.EdgesGeometry(g, EDGE_ANGLE), EDGES);
+        lines.frustumCulled = false;
+        lines.renderOrder = 2;
+        this.edges.push(lines);
+        this.scene.add(lines);
+      }
     }
     if (data.solid.positions.length) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
     this.paint();
@@ -352,6 +365,8 @@ export class RoadsLayer implements CustomLayerInterface {
 
   private clearMeshes() {
     for (const mesh of this.meshes) { mesh.geometry.dispose(); this.scene.remove(mesh); }
+    for (const lines of this.edges) { lines.geometry.dispose(); this.scene.remove(lines); }
+    this.edges = [];
     if (this.volumes) { this.volumes.caps.geometry.dispose(); this.volumes.sides.geometry.dispose(); this.volumes = undefined; }
     this.meshes = [];
     this.parts = [];

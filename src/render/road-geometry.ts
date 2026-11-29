@@ -905,6 +905,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // Разделитель посередине между встречными проезжими частями общего полотна: невысокий бортик по стыку лент
   // (при широком зазоре — по середине настила между ними)
   const isRoad = (wi: number) => !PATHS.has(ways[wi].tags.highway) && !isRailTags(ways[wi].tags);
+  const wayEdges = new Map<number, number[]>();
+  const dividerAt = new Map<string, { p: number[][]; lo: number; hi: number }>();
+  edges.forEach((g, gi) => { const l = wayEdges.get(g.way); if (l) l.push(gi); else wayEdges.set(g.way, [gi]); });
+  // Встречные пути каждого пути (соседи его отрезков по любую сторону)
+  const opposite = new Map<number, Set<number>>();
+  edges.forEach((g, gi) => { for (const k of [0, 1]) { const fj = neighbour[k][gi]; if (fj < 0) continue; const set = opposite.get(g.way) ?? new Set(); set.add(edges[fj].way); opposite.set(g.way, set); } });
   edges.forEach((e, ei) => {
     for (const k of [0, 1]) {
       const fj = neighbour[k][ei];
@@ -915,25 +921,46 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if ((xs[e.b] - xs[e.a]) * (xs[f.b] - xs[f.a]) + (ys[e.b] - ys[e.a]) * (ys[f.b] - ys[f.a]) >= 0) continue;
       cur = e.way;
       const sign = k === 0 ? 1 : -1;
-      // Поперечное расстояние до оси соседа (по середине e) — стык посередине между краями лент
-      const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l;
-      const mx = (xs[e.a] + xs[e.b]) / 2, my = (ys[e.a] + ys[e.b]) / 2;
-      const vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
-      const t = (mx - xs[f.a]) * vx + (my - ys[f.a]) * vy;
-      const dist = Math.abs((xs[f.a] + vx * t - mx) * nx + (ys[f.a] + vy * t - my) * ny);
-      const we = edgeWidth(ei), wf = edgeWidth(fj);
-      const gap = dist - (we + wf) / 2;
-      const off = gap < 1 ? dist * we / (we + wf) : we / 2 + gap / 2;
-      const [lax, lay] = leftAt(ei, e.a), [lbx, lby] = leftAt(ei, e.b);
-      const ka = off / (Math.hypot(lax, lay) || 1), kb = off / (Math.hypot(lbx, lby) || 1);
-      const ca = [xs[e.a] + sign * lax * ka, ys[e.a] + sign * lay * ka], cb = [xs[e.b] + sign * lbx * kb, ys[e.b] + sign * lby * kb];
-      const ha = height[e.a], hb = height[e.b];
-      const hw = DIVIDER_W_M / 2;
-      const a1 = [ca[0] + nx * hw, ca[1] + ny * hw], a2 = [ca[0] - nx * hw, ca[1] - ny * hw];
-      const b1 = [cb[0] + nx * hw, cb[1] + ny * hw], b2 = [cb[0] - nx * hw, cb[1] - ny * hw];
-      quad(solid, solidC, PARAPET, [a1[0], a1[1], ha + DIVIDER_H_M], [b1[0], b1[1], hb + DIVIDER_H_M], [b2[0], b2[1], hb + DIVIDER_H_M], [a2[0], a2[1], ha + DIVIDER_H_M]);
-      quad(solid, solidC, PARAPET, [a1[0], a1[1], ha], [b1[0], b1[1], hb], [b1[0], b1[1], hb + DIVIDER_H_M], [a1[0], a1[1], ha + DIVIDER_H_M]);
-      quad(solid, solidC, PARAPET, [a2[0], a2[1], ha], [b2[0], b2[1], hb], [b2[0], b2[1], hb + DIVIDER_H_M], [a2[0], a2[1], ha + DIVIDER_H_M]);
+      // Положение — в вершинах, по расстоянию до оси встречного пути (ломаной целиком): соседние куски сходятся в общей
+      // вершине. По середине каждого отрезка встречная ось бывала на разном расстоянии — бортик шёл лесенкой
+      const wf = edgeWidth(fj);
+      const along = (v: number) => {
+        const key = `${v}|${sign}`, cached = dividerAt.get(key);
+        if (cached) return cached;
+        const px = xs[v], py = ys[v];
+        let dist = Infinity, hOpp = height[v];
+        // Встречная проезжая часть бывает из нескольких путей: на конце соседа f ближе уже следующий
+        for (const gi of [...opposite.get(e.way) ?? []].flatMap((w) => wayEdges.get(w) ?? [])) {
+          const g = edges[gi], dx = xs[g.b] - xs[g.a], dy = ys[g.b] - ys[g.a], l2 = dx * dx + dy * dy || 1;
+          // Только встречные отрезки с той же стороны, что и f
+          if (dx * (xs[e.b] - xs[e.a]) + dy * (ys[e.b] - ys[e.a]) >= 0) continue;
+          if (sign * ((xs[g.a] + xs[g.b]) / 2 - px) * -(ys[e.b] - ys[e.a]) + sign * ((ys[g.a] + ys[g.b]) / 2 - py) * (xs[e.b] - xs[e.a]) <= 0) continue;
+          const t = Math.max(0, Math.min(1, ((px - xs[g.a]) * dx + (py - ys[g.a]) * dy) / l2));
+          const d = Math.hypot(xs[g.a] + dx * t - px, ys[g.a] + dy * t - py);
+          if (d < dist) { dist = d; hOpp = height[g.a] + (height[g.b] - height[g.a]) * t; }
+        }
+        if (!Number.isFinite(dist)) {
+          const t = Math.max(0, Math.min(1, ((px - xs[f.a]) * (xs[f.b] - xs[f.a]) + (py - ys[f.a]) * (ys[f.b] - ys[f.a])) / (lf * lf)));
+          dist = Math.hypot(xs[f.a] + (xs[f.b] - xs[f.a]) * t - px, ys[f.a] + (ys[f.b] - ys[f.a]) * t - py);
+        }
+        const we = vertexWidth[v], gap = dist - (we + wf) / 2;
+        const off = gap < 1 ? dist * we / (we + wf) : we / 2 + gap / 2;
+        // leftAt — со стыком: при смещении на полширины даёт точку на краю, масштабом — на расстоянии off от оси
+        const [lx, ly] = leftAt(ei, v), half = we / 2 || 1;
+        const c = [px + sign * lx * off / half, py + sign * ly * off / half];
+        const w = DIVIDER_W_M / 2 / half;
+        // Высота — по обоим полотнам: встречные ленты на уклоне бывают чуть разной высоты, а куски бортика строятся то от
+        // одной, то от другой — по высоте своей ленты они шли ступеньками. Низ — по нижней, верх — над верхней
+        const r = { p: [[c[0] + lx * w, c[1] + ly * w], [c[0] - lx * w, c[1] - ly * w]], lo: Math.min(height[v], hOpp), hi: Math.max(height[v], hOpp) + DIVIDER_H_M };
+        // Соседние куски в общей вершине — ровно в одной точке: иначе вершины не сливаются и на стыке рисуется ребро
+        dividerAt.set(key, r);
+        return r;
+      };
+      const A = along(e.a), B = along(e.b);
+      const [a1, a2] = A.p, [b1, b2] = B.p;
+      quad(solid, solidC, PARAPET, [a1[0], a1[1], A.hi], [b1[0], b1[1], B.hi], [b2[0], b2[1], B.hi], [a2[0], a2[1], A.hi]);
+      quad(solid, solidC, PARAPET, [a1[0], a1[1], A.lo], [b1[0], b1[1], B.lo], [b1[0], b1[1], B.hi], [a1[0], a1[1], A.hi]);
+      quad(solid, solidC, PARAPET, [a2[0], a2[1], A.lo], [b2[0], b2[1], B.lo], [b2[0], b2[1], B.hi], [a2[0], a2[1], A.hi]);
     }
   });
 

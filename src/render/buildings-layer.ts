@@ -15,13 +15,15 @@ import { estimatedPartLevels, generateWindows, partWindowSize, wantsGeneratedWin
 /** Ниши входов: по умолчанию включены (localStorage entranceNiches=0 и перезагрузка — выключить). */
 const entranceNiches = (() => { try { return localStorage.getItem('entranceNiches') !== '0'; } catch { return true; } })();
 import * as THREE from 'three';
+import { SunShadow, SUN_SHADOW, sunShadowShader, SUN_SHADOW_ZOOM, HULL_POINTS } from './sun-shadow';
+import { buildVolumes, VOLUME_MATERIALS, stencilTest, depthClamp, awayFromSun } from './shadow-volumes';
 import { CONTRAST, lit, setContrastLight, toneMapping } from './look';
 import polygonClipping, { type MultiPolygon as ClipMulti } from 'polygon-clipping';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
-import { buildShade, CAST_MATERIAL, CAST_ON_MAP, CAST_TO_BUF, COMPOSITE_MATERIAL, SHADE_MATERIAL, SHADE_ON_MAP, SHADE_TO_BUF, type ShadeCasters, type ShadeSource } from './ground-shade';
+import { buildShade, hull2d, CAST_MATERIAL, CAST_ON_MAP, CAST_TO_BUF, COMPOSITE_MATERIAL, SHADE_MATERIAL, SHADE_ON_MAP, SHADE_TO_BUF, type ShadeCasters, type ShadeSource } from './ground-shade';
 import { ground } from './ground';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LngLat, MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MlMap, type PointLike } from 'maplibre-gl';
@@ -648,6 +650,18 @@ function withLevelRoofCut<T extends THREE.Material>(material: T): T {
   return material;
 }
 for (const m of [MATERIAL, THIN_MATERIAL, DEPTH_ONLY_MATERIAL]) withLevelRoofCut(m);
+/** Те же материалы для граней внутри теневых объёмов соседей: прямое солнце гасится на насыщенность тени. */
+const [UNLIT_MATERIAL, UNLIT_THIN_MATERIAL] = [MATERIAL, THIN_MATERIAL].map((m) => {
+  const u = m.clone(), base = m.onBeforeCompile;
+  u.onBeforeCompile = (sh, r) => { base.call(u, sh, r); sunShadowShader(sh, true); };
+  return u;
+});
+for (const m of [MATERIAL, THIN_MATERIAL]) { const base = m.onBeforeCompile; m.onBeforeCompile = (sh, r) => { base.call(m, sh, r); sunShadowShader(sh); }; }
+/**
+ * Тени зданий на здания: 'volumes' — аналитические теневые объёмы (по умолчанию), 'map' — карта глубины от
+ * солнца (запасной вариант: localStorage osm3d.sunShadows = 'map').
+ */
+const SUN_SHADOW_MODE: 'volumes' | 'map' = (() => { try { return localStorage.getItem('osm3d.sunShadows') === 'map' ? 'map' : 'volumes'; } catch { return 'volumes'; } })();
 EDGE_MATERIAL.onBeforeCompile = paneFarShader;
 /** Видимые рёбра в режиме контуров — темнее обычных: кроме них от здания может ничего не остаться. */
 const WIRE_EDGE_OPACITY = 0.9;
@@ -988,6 +1002,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const split = overFirst && underlays && this.underlays.hasOver();
     if (underlays) this.underlays.render(this.drawMain(options), 'under');
     if (this.visible && !this.wireframe && !this.focused && !this.sketching && this.graphics.shadows && this.opacity > 0) this.renderShade(options);
+    this.updateSunShadow();
     if (split) {
       timed(`${this.id}: кадр (CPU)`, () => this.renderWire(options, 'wire-fills'), () => `${this.groups.size} групп`);
       this.underlays.render(this.drawMain(options), 'over');
@@ -1235,6 +1250,104 @@ export class BuildingsLayer implements CustomLayerInterface {
   private drawTarget: THREE.WebGLRenderTarget | null = null;
 
   /** resetState three сбрасывает и цель отрисовки — вернуть её. */
+  /** Объёмам нужен EXT_depth_clamp — без него карта глубины. */
+  private sunShadowMode(): 'volumes' | 'map' {
+    return SUN_SHADOW_MODE === 'volumes' && depthClamp(this.renderer!.getContext() as WebGL2RenderingContext) ? 'volumes' : 'map';
+  }
+  private sunShadowsWanted(groups: number): boolean {
+    return this.visible && !this.wireframe && !this.focused && !this.sketching && !!this.graphics.shadows && groups > 0 && (this.map?.getZoom() ?? 0) >= SUN_SHADOW_ZOOM;
+  }
+  /** Теневые объёмы и затенённая копия оболочки группы — по слитой геометрии и скрытым. */
+  private volumeCache = new WeakMap<THREE.BufferGeometry, { sig: string; caps: THREE.Mesh; sides: THREE.Mesh; unlit: THREE.Mesh; occluder: THREE.Mesh; hulls: Float32Array }>();
+  private shadowVolumes(g: MeshGroup) {
+    const geom = g.mesh?.geometry;
+    if (!geom) return;
+    const sig = `${[...g.hidden].join()}|${g.items.length}`;
+    const hit = this.volumeCache.get(geom);
+    if (hit && hit.sig === sig) return hit;
+    if (hit) { hit.caps.geometry.dispose(); hit.sides.geometry.dispose(); hit.occluder.geometry.dispose(); }
+    // Из исходных частей, не из слитого буфера: в нём стёкла (стены и крыши башен) — нули, они в своём меше
+    const solids: Float32Array[] = [];
+    for (const it of g.items) {
+      if (it.pending || g.hidden.has(it.feature.key) || strokeOnly(g, it)) continue;
+      const n = it.positions.length / 3 - it.floorVertices;
+      if (n > 0) solids.push(it.positions.subarray(0, n * 3));
+    }
+    // Карте от солнца — только теневые стороны частей, с высотой части над землёй (градиент тени, как у теней на
+    // земле: в долях её полной длины)
+    const away: number[] = [], tops: number[] = [], objs: number[] = [];
+    // Объёмы — только от граней к солнцу: у замкнутой части их призмы проходят сквозь неё и дают всю тень. Призмы
+    // теневых сторон лишние, а у стыка с крышей соседа (их крышка — в 5 см перед стеной и уходит ниже крыши) сбивали
+    // счёт: зубцы и светлая полоса под стеной
+    const lit: number[] = [];
+    // Оболочки частей в плане — градиент от них, как у теней на земле (внутри оболочки — без бледнения)
+    const hulls = new Float32Array(solids.length * HULL_POINTS * 2);
+    solids.forEach((p, obj) => {
+      const hull = hull2d(p, p.length / 3), m = hull.n;
+      for (let j = 0; j < HULL_POINTS; j++) {
+        const q = m ? Math.min(m - 1, Math.floor(j * m / Math.min(m, HULL_POINTS))) : 0, o = (obj * HULL_POINTS + j) * 2;
+        hulls[o] = m ? hull.e[q * 5] : p[0]; hulls[o + 1] = m ? hull.e[q * 5 + 1] : p[1];
+      }
+      let top = -Infinity, cx = 0, cy = 0;
+      for (let i = 0; i < p.length; i += 3) { top = Math.max(top, p[i + 2]); cx += p[i]; cy += p[i + 1]; }
+      const k = 3 / p.length, base = ground.on ? ground.at(g.fromLocal([cx * k, cy * k])) : 0, h = Math.max(top - base, 0.1);
+      const back = awayFromSun(p), isBack = new Uint8Array(p.length / 9);
+      for (const t of back) { isBack[t] = 1; for (let j = 0; j < 9; j++) away.push(p[t * 9 + j]); tops.push(h, h, h); objs.push(obj, obj, obj); }
+      for (let t = 0; t < isBack.length; t++) if (!isBack[t]) for (let j = 0; j < 9; j++) lit.push(p[t * 9 + j]);
+    });
+    const built = timed('теневые объёмы', () => buildVolumes(lit, [[0, lit.length / 3]]));
+    const mesh = (a: Float32Array) => { const vg = new THREE.BufferGeometry(); vg.setAttribute('position', new THREE.BufferAttribute(a, 3)); return new THREE.Mesh(vg); };
+    const caps = mesh(built.caps), sides = mesh(built.sides), occluder = mesh(new Float32Array(away));
+    occluder.geometry.setAttribute('shadeTop', new THREE.BufferAttribute(new Float32Array(tops), 1));
+    occluder.geometry.setAttribute('shadeObj', new THREE.BufferAttribute(new Float32Array(objs), 1));
+    const unlit = new THREE.Mesh(geom, [UNLIT_MATERIAL, UNLIT_THIN_MATERIAL]);
+    // Камера стёкол и матрица карты от солнца — та же, что у оболочки группы
+    unlit.onBeforeRender = g.mesh!.onBeforeRender;
+    for (const m of [caps, sides, unlit, occluder]) { m.frustumCulled = false; m.renderOrder = g.mesh!.renderOrder; }
+    const out = { sig, caps, sides, unlit, occluder, hulls };
+    this.volumeCache.set(geom, out);
+    return out;
+  }
+  /**
+   * Трафарет теней: глубина оболочек всех групп, затем объёмы (z-fail). После — у групп грани вне объёмов рисуются
+   * обычным материалом, внутри — без прямого солнца.
+   */
+  private stencilShadows(groups: MeshGroup[], main: THREE.Matrix4): Map<MeshGroup, THREE.Mesh> {
+    const renderer = this.renderer!, out = new Map<MeshGroup, THREE.Mesh>();
+    this.resetState();
+    // Маску записи и значение очистки MapLibre оставляет своими — трафарет чистим напрямую
+    const gl = renderer.getContext();
+    gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
+    for (const g of groups) {
+      if (!g.mesh) continue;
+      g.camera.projectionMatrix = main.clone().multiply(g.model);
+      const was = g.mesh.material;
+      g.mesh.material = DEPTH_ONLY_MATERIAL;
+      try { renderer.render(g.mesh, g.camera); } finally { g.mesh.material = was; }
+    }
+    const clamp = depthClamp(gl as WebGL2RenderingContext)!;
+    gl.enable(clamp.DEPTH_CLAMP_EXT);
+    try { for (const g of groups) {
+      const v = this.shadowVolumes(g);
+      if (!v) continue;
+      g.camera.projectionMatrix = main.clone().multiply(g.model);
+      for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { v[part].material = m; renderer.render(v[part], g.camera); }
+      out.set(g, v.unlit);
+    } } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
+    return out;
+  }
+  /** Карта глубины от солнца для теней зданий на здания. */
+  private readonly sunShadow = new SunShadow();
+  private updateSunShadow() {
+    const groups = [...this.activeGroups()];
+    const on = this.sunShadowsWanted(groups.length) && this.sunShadow.fit(this.lastMain!, groups[0].metersToMerc, new THREE.Vector3(groups[0].origin.x, groups[0].origin.y, 0),
+        // С рельефом земля у центра экрана — на высоте отметки, не на нуле
+        this.map?.getTerrain() ? this.map.queryTerrainElevation(this.map.getCenter()) ?? 0 : 0);
+    SUN_SHADOW.on.value = !on ? 0 : this.sunShadowMode() === 'map' ? 1 : 2;
+    SUN_SHADOW.shadow.value = CONTRAST.shadow; SUN_SHADOW.grad.value = CONTRAST.grad; SUN_SHADOW.gradLen.value = CONTRAST.gradLen;
+    if (on) this.sunShadow.render(this.renderer!, groups.flatMap((g) => { const v = this.shadowVolumes(g); return v ? [{ mesh: v.occluder, model: g.model, hulls: v.hulls }] : []; }));
+    if (this.drawTarget) this.renderer!.setRenderTarget(this.drawTarget);
+  }
   private resetState() {
     this.renderer!.resetState();
     if (this.drawTarget) this.renderer!.setRenderTarget(this.drawTarget);
@@ -1268,7 +1381,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
     let c = this.composite;
     if (!c) {
-      const target = new THREE.WebGLRenderTarget(w, h, { samples: 4, type: THREE.HalfFloatType });
+      const target = new THREE.WebGLRenderTarget(w, h, { samples: 4, type: THREE.HalfFloatType, stencilBuffer: true });
       const material = new THREE.MeshBasicMaterial({ map: target.texture, transparent: true, depthTest: false, depthWrite: false, premultipliedAlpha: true });
       const scene = new THREE.Scene();
       scene.add(new THREE.Mesh(new THREE.PlaneGeometry(2, 2), material));
@@ -1383,6 +1496,8 @@ export class BuildingsLayer implements CustomLayerInterface {
     // в режиме контуров — после здания, чтобы пунктир скрытых рёбер здания не терялся за соседями
     const order = this.wireframe ? [...this.activeGroups(), ...ghosts] : [...ghosts, ...this.activeGroups()];
     if (!this.focused && this.mapIndoorObj?.built.size) order.push(this.mapIndoorObj.g);
+    const active = [...this.activeGroups()];
+    const shaded = this.sunShadowMode() === 'volumes' && pass !== 'wire-lines' && this.sunShadowsWanted(active.length) ? this.stencilShadows(active, main) : undefined;
     for (const g of order) {
       // Выбор и камера берут projectionMatrix с глубиной MapLibre — сжатая только на время отрисовки
       const pick = g.camera.projectionMatrix = this.lastMain.clone().multiply(g.model);
@@ -1397,7 +1512,12 @@ export class BuildingsLayer implements CustomLayerInterface {
       this.resetState();
       const restore = this.filterPass(g, pass);
       const unghost = ghost ? this.ghostGroup(g, pass) : () => {};
-      try { renderer.render(g.scene, g.camera); } finally { unghost(); restore(); EDGE_MATERIAL.opacity = edgeOpacity; }
+      const unlit = shaded?.get(g);
+      if (unlit) { stencilTest(MATERIAL, true, true); stencilTest(THIN_MATERIAL, true, true); stencilTest(UNLIT_MATERIAL, true, false); stencilTest(UNLIT_THIN_MATERIAL, true, false); g.scene.add(unlit); }
+      try { renderer.render(g.scene, g.camera); } finally {
+        unghost(); restore(); EDGE_MATERIAL.opacity = edgeOpacity;
+        if (unlit) { g.scene.remove(unlit); stencilTest(MATERIAL, false, true); stencilTest(THIN_MATERIAL, false, true); }
+      }
       g.camera.projectionMatrix = pick;
       triangles += renderer.info.render.triangles;
     }
@@ -7757,6 +7877,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     g.mesh = new THREE.Mesh(geom, [MATERIAL, THIN_MATERIAL]);
     g.mesh.frustumCulled = false; // своя матрица проекции — штатный culling не годится
     paneEyeHook(g.mesh, g.silhouetteEye);
+    { const pane = g.mesh.onBeforeRender, model = g.model; g.mesh.onBeforeRender = (...a) => { pane(...a); SUN_SHADOW.matrix.value.copy(this.sunShadow.light).multiply(model); SUN_SHADOW.frame.value.copy(this.sunShadow.toFrame).multiply(model); }; }
     g.scene.add(g.mesh);
     timed('геометрия: стекло', () => this.rebuildGlass(g));
     buildPassageRails(g);

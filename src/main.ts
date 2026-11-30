@@ -2980,11 +2980,11 @@ function resolveClick(key: string | undefined): string | undefined {
 }
 
 /** Здание объекта в режиме карты: отношение type=building, контур здания без отношения или сам объект. */
-function buildingKey(key: string): string {
+function buildingKey(key: string, pool?: Feature3D[]): string {
   const g = groupOf(key);
   if (g) return g.key;
   const f = entity(key) as Feature3D | undefined;
-  return (f?.polygons?.length && implicitBuilding(f)?.outline) || key;
+  return (f?.polygons?.length && implicitBuilding(f, pool)?.outline) || key;
 }
 
 /** Ключи для подсветки: у группы — все её члены, у контура здания без отношения — и части внутри. */
@@ -3592,11 +3592,11 @@ function inFocus(k: string): boolean {
   return focus.members.includes(k) || !!groupOf(focus.key)?.members.includes(k) || !!groupOf(focus.members[0])?.members.includes(k);
 }
 
-function soloGroup(key: string): BuildingGroup | undefined {
+function soloGroup(key: string, pool?: Feature3D[]): BuildingGroup | undefined {
   const f = entity(key) as Feature3D | undefined;
   if (!f?.polygons?.length || editGroups.has(key) || f.tags.type === 'building') return;
   // Схема Simple 3D: части внутри контура здания — уже одно здание, отношение необязательно
-  const implicit = implicitBuilding(f);
+  const implicit = implicitBuilding(f, pool);
   if (implicit) return { key: SOLO + implicit.outline, type: 'relation', id: 0, version: 0, tags: {},
     members: [implicit.outline, ...implicit.parts], roles: ['outline', ...implicit.parts.map(() => 'part')] };
   return { key: SOLO + key, type: 'relation', id: 0, version: 0, tags: {}, members: [key], roles: [''] };
@@ -18665,37 +18665,49 @@ function contextIndoorPlans(g: BuildingGroup, level: Level) {
   if (!Number.isFinite(w)) return [];
   const r = CONTEXT_INDOOR_REACH;
   const own = new Set(buildingIndoor(g).map((f) => f.key)), members = new Set(g.members);
-  const anchors = timed('окружение: точки indoor', () => overpass.indoorIn([w - r, s - r, e + r, n + r]).filter((f) => !own.has(f.key)).map(indoorAnchor).filter((p): p is LonLat => !!p));
-  if (!anchors.length) return [];
-  // Сетка точек: здание проверяет только точки своих клеток
-  const CELL = 0.0005, cell = (x: number, y: number) => `${Math.floor(x / CELL)},${Math.floor(y / CELL)}`;
-  const grid = new Map<string, LonLat[]>();
-  for (const p of anchors) { const k = cell(p[0], p[1]); const a = grid.get(k); if (a) a.push(p); else grid.set(k, [p]); }
-  // Здания с indoor внутри: по отрисованным объектам карты
-  const buildings = new Map<string, BuildingGroup>();
+  // Здания с indoor внутри: по отрисованным объектам карты. От этажа набор не зависит — при смене этажа из кэша
   const rendered = timed('окружение: объекты карты', () => overpass.renderedFeatures());
-  timed('окружение: здания с indoor', () => { for (const { feature: f } of rendered) {
-    if (members.has(f.key) || !f.polygons?.length) continue;
-    const [x0, y0, x1, y1] = featureBox(f);
-    if (x1 < w - r || x0 > e + r || y1 < s - r || y0 > n + r) continue;
-    const near: LonLat[] = [];
-    for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(y0 / CELL); j <= Math.floor(y1 / CELL); j++) near.push(...(grid.get(`${i},${j}`) ?? []));
-    if (!near.length) continue;
-    // Сначала дешёвое: есть ли точка indoor внутри; ключ здания (implicitBuilding) — только для таких
-    if (!near.some((p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1 && f.polygons.some((q) => pointInRingFast(p, q.outer)))) continue;
-    const bk = buildingKey(f.key);
-    if (buildings.has(bk) || members.has(bk)) continue;
-    const ng = groupOf(bk) ?? soloGroup(bk);
-    if (ng && ng.key !== g.key) buildings.set(bk, ng);
-  } });
+  const bsig = `${g.key}|${overpass.revision}|${rendered.length}|${indoorEditRev}|${sessionRevision}`;
+  let buildings = contextBuildingsCache?.sig === bsig ? contextBuildingsCache.buildings : undefined;
+  if (!buildings) {
+    const found = buildings = new Map<string, BuildingGroup>();
+    const anchors = timed('окружение: точки indoor', () => overpass.indoorIn([w - r, s - r, e + r, n + r]).filter((f) => !own.has(f.key)).map(indoorAnchor).filter((p): p is LonLat => !!p));
+    if (anchors.length) {
+      // Сетка точек: здание проверяет только точки своих клеток
+      const CELL = 0.0005, cell = (x: number, y: number) => `${Math.floor(x / CELL)},${Math.floor(y / CELL)}`;
+      const grid = new Map<string, LonLat[]>();
+      for (const p of anchors) { const k = cell(p[0], p[1]); const a = grid.get(k); if (a) a.push(p); else grid.set(k, [p]); }
+      // Пул для implicitBuilding — один на проход: без него каждое здание заново фильтрует все объекты и строит сетку
+      let pool: Feature3D[] | undefined;
+      timed('окружение: здания с indoor', () => { for (const { feature: f } of rendered) {
+        if (members.has(f.key) || !f.polygons?.length) continue;
+        const [x0, y0, x1, y1] = featureBox(f);
+        if (x1 < w - r || x0 > e + r || y1 < s - r || y0 > n + r) continue;
+        const near: LonLat[] = [];
+        for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(y0 / CELL); j <= Math.floor(y1 / CELL); j++) near.push(...(grid.get(`${i},${j}`) ?? []));
+        if (!near.length) continue;
+        // Сначала дешёвое: есть ли точка indoor внутри; ключ здания (implicitBuilding) — только для таких
+        if (!near.some((p) => p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1 && f.polygons.some((q) => pointInRingFast(p, q.outer)))) continue;
+        pool ??= loosePool();
+        const bk = buildingKey(f.key, pool);
+        if (found.has(bk) || members.has(bk)) continue;
+        const ng = groupOf(bk) ?? soloGroup(bk, pool);
+        if (ng && ng.key !== g.key) found.set(bk, ng);
+      } });
+    }
+    contextBuildingsCache = { sig: bsig, buildings };
+  }
   const at = level.floor + 0.3;
   const plans: ContextPlan[] = [];
   for (const ng of buildings.values()) {
     const csig = `${g.key}|${level.floor}|${overpass.revision}|${indoorEditRev}|${ng.members.join(',')}`;
-    const cached = contextPlanCache.get(ng.key);
+    // По этажам: при возврате на этаж планы соседей уже готовы
+    const ckey = `${ng.key}|${level.floor}`;
+    const cached = contextPlanCache.get(ckey);
     if (cached?.sig === csig) { if (cached.plan) plans.push(cached.plan); continue; }
     const plan = timed('окружение: план соседа', () => contextPlanOf(ng, at, own), () => ng.key);
-    contextPlanCache.set(ng.key, { sig: csig, plan });
+    if (contextPlanCache.size > 20000) contextPlanCache.clear();
+    contextPlanCache.set(ckey, { sig: csig, plan });
     if (plan) plans.push(plan);
   }
   // Indoor без здания (вестибюли метро, подземные переходы): этажи — по indoor=level, иначе по 3 м от земли
@@ -18810,6 +18822,7 @@ const isComplex = (g: BuildingGroup | undefined) => !!g && complexFocus.has(g.ke
 
 /** Планы комплексов без здания в окружении (по подписи этажа и данных). */
 let orphanPlansCache: { sig: string; list: ContextPlan[] } | undefined;
+let contextBuildingsCache: { sig: string; buildings: Map<string, BuildingGroup> } | undefined;
 
 /** Indoor-объекты в рамке, не лежащие ни в одном здании карты (и подземном): вестибюли, переходы. */
 /**
@@ -18846,7 +18859,9 @@ function orphanIndoor(bbox: Bbox): IndoorFeature[] {
       const p = indoorAnchor(f);
       if (!p || !overpass.isVisible(f)) return false;
       if (detached.has(f.key)) return true; // под зданием, но комплекс в основном снаружи — не его
-      return !(gridOf().get(`${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)}`) ?? []).some((b) => b.polygons.some((q) => pointInRingFast(p, q.outer) || nearRing(p, q.outer, 0.3)));
+      // Сам себе не здание: подземная часть с indoor (building:part + indoor=corridor + location=underground) иначе
+      // лежит в собственном контуре — и не попадает ни в комплекс без здания, ни в соседи (её не рисуют)
+      return !(gridOf().get(`${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)}`) ?? []).some((b) => b.key !== f.key && b.polygons.some((q) => pointInRingFast(p, q.outer) || nearRing(p, q.outer, 0.3)));
     })();
     st.verdict.set(f, v);
     return v;

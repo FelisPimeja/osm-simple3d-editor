@@ -11756,12 +11756,31 @@ function orphanOutlines(bbox: Bbox): { key: string; rings: LonLat[][] }[] {
     if (!orphans.length) continue;
     const sig = orphans.map((f) => f.key + ':' + (f.polygons[0]?.outer.length ?? 0)).sort().join(',');
     seen.add(c.key);
-    let hit = orphanOutlineCache.get(c.key);
-    if (hit?.sig !== sig) orphanOutlineCache.set(c.key, hit = { sig, out: complexOutline(`${c.key}:${sig.length}`, orphans) });
-    out.push(...hit.out);
+    const hit = orphanOutlineCache.get(c.key);
+    // Новый или изменившийся комплекс — объединение в простое браузера (у станции — сотня мс): пока считается, прежний
+    if (hit?.sig !== sig) outlineJobs.set(c.key, { sig, orphans });
+    if (hit) out.push(...hit.out);
   }
   if (orphanOutlineCache.size > 400) for (const k of orphanOutlineCache.keys()) if (!seen.has(k)) orphanOutlineCache.delete(k);
+  for (const k of outlineJobs.keys()) if (!seen.has(k)) outlineJobs.delete(k);
+  runOutlineJobs();
   return out;
+}
+
+const outlineJobs = new Map<string, { sig: string; orphans: IndoorFeature[] }>();
+let outlineIdle = false;
+function runOutlineJobs() {
+  if (outlineIdle || !outlineJobs.size) return;
+  outlineIdle = true;
+  const idle = window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 50));
+  idle(() => {
+    outlineIdle = false;
+    const [key, job] = outlineJobs.entries().next().value!;
+    outlineJobs.delete(key);
+    if (orphanOutlineCache.get(key)?.sig !== job.sig)
+      orphanOutlineCache.set(key, { sig: job.sig, out: timed('контуры indoor без здания (комплекс)', () => complexOutline(`${key}:${job.sig.length}`, job.orphans)) });
+    if (outlineJobs.size) runOutlineJobs(); else scheduleIndoorBadges();
+  });
 }
 
 function complexOutline(key: string, orphans: IndoorFeature[]): { key: string; rings: LonLat[][] }[] {
@@ -11921,7 +11940,7 @@ function orphanComplexes(bbox: Bbox): { key: string; features: IndoorFeature[]; 
   const sig = `${fs.length}|${hsh}`;
   const hit = complexCache.get(sig);
   if (hit) return hit;
-  const out = orphanComplexesOf(fs);
+  const out = timed('indoor: комплексы (компоненты)', () => orphanComplexesOf(fs), () => `${fs.length}`);
   complexCache.set(sig, out);
   if (complexCache.size > 6) complexCache.delete(complexCache.keys().next().value!);
   return out;
@@ -18876,6 +18895,7 @@ function orphanIndoor(bbox: Bbox): IndoorFeature[] {
   const CELL = 0.0005;
   const gridOf = () => {
     if (st.grid) return st.grid;
+    const t0 = performance.now();
     const grid = new Map<string, Feature3D[]>();
     for (const f of [...overpass.renderedFeatures().map((r) => r.feature), ...hiddenUnderground()]) {
       if (!f.polygons?.length) continue;
@@ -18884,9 +18904,10 @@ function orphanIndoor(bbox: Bbox): IndoorFeature[] {
         const k = `${i},${j}`; const a = grid.get(k); if (a) a.push(f); else grid.set(k, [f]);
       }
     }
+    recordMs('indoor: без здания (сетка зданий)', performance.now() - t0);
     return st.grid = grid;
   };
-  return overpass.indoorIn(bbox).filter((f) => {
+  return timed('indoor: без здания (отбор)', () => overpass.indoorIn(bbox).filter((f) => {
     let v = st.verdict.get(f);
     if (v !== undefined) return v;
     v = (() => {
@@ -18901,7 +18922,7 @@ function orphanIndoor(bbox: Bbox): IndoorFeature[] {
     })();
     st.verdict.set(f, v);
     return v;
-  });
+  }));
 }
 
 /**

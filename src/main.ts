@@ -2629,11 +2629,17 @@ function scheduleModels() {
     modelsTimer = undefined;
     const list: ModelPlacement[] = [];
     // Правка только тегов (у отношения) — в сессии без геометрии: контур берём из данных
-    const all = liveFeatures().filter((f) => !session.isDeleted(f.key)).map((f) => {
+    const raw = liveFeatures();
+    const merged = (f: Feature3D) => {
       const live = session.get(f.key) as Partial<Feature3D> | undefined;
       return live ? { ...f, ...live, polygons: live.polygons?.length ? live.polygons : f.polygons } as Feature3D : f;
-    });
-    for (const f of all) {
+    };
+    // Полный список с правками — только если нужен (части под моделью, непривязанные модели в кадре): копировать
+    // десятки тысяч объектов на каждый сдвиг карты ради пары моделей стоило ~300 мс
+    let allCache: Feature3D[] | undefined;
+    const all = () => allCache ??= raw.filter((f) => !session.isDeleted(f.key)).map(merged);
+    const withModel = raw.filter((f) => modelIdOf((session.get(f.key)?.tags as Record<string, string> | undefined) ?? f.tags) && !session.isDeleted(f.key)).map(merged);
+    for (const f of withModel) {
       const id = modelIdOf(f.tags), ring = f.polygons[0]?.outer;
       if (!id || !ring?.length || !overpass.isVisible(f)) continue;
       const at: [number, number] = [ring.reduce((a, c) => a + c[0], 0) / ring.length, ring.reduce((a, c) => a + c[1], 0) / ring.length];
@@ -2642,7 +2648,7 @@ function scheduleModels() {
       // контура (опоры Эйфелевой башни) центр арки попадает в вырез между опорами
       const inside = (r: LonLat[]) => pointInRing(centroid(r), ring) || r.filter((c) => pointInRing(c, ring)).length * 2 >= r.length;
       const parts = f.kind === 'building'
-        ? all.filter((p) => p.kind === 'part' && p.polygons[0]?.outer.length && inside(p.polygons[0].outer)).map((p) => p.key) : [];
+        ? all().filter((p) => p.kind === 'part' && p.polygons[0]?.outer.length && inside(p.polygons[0].outer)).map((p) => p.key) : [];
       // В отношении type=building модель заменяет всё здание: отношение и всех его членов
       const g = groupOf(f.key);
       const members = g ? [g.key, ...g.members] : [];
@@ -2656,7 +2662,8 @@ function scheduleModels() {
       if (!id || !overpass.isVisible({ tags })) continue;
       list.push({ key, id, at: n.p, z: 0, rotation: modelDirection(tags), hides: [], extent: n.ring ? ringExtent(n.ring) : undefined });
     }
-    for (const p of unlinkedModels(new Set(list.map((p) => p.id)), all)) list.push(p);
+    const linked = new Set(list.map((p) => p.id));
+    if (unlinkedModels(linked).length) for (const p of unlinkedModels(linked, all())) list.push(p);
     // Рельеф (эксперимент): модель — на отметке земли в своей точке
     if (ground.on) for (const p of list) p.z += ground.at(p.at);
     modelsLayer.setPlacements(list);

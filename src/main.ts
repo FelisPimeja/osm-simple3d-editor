@@ -2663,7 +2663,13 @@ function scheduleModels() {
       list.push({ key, id, at: n.p, z: 0, rotation: modelDirection(tags), hides: [], extent: n.ring ? ringExtent(n.ring) : undefined });
     }
     const linked = new Set(list.map((p) => p.id));
-    if (unlinkedModels(linked).length) for (const p of unlinkedModels(linked, all())) list.push(p);
+    const pins = unlinkedModels(linked);
+    if (pins.length) {
+      // Только объекты рядом с точками моделей (~300 м): копия всего загруженного с правками — сотни мс
+      const R = 0.004, near = raw.filter((f) => { const r = f.polygons[0]?.outer; if (!r?.length || session.isDeleted(f.key)) return false;
+        const [x, y] = r[0]; return pins.some((p) => Math.abs(p.at[0] - x) < R && Math.abs(p.at[1] - y) < R); }).map(merged);
+      for (const p of unlinkedModels(linked, near)) list.push(p);
+    }
     // Рельеф (эксперимент): модель — на отметке земли в своей точке
     if (ground.on) for (const p of list) p.z += ground.at(p.at);
     modelsLayer.setPlacements(list);

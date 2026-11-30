@@ -23,7 +23,7 @@ import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
-import { buildShade, hull2d, CAST_MATERIAL, CAST_ON_MAP, CAST_TO_BUF, COMPOSITE_MATERIAL, SHADE_MATERIAL, SHADE_ON_MAP, SHADE_TO_BUF, type ShadeCasters, type ShadeSource } from './ground-shade';
+import { SUN, buildShade, hull2d, CAST_MATERIAL, CAST_ON_MAP, CAST_TO_BUF, COMPOSITE_MATERIAL, SHADE_MATERIAL, SHADE_ON_MAP, SHADE_TO_BUF, type ShadeCasters, type ShadeSource } from './ground-shade';
 import { ground } from './ground';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LngLat, MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MlMap, type PointLike } from 'maplibre-gl';
@@ -1293,43 +1293,30 @@ export class BuildingsLayer implements CustomLayerInterface {
     const hit = this.volumeCache.get(geom);
     if (hit && hit.sig === sig) return hit;
     if (hit) { hit.caps.geometry.dispose(); hit.sides.geometry.dispose(); hit.occluder.geometry.dispose(); }
-    // Из исходных частей, не из слитого буфера: в нём стёкла (стены и крыши башен) — нули, они в своём меше
-    const solids: Float32Array[] = [], footprints: number[][][][] = [];
+    // Из исходных частей, не из слитого буфера: в нём стёкла (стены и крыши башен) — нули, они в своём меше.
+    // По зданию, с кэшем на его треугольники: слитая геометрия меняется часто (пришли крыши, блок тайла), и пересчёт
+    // объёмов всего тайла в кадре (тысячи зданий) давал рывки по сотне мс — теперь считаются только новые здания
+    const sun = `${SUN.x},${SUN.y},${SUN.z}|${ground.on ? ground.rev : '-'}`;
+    const per: ItemVolumes[] = [];
     for (const it of g.items) {
       if (it.pending || g.hidden.has(it.feature.key) || strokeOnly(g, it)) continue;
       const n = it.positions.length / 3 - it.floorVertices;
-      if (n > 0) {
-        solids.push(it.positions.subarray(0, n * 3));
-        footprints.push(it.feature.polygons.flatMap((q) => [q.outer, ...q.inners]).map((r) => r.map((ll) => g.toLocal(ll))));
-      }
+      if (n <= 0) continue;
+      let v = itemVolumeCache.get(it.positions);
+      if (v?.sun !== sun) itemVolumeCache.set(it.positions, v = itemVolumes(g, it, n, sun));
+      per.push(v);
     }
-    // Карте от солнца — только теневые стороны частей, с высотой части над землёй (градиент тени, как у теней на
-    // земле: в долях её полной длины)
-    const away: number[] = [], tops: number[] = [], objs: number[] = [];
-    // Объёмы — только от граней к солнцу: у замкнутой части их призмы проходят сквозь неё и дают всю тень. Призмы
-    // теневых сторон лишние, а у стыка с крышей соседа (их крышка — в 5 см перед стеной и уходит ниже крыши) сбивали
-    // счёт: зубцы и светлая полоса под стеной
-    const lit: number[] = [];
-    // Оболочки частей в плане — градиент от них, как у теней на земле (внутри оболочки — без бледнения)
-    const hulls = new Float32Array(solids.length * HULL_POINTS * 2);
-    solids.forEach((p, obj) => {
-      const hull = hull2d(p, p.length / 3), m = hull.n;
-      for (let j = 0; j < HULL_POINTS; j++) {
-        const q = m ? Math.min(m - 1, Math.floor(j * m / Math.min(m, HULL_POINTS))) : 0, o = (obj * HULL_POINTS + j) * 2;
-        hulls[o] = m ? hull.e[q * 5] : p[0]; hulls[o + 1] = m ? hull.e[q * 5 + 1] : p[1];
-      }
-      let top = -Infinity, cx = 0, cy = 0;
-      for (let i = 0; i < p.length; i += 3) { top = Math.max(top, p[i + 2]); cx += p[i]; cy += p[i + 1]; }
-      const k = 3 / p.length, base = ground.on ? ground.at(g.fromLocal([cx * k, cy * k])) : 0, h = Math.max(top - base, 0.1);
-      const back = awayFromSun(p, footprints[obj]), isBack = new Uint8Array(p.length / 9);
-      for (const t of back) { isBack[t] = 1; for (let j = 0; j < 9; j++) away.push(p[t * 9 + j]); tops.push(h, h, h); objs.push(obj, obj, obj); }
-      for (let t = 0; t < isBack.length; t++) if (!isBack[t]) for (let j = 0; j < 9; j++) lit.push(p[t * 9 + j]);
-    });
-    const built = timed('теневые объёмы', () => buildVolumes(lit, [[0, lit.length / 3]], 0));
+    const cat = (k: 'caps' | 'sides' | 'away' | 'tops') => { let len = 0; for (const v of per) len += v[k].length; const a = new Float32Array(len); let o = 0; for (const v of per) { a.set(v[k], o); o += v[k].length; } return a; };
+    const built = timed('теневые объёмы', () => ({ caps: cat('caps'), sides: cat('sides') }));
+    const away = cat('away'), tops = cat('tops');
+    const objs = new Float32Array(tops.length);
+    { let o = 0; per.forEach((v, obj) => { objs.fill(obj, o, o + v.tops.length); o += v.tops.length; }); }
+    const hulls = new Float32Array(per.length * HULL_POINTS * 2);
+    per.forEach((v, obj) => hulls.set(v.hull, obj * HULL_POINTS * 2));
     const mesh = (a: Float32Array) => { const vg = new THREE.BufferGeometry(); vg.setAttribute('position', new THREE.BufferAttribute(a, 3)); return new THREE.Mesh(vg); };
-    const caps = mesh(built.caps), sides = mesh(built.sides), occluder = mesh(new Float32Array(away));
-    occluder.geometry.setAttribute('shadeTop', new THREE.BufferAttribute(new Float32Array(tops), 1));
-    occluder.geometry.setAttribute('shadeObj', new THREE.BufferAttribute(new Float32Array(objs), 1));
+    const caps = mesh(built.caps), sides = mesh(built.sides), occluder = mesh(away);
+    occluder.geometry.setAttribute('shadeTop', new THREE.BufferAttribute(tops, 1));
+    occluder.geometry.setAttribute('shadeObj', new THREE.BufferAttribute(objs, 1));
     const unlit = new THREE.Mesh(geom, [UNLIT_MATERIAL, UNLIT_THIN_MATERIAL]);
     // Камера стёкол и матрица карты от солнца — та же, что у оболочки группы
     unlit.onBeforeRender = g.mesh!.onBeforeRender;
@@ -9054,6 +9041,30 @@ function flatSeamGrid(bounds: Float64Array, degenerate: Uint8Array, tris: number
 }
 
 /** Габариты всей группы — чтобы не перебирать здания тайлов, мимо которых луч проходит. */
+/** Теневые объёмы одного здания (кэш по его треугольникам): объёмы, теневые стороны с высотой, оболочка в плане. */
+interface ItemVolumes { sun: string; caps: Float32Array; sides: Float32Array; away: Float32Array; tops: Float32Array; hull: Float32Array }
+const itemVolumeCache = new WeakMap<Float32Array, ItemVolumes>();
+function itemVolumes(g: MeshGroup, it: Item, n: number, sun: string): ItemVolumes {
+  const p = it.positions.subarray(0, n * 3);
+  const footprint = it.feature.polygons.flatMap((q) => [q.outer, ...q.inners]).map((r) => r.map((ll) => g.toLocal(ll)));
+  const hull = new Float32Array(HULL_POINTS * 2);
+  const h2 = hull2d(p, p.length / 3), m = h2.n;
+  for (let j = 0; j < HULL_POINTS; j++) {
+    const q = m ? Math.min(m - 1, Math.floor(j * m / Math.min(m, HULL_POINTS))) : 0;
+    hull[j * 2] = m ? h2.e[q * 5] : p[0]; hull[j * 2 + 1] = m ? h2.e[q * 5 + 1] : p[1];
+  }
+  let top = -Infinity, cx = 0, cy = 0;
+  for (let i = 0; i < p.length; i += 3) { top = Math.max(top, p[i + 2]); cx += p[i]; cy += p[i + 1]; }
+  const k = 3 / p.length, base = ground.on ? ground.at(g.fromLocal([cx * k, cy * k])) : 0, h = Math.max(top - base, 0.1);
+  // Объёмы — только от граней к солнцу: у замкнутой части их призмы проходят сквозь неё и дают всю тень
+  const back = awayFromSun(p, footprint), isBack = new Uint8Array(p.length / 9);
+  const away: number[] = [], tops: number[] = [], lit: number[] = [];
+  for (const t of back) { isBack[t] = 1; for (let j = 0; j < 9; j++) away.push(p[t * 9 + j]); tops.push(h, h, h); }
+  for (let t = 0; t < isBack.length; t++) if (!isBack[t]) for (let j = 0; j < 9; j++) lit.push(p[t * 9 + j]);
+  const built = lit.length ? buildVolumes(lit, [[0, lit.length / 3]], 0) : { caps: new Float32Array(0), sides: new Float32Array(0) };
+  return { sun, caps: built.caps, sides: built.sides, away: new Float32Array(away), tops: new Float32Array(tops), hull };
+}
+
 const FOCUS_GROUP = '@focus';
 /** Первый показ тайла блоками: не меньше стольких новых зданий и не чаще, мс. */
 const PROGRESSIVE_MIN = 20, PROGRESSIVE_MS = 150;

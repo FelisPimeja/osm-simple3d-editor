@@ -1782,7 +1782,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       // Как у здания режима: абрис сечения пунктиром (стены — только из indoor) и нижние этажи коробками — бледнее
       const floor = plan.items[0]?.z ?? 0;
       const section = (z: number) => this.footprintSection(g, z);
-      this.drawShellOutline(root, g, top, { bottom: floor, section: section(floor + SLAB_PROBE) });
+      this.drawShellOutline(root, g, top, { bottom: floor, section: section(floor + SLAB_PROBE), items: plan.items });
       this.drawLevelBoxes(root, g, { boxes: plan.boxes ?? [], floor, section });
     }
     catch (e) { console.warn('план соседа', e); }
@@ -3213,15 +3213,15 @@ export class BuildingsLayer implements CustomLayerInterface {
    * этажей. Рёбра с проверкой глубины: за indoor-стенами не видны.
    */
   private drawShellOutline(root: THREE.Group, g: MeshGroup, top: number,
-    ctx?: { bottom: number; section: ClipMulti | undefined }) {
+    ctx?: { bottom: number; section: ClipMulti | undefined; items?: IndoorItem[] }) {
     const lv = this.level;
     if (!lv) return;
     // Сосед в окружении: свой пол и своё сечение (по следам частей), пунктир бледнее
     const bottom = ctx?.bottom ?? lv.floor;
     const sec = ctx ? ctx.section : this.sectionAt(g, bottom + SLAB_PROBE);
-    if (!sec?.length || top <= bottom) return;
-    const lines: number[] = [];
-    for (const ring of sec.flat()) {
+    if (top <= bottom) return;
+    const lines: number[] = corridorFreeEdges(ctx ? ctx.items ?? [] : lv.items, g.toLocal, sec, bottom, top);
+    for (const ring of sec?.flat() ?? []) {
       const base = cornersOnly((ring as Pt[]).slice(0, -1));
       if (base.length < 3) continue;
       // По самому контуру: за indoor-стенами на нём абрис не виден
@@ -10827,3 +10827,51 @@ function trackRails(g: MeshGroup, it: IndoorItem, lift = 0.015): THREE.Vector3[]
   }
   return out;
 }
+
+/**
+ * Коридор по умолчанию без стен, но у подземного перехода нет и оболочки — абриса стен на плане не было бы вовсе.
+ * Края коридора, к которым снаружи не примыкает другое помещение, площадка, стена или оболочка, — пунктирной стеной
+ * (как абрис оболочки): ориентир, где переход кончается.
+ */
+const CORRIDOR_EDGE_PROBE = 0.4;
+export function corridorFreeEdges(items: IndoorItem[], toLocal: (p: LonLat) => Pt, sec: ClipMulti | undefined, bottom: number, top: number): number[] {
+  const corridors = items.filter((it) => it.kind === 'corridor' && !it.line && !it.cutOnly && it.polygons.length);
+  if (!corridors.length) return [];
+  const floors = items.filter((it) => !it.line && !it.cutOnly && (it.kind === 'room' || it.kind === 'area' || it.kind === 'corridor' || it.kind === 'level'))
+    .flatMap((it) => it.polygons.map((p) => ({ key: it.key, outer: p.outer.map(toLocal), inners: p.inners.map((r) => r.map(toLocal)) })));
+  const walls = items.filter((it) => it.kind === 'wall' || it.kind === 'column').flatMap((it) => it.polygons.map((p) => p.outer.map(toLocal)));
+  const shell = (sec ?? []).map((p) => p.map((r) => (r as Pt[]).slice(0, -1)));
+  const inPoly = (q: Pt, outer: Pt[], inners: Pt[][]) => pointInRing(q, outer as LonLat[]) && !inners.some((r) => pointInRing(q, r as LonLat[]));
+  const nearLine = (q: Pt, line: Pt[], d: number) => line.some((a, i) => {
+    const b = line[i + 1] ?? (line.length > 2 ? line[0] : undefined);
+    if (!b) return false;
+    const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+    const t = l2 ? Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / l2)) : 0;
+    return Math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy) < d;
+  });
+  const lines: number[] = [];
+  for (const c of corridors) for (const p of c.polygons) for (const r of [p.outer, ...p.inners]) {
+    const pts = r.map(toLocal);
+    const area = pts.reduce((s, a, i) => { const b = pts[(i + 1) % pts.length]; return s + a[0] * b[1] - b[0] * a[1]; }, 0);
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length], len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.05) continue;
+      // Наружу от коридора: для внешнего кольца против часовой — вправо от направления обхода (у дыр — наоборот)
+      const s = (area > 0 ? 1 : -1) * (r === p.outer ? 1 : -1);
+      const nx = s * (b[1] - a[1]) / len, ny = -s * (b[0] - a[0]) / len;
+      // Край свободен, если свободны его середина и четверти: примыкание частью — стена только там, где нет соседа
+      const free = (t: number) => {
+        const m: Pt = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        const out: Pt = [m[0] + nx * CORRIDOR_EDGE_PROBE, m[1] + ny * CORRIDOR_EDGE_PROBE];
+        if (floors.some((f) => f.key !== c.key && inPoly(out, f.outer, f.inners))) return false;
+        if (walls.some((w) => nearLine(m, w, CORRIDOR_EDGE_PROBE))) return false;
+        return !shell.some((poly) => poly.some((ring) => nearLine(m, ring, CORRIDOR_EDGE_PROBE)));
+      };
+      if (![0.25, 0.5, 0.75].every(free)) continue;
+      for (const z of [bottom, top]) lines.push(a[0], a[1], z, b[0], b[1], z);
+      lines.push(a[0], a[1], bottom, a[0], a[1], top, b[0], b[1], bottom, b[0], b[1], top);
+    }
+  }
+  return lines;
+}
+

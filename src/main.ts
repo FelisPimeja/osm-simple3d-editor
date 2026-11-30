@@ -2629,16 +2629,14 @@ function scheduleModels() {
     modelsTimer = undefined;
     const list: ModelPlacement[] = [];
     // Правка только тегов (у отношения) — в сессии без геометрии: контур берём из данных
-    const raw = liveFeatures();
+    const raw = timed('модели: объекты', () => liveFeatures());
     const merged = (f: Feature3D) => {
       const live = session.get(f.key) as Partial<Feature3D> | undefined;
       return live ? { ...f, ...live, polygons: live.polygons?.length ? live.polygons : f.polygons } as Feature3D : f;
     };
-    // Полный список с правками — только если нужен (части под моделью, непривязанные модели в кадре): копировать
-    // десятки тысяч объектов на каждый сдвиг карты ради пары моделей стоило ~300 мс
-    let allCache: Feature3D[] | undefined;
-    const all = () => allCache ??= raw.filter((f) => !session.isDeleted(f.key)).map(merged);
-    const withModel = raw.filter((f) => modelIdOf((session.get(f.key)?.tags as Record<string, string> | undefined) ?? f.tags) && !session.isDeleted(f.key)).map(merged);
+    // С правками копируются только нужные объекты (с моделью, части под ней, соседи непривязанных моделей): копия
+    // десятков тысяч объектов на каждый сдвиг карты ради пары моделей стоила ~300 мс
+    const withModel = timed('модели: отбор', () => raw.filter((f) => modelIdOf((session.get(f.key)?.tags as Record<string, string> | undefined) ?? f.tags) && !session.isDeleted(f.key)).map(merged));
     for (const f of withModel) {
       const id = modelIdOf(f.tags), ring = f.polygons[0]?.outer;
       if (!id || !ring?.length || !overpass.isVisible(f)) continue;
@@ -2648,7 +2646,10 @@ function scheduleModels() {
       // контура (опоры Эйфелевой башни) центр арки попадает в вырез между опорами
       const inside = (r: LonLat[]) => pointInRing(centroid(r), ring) || r.filter((c) => pointInRing(c, ring)).length * 2 >= r.length;
       const parts = f.kind === 'building'
-        ? all().filter((p) => p.kind === 'part' && p.polygons[0]?.outer.length && inside(p.polygons[0].outer)).map((p) => p.key) : [];
+        ? (() => { const [x0, y0, x1, y1] = ringBox(ring);
+          // Кандидаты — по рамке контура, до копии с правками: копировать всё загруженное ради частей одного здания — сотни мс
+          return raw.filter((p) => p.kind === 'part' && !session.isDeleted(p.key) && p.polygons[0]?.outer.some(([x, y]) => x >= x0 && x <= x1 && y >= y0 && y <= y1))
+            .map(merged).filter((p) => p.polygons[0]?.outer.length && inside(p.polygons[0].outer)).map((p) => p.key); })() : [];
       // В отношении type=building модель заменяет всё здание: отношение и всех его членов
       const g = groupOf(f.key);
       const members = g ? [g.key, ...g.members] : [];
@@ -2672,11 +2673,11 @@ function scheduleModels() {
     }
     // Рельеф (эксперимент): модель — на отметке земли в своей точке
     if (ground.on) for (const p of list) p.z += ground.at(p.at);
-    modelsLayer.setPlacements(list);
+    timed('модели: размещение', () => modelsLayer.setPlacements(list), () => `${list.length}`);
     // Выбранная модель ушла из загруженных данных (улетели в другое место) — снять выбор
     if (selectedModel && !modelsLayer.placementOf(selectedModel)) { select(undefined); clearInfo(); }
     // Сборка тайла в воркере могла закончиться после того, как модель спрятала здание, — дорисовав его: убрать
-    const stale = list.flatMap((p) => p.hides).filter((k) => modelsLayer.shows(k) && overpassLayer.hasFeature(k));
+    const stale = timed('модели: устаревшие', () => list.flatMap((p) => p.hides)).filter((k) => modelsLayer.shows(k) && overpassLayer.hasFeature(k));
     if (stale.length) overpass.rerenderFeatures(stale);
   }, 300);
 }

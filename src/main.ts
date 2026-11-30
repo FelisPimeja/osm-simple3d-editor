@@ -11835,7 +11835,13 @@ let badgeTimer: ReturnType<typeof setTimeout> | undefined;
 /** Пересчитать значки чуть позже: тайлы приходят пачками, движение карты — частое. */
 function scheduleIndoorBadges() {
   clearTimeout(badgeTimer);
-  badgeTimer = setTimeout(() => timed('значки планов', updateIndoorBadges), 150);
+  badgeTimer = setTimeout(() => {
+    // Пересчёт при новых данных — сотни мс (комплексы indoor без здания, отнесение к зданиям): не во время жеста
+    // и в простое браузера, а не посреди кадров догрузки
+    if (map.isMoving()) { map.once('moveend', scheduleIndoorBadges); return; }
+    const run = () => timed('значки планов', updateIndoorBadges);
+    if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 1000 }); else run();
+  }, 150);
 }
 
 /** Здания в видимой области, у которых есть indoor-полигоны (помещения, коридоры…), — значок над верхом. */

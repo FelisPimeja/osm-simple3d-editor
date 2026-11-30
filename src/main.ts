@@ -932,7 +932,7 @@ indoorPois.setLabels(!buildingsView.wireframe);
 const overpass = new OverpassTiles(map, overpassLayer, () => {
   timed('тайлы: входы', syncDataEntrances);
   timed('тайлы: проходы здания', syncFocusPassages);
-  timed('тайлы: фильтр подложки', updateTileFilter);
+  scheduleTileFilter();
   timed('тайлы: статус', showOverpassStatus);
   if (focus) scheduleFocusTiles();
   else scheduleMapIssues(); // пришли здания видимых тайлов
@@ -2902,6 +2902,18 @@ let josmAreas: Bbox[] = [];
 let mergedKeys: { key: string; tile: string; lon: number; lat: number }[] = [];
 const inJosmAreas = (lon: number, lat: number) => josmAreas.some(([w, s, e, n]) => lon >= w && lon <= e && lat >= s && lat <= n);
 
+/**
+ * Фильтр подложки — склеенно: тайлы дорисовываются один за другим, а setFilter перестраивает весь слой (до 200 мс);
+ * во время жеста не трогаем — после остановки.
+ */
+let tileFilterTimer: ReturnType<typeof setTimeout> | undefined;
+function scheduleTileFilter() {
+  clearTimeout(tileFilterTimer);
+  tileFilterTimer = setTimeout(() => {
+    if (map.isMoving()) { map.once('moveend', scheduleTileFilter); return; }
+    timed('тайлы: фильтр подложки', updateTileFilter);
+  }, 250);
+}
 function updateTileFilter() {
   if (!map.getLayer(BUILDINGS_LAYER)) return; // сервер без тайловых зданий
   const notIn = (ids: number[]): ExpressionSpecification => ['!', ['in', ['id'], ['literal', ids]]];

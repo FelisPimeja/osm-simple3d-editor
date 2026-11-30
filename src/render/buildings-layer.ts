@@ -864,6 +864,8 @@ class MeshGroup {
   shade?: { of: THREE.BufferGeometry; sig: string; mesh?: THREE.Mesh };
   /** Силуэт для трафарета теней на рельефе (buildings-layer maskGeometry). */
   shadeMaskGeo?: { of: THREE.BufferGeometry; rev: number; geo: THREE.BufferGeometry };
+  /** Тайл показан блоками и ещё собирается. */
+  partial?: boolean;
   /** Стекло группы — прозрачное, поэтому отдельно от непрозрачной слитой геометрии. */
   glass?: THREE.Mesh;
   /** Рельсы под арками с railway=*. */
@@ -1250,7 +1252,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   /** Меш затенения группы: пересчитывается, когда пересобрана слитая геометрия или сменились скрытые. */
   private shadeMesh(g: MeshGroup): THREE.Mesh | undefined {
     const of = g.mesh?.geometry;
-    if (!of || g.focusScene) return;
+    if (!of || g.focusScene || g.partial) return;
     const sig = `${ground.on ? ground.rev : '-'}|${+glassEnabled}|${[...g.hidden].join()}|${[...g.flat].join()}`;
     if (g.shade?.of === of && g.shade.sig === sig) return g.shade.mesh;
     g.disposeShade();
@@ -1550,7 +1552,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const order = this.wireframe ? [...this.activeGroups(), ...ghosts] : [...ghosts, ...this.activeGroups()];
     if (!this.focused && this.mapIndoorObj?.built.size) order.push(this.mapIndoorObj.g);
     const active = [...this.activeGroups()];
-    const shaded = this.sunShadowMode() === 'volumes' && pass !== 'wire-lines' && this.sunShadowsWanted(active.length) ? this.stencilShadows(active, main) : undefined;
+    const shaded = this.sunShadowMode() === 'volumes' && pass !== 'wire-lines' && this.sunShadowsWanted(active.length) ? this.stencilShadows(active.filter((g) => !g.partial), main) : undefined;
     for (const g of order) {
       // Выбор и камера берут projectionMatrix с глубиной MapLibre — сжатая только на время отрисовки
       const pick = g.camera.projectionMatrix = this.lastMain.clone().multiply(g.model);
@@ -6866,12 +6868,16 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (cur && cur !== g) return;
     for (const it of g.items) if (this.viewHidden.has(it.feature.key) || this.context?.has(it.feature.key)) g.hidden.add(it.feature.key);
     if (!cur) g.applyLighting(this.graphics);
+    // Без теней до конца сборки: здания подложки на этом месте ещё не скрыты (их прячут по готовому тайлу), а затенение
+    // земли ложится на карту вместе с ними — весь квартал заливало чёрным; теневые объёмы внутри них — тоже
+    g.partial = true;
     timed(`${this.id}: слияние геометрии (блок)`, () => this.rebuildGeometry(g), () => `${key}, ${g.items.length} зданий`);
     this.groups.set(key, g);
     this.map?.triggerRepaint();
   }
 
   private install(key: string, g: MeshGroup) {
+    g.partial = false;
     this.removeGroup(key);
     if (key !== FOCUS_GROUP) for (const it of g.items) if (this.viewHidden.has(it.feature.key) || this.context?.has(it.feature.key)) g.hidden.add(it.feature.key);
     g.applyLighting(this.graphics);

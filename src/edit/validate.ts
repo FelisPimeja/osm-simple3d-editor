@@ -1138,12 +1138,13 @@ export function validateOrphanParts(parts: Feature3D[], buildings: Feature3D[], 
   return out;
 }
 
-export function validateDuplicates(scope: Feature3D[], all: Feature3D[], building: (key: string) => string): Issue[] {
+/** scopeKeys — весь проверяемый набор, когда scope — его порция (пара «стена не склеена» — один раз на пару). */
+export function validateDuplicates(scope: Feature3D[], all: Feature3D[], building: (key: string) => string, scopeKeys?: Set<string>): Issue[] {
   // Те же объекты в тех же зданиях, что в прошлый раз (камера повернулась) — прежний результат
   const buildings = all.map((f) => building(f.key));
   const same = <T>(a: T[], b: T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
   if (lastDuplicates && same(lastDuplicates.scope, scope) && same(lastDuplicates.all, all) && same(lastDuplicates.buildings, buildings)) return lastDuplicates.issues;
-  const issues = [...findDuplicates(scope, all, building), ...findOverlaps(scope, all, building)];
+  const issues = [...findDuplicates(scope, all, building), ...findOverlaps(scope, all, building, scopeKeys)];
   lastDuplicates = { scope, all, buildings, issues };
   return issues;
 }
@@ -1242,7 +1243,7 @@ const overlapCache = new WeakMap<Feature3D, { cands: Feature3D[]; issues: Issue[
  * OVERLAP_MIN_THICKNESS. Почти совпадающие контуры — копии, их ловит findDuplicates. Навесы (building=roof),
  * подземные и разнесённые по высоте объёмы (min_height) пропускаем.
  */
-function findOverlaps(scope: Feature3D[], all: Feature3D[], building: (key: string) => string): Issue[] {
+function findOverlaps(scope: Feature3D[], all: Feature3D[], building: (key: string) => string, scopeKeys?: Set<string>): Issue[] {
   const eligible = (f: Feature3D) => !!f.polygons?.length && !!f.tags.building && f.tags.building !== 'roof' && f.tags.building !== 'no'
     && f.tags.location !== 'underground' && f.tags.building !== 'construction' && !(Number(f.tags.layer) < 0);
   const CELL = 5e-4;
@@ -1255,7 +1256,7 @@ function findOverlaps(scope: Feature3D[], all: Feature3D[], building: (key: stri
     }
   }
   const out: Issue[] = [];
-  const inScope = new Set(scope.map((f) => f.key));
+  const inScope = scopeKeys ?? new Set(scope.map((f) => f.key));
   const M = 1e-5; // запас габарита ≈1 м: соседи с зазором тоже кандидаты на склейку
   for (const f of scope) {
     if (!eligible(f)) continue;

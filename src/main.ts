@@ -930,14 +930,14 @@ const indoorPois = new IndoorPois(map, overpassLayer, (f, add, point) => {
 });
 indoorPois.setLabels(!buildingsView.wireframe);
 const overpass = new OverpassTiles(map, overpassLayer, () => {
-  syncDataEntrances();
-  syncFocusPassages();
-  updateTileFilter();
-  showOverpassStatus();
+  timed('тайлы: входы', syncDataEntrances);
+  timed('тайлы: проходы здания', syncFocusPassages);
+  timed('тайлы: фильтр подложки', updateTileFilter);
+  timed('тайлы: статус', showOverpassStatus);
   if (focus) scheduleFocusTiles();
   else scheduleMapIssues(); // пришли здания видимых тайлов
   scheduleIndoorBadges();
-  tileBorders.setTiles(overpass.tiles());
+  timed('тайлы: границы', () => tileBorders.setTiles(overpass.tiles()));
   scheduleRoads();
   scheduleBarriers();
   scheduleModels();
@@ -16691,8 +16691,12 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   }
   yield;
   const byKey = new Map(rendered.map((f) => [f.key, f]));
-  issues.push(...timed('проверка копий (карта)', () => duplicateIssues([...seen].map((k) => byKey.get(k)!), rendered), () => `${rendered.length}`));
-  yield;
+  // Порциями: пересечения соседних зданий (polygon-clipping на пару) у плотного квартала — секунды одним куском
+  const dupScope = [...seen].map((k) => byKey.get(k)!);
+  for (let i = 0; i < dupScope.length; i += 100) {
+    issues.push(...timed('проверка копий (карта)', () => duplicateIssues(dupScope.slice(i, i + 100), rendered, seen), () => `${rendered.length}`));
+    yield;
+  }
   issues.push(...timed('проверка частей без отношения', () => orphanPartIssues(singles)));
   yield;
   issues.push(...timed('проверка зданий без отношения', () => implicitIssues(singles), (r) => `${r.length}`));
@@ -16846,9 +16850,9 @@ function orphanPartIssues(scope: Feature3D[]): Issue[] {
 }
 
 /** Копии объектов других зданий (совпадающие контуры): scope — что проверяем, all — с чем сравниваем. */
-function duplicateIssues(scope: Feature3D[], all: Feature3D[]): Issue[] {
+function duplicateIssues(scope: Feature3D[], all: Feature3D[], scopeKeys?: Set<string>): Issue[] {
   const live = (fs: Feature3D[]) => fs.filter((f) => !session.isDeleted(f.key));
-  return timed('проверка копий', () => validateDuplicates(live(scope), live(all), (key) => groupOf(key)?.key ?? key), (r) => `${r.length}`);
+  return timed('проверка копий', () => validateDuplicates(live(scope), live(all), (key) => groupOf(key)?.key ?? key, scopeKeys), (r) => `${r.length}`);
 }
 
 /** Принадлежность проблемы зданию для группировки в режиме карты. */

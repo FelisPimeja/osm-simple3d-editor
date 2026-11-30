@@ -6842,7 +6842,9 @@ export class BuildingsLayer implements CustomLayerInterface {
       timed(`${this.id}: треугольники (порция)`, () => {
         while (i < todo.length && performance.now() < deadline) this.addItem(g, todo[i++]);
       });
-      if (progressive && i < todo.length && i - shown >= PROGRESSIVE_MIN && performance.now() - shownAt > PROGRESSIVE_MS) {
+      // Следующий блок — когда собранное удвоилось: слияние пересобирает всю группу, и при частых показах на тайле
+      // в тысячи зданий (z16) оно съедало кадры; с удвоением сумма слияний — не больше двух финальных
+      if (progressive && i < todo.length && i >= Math.max(PROGRESSIVE_MIN, shown * 2) && performance.now() - shownAt > PROGRESSIVE_MS) {
         await nextFrameSlot();
         if (this.pending.get(key) !== token) return;
         shown = i;

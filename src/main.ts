@@ -18854,8 +18854,9 @@ function orphanIndoor(bbox: Bbox): IndoorFeature[] {
     let v = st.verdict.get(f);
     if (v !== undefined) return v;
     v = (() => {
-      // Пути и платформы железной дороги вне вокзала — не план (и склеили бы всё вдоль линии в один комплекс)
-      if (f.transit && !f.tags.indoor) return false;
+      // Пути и платформы железной дороги вне вокзала — не план (и склеили бы всё вдоль линии в один комплекс).
+      // Кроме площадной платформы с этажом не 0 (way/313667951: подземная платформа метро, level=-3 без indoor)
+      if (f.transit && !f.tags.indoor && !(f.transit === 'platform' && !f.line && !f.noLevel && f.levels.some((l) => l !== 0))) return false;
       const p = indoorAnchor(f);
       if (!p || !overpass.isVisible(f)) return false;
       if (detached.has(f.key)) return true; // под зданием, но комплекс в основном снаружи — не его

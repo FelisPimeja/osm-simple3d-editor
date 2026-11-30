@@ -354,6 +354,10 @@ export function validateIndoor(f: Pick<IndoorFeature, 'key' | 'tags'>, interiorD
       ? tr('Платформа в здании без level=*: на плане показана на этаже 0. Укажите этаж платформы.')
       : tr('Путь в здании без level=*: на плане показан на этаже 0. Укажите этаж пути.'),
     { label: 'level=0', tags: { level: '0' } });
+  // Площадная платформа с этажом, но без indoor: на плане показана, но для indoor-схемы это площадка этажа
+  if (transitOf(t) === 'platform' && t.indoor === undefined && t.level !== undefined && !(f as Partial<IndoorFeature>).line) add('warning', 'indoor-platform',
+    tr('Платформа с level=*, но без indoor=*: для поэтажного плана платформу отмечают как indoor=area.'),
+    { label: 'indoor=area', tags: { indoor: 'area' } });
   if (t.room !== undefined && t.indoor !== 'room' && t.indoor !== 'area' && t.indoor !== 'corridor') add('warning', 'indoor-room',
     t.indoor === 'wall' || t.indoor === 'column'
       ? tr('indoor={indoor} несовместим с room={room}: назначение помещения не задаётся стене или колонне. Проверьте тип объекта или удалите room=*.', { indoor: t.indoor, room: t.room })

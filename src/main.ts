@@ -11737,11 +11737,27 @@ function updateUndergroundOutlines(feats: Feature3D[], orphans: { key: string; r
  * Контуры indoor без здания для карты: indoor=level как есть, остальные помещения (вне таких этажей) — объединением,
  * одним пунктиром на комплекс.
  */
-let orphanOutlineCache: { sig: string; out: { key: string; rings: LonLat[][] }[] } | undefined;
+/** Контуры indoor без здания по комплексам: ключ комплекса → подпись его объектов и контур. */
+const orphanOutlineCache = new Map<string, { sig: string; out: { key: string; rings: LonLat[][] }[] }>();
 function orphanOutlines(bbox: Bbox): { key: string; rings: LonLat[][] }[] {
-  const orphans = orphanIndoor(indoorRegion(bbox)).filter((f) => INDOOR_PLAN_KINDS.has(f.kind) && !f.line && f.polygons.length);
-  const sig = orphans.map((f) => f.key).sort().join(',');
-  if (orphanOutlineCache?.sig === sig) return orphanOutlineCache.out;
+  // По комплексам, с кэшем на каждый: сдвиг кадра меняет набор indoor вокруг, и объединение всех контуров заново
+  // (polygon-clipping по сотням полигонов) было главным рывком после каждого движения карты
+  const out: { key: string; rings: LonLat[][] }[] = [];
+  const seen = new Set<string>();
+  for (const c of orphanComplexes(bbox)) {
+    const orphans = c.features.filter((f) => INDOOR_PLAN_KINDS.has(f.kind) && !f.line && f.polygons.length);
+    if (!orphans.length) continue;
+    const sig = orphans.map((f) => f.key + ':' + (f.polygons[0]?.outer.length ?? 0)).sort().join(',');
+    seen.add(c.key);
+    let hit = orphanOutlineCache.get(c.key);
+    if (hit?.sig !== sig) orphanOutlineCache.set(c.key, hit = { sig, out: complexOutline(`${c.key}:${sig.length}`, orphans) });
+    out.push(...hit.out);
+  }
+  if (orphanOutlineCache.size > 400) for (const k of orphanOutlineCache.keys()) if (!seen.has(k)) orphanOutlineCache.delete(k);
+  return out;
+}
+
+function complexOutline(key: string, orphans: IndoorFeature[]): { key: string; rings: LonLat[][] }[] {
   const levels = orphans.filter((f) => f.kind === 'level');
   const inLevel = (f: IndoorFeature) => { const p = pointOnSurface(f.polygons[0]); return levels.some((l) => l.polygons.some((q) => pointInRing(p, q.outer))); };
   const out = levels.flatMap((f) => f.polygons.map((p, i) => ({ key: `${f.key}#${i}`, rings: [p.outer, ...p.inners] })));
@@ -11749,10 +11765,9 @@ function orphanOutlines(bbox: Bbox): { key: string; rings: LonLat[][] }[] {
   if (rest.length) {
     try {
       const union = polygonClipping.union(rest[0] as never, ...(rest.slice(1) as never[])) as unknown as LonLat[][][];
-      union.forEach((poly, i) => out.push({ key: `orphan#${i}:${sig.length}`, rings: poly.map((r) => r.slice(0, -1)) }));
+      union.forEach((poly, i) => out.push({ key: `orphan#${key}#${i}`, rings: poly.map((r) => r.slice(0, -1)) }));
     } catch (err) { console.warn('[indoor] контур без здания не построен', err); }
   }
-  orphanOutlineCache = { sig, out };
   return out;
 }
 
@@ -15912,11 +15927,22 @@ function clipFloorToVoids<T extends { kind: string; line?: boolean; polygons: Po
   } catch { return it; }
 }
 
+const coverBoxes = new WeakMap<LonLat[][][], number[][]>();
+const ringBox = (r: LonLat[]) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const [x, y] of r) { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; } return [x0, y0, x1, y1]; };
 function touchesVoid(polygons: Polygon[], line: boolean, cover: LonLat[][][]): boolean {
   if (!cover.length) return false;
-  const inside = (q: LonLat) => cover.some(([outer, ...holes]) => pointInRing(q, outer) && !holes.some((h) => pointInRing(q, h)));
+  // Рамки проёмов — один раз на набор: у станции проёмов десятки, объектов этажа — сотни, а точек вдоль рёбер
+  // (через 0,5 м) — тысячи; без отсева по рамке шаг плана нижних этажей занимал секунды
+  let boxes = coverBoxes.get(cover);
+  if (!boxes) coverBoxes.set(cover, boxes = cover.map(([outer]) => ringBox(outer)));
+  const all = boxes.reduce((u, b) => [Math.min(u[0], b[0]), Math.min(u[1], b[1]), Math.max(u[2], b[2]), Math.max(u[3], b[3])], [Infinity, Infinity, -Infinity, -Infinity]);
+  const inside = (q: LonLat) => cover.some(([outer, ...holes], i) => { const b = boxes![i];
+    return q[0] >= b[0] && q[0] <= b[2] && q[1] >= b[1] && q[1] <= b[3] && pointInRing(q, outer) && !holes.some((h) => pointInRing(q, h)); });
   for (const pg of polygons) {
     const r = pg.outer;
+    const rb = ringBox(r);
+    if (rb[2] < all[0] || rb[0] > all[2] || rb[3] < all[1] || rb[1] > all[3]) continue;
     // Точки вдоль отрезков (~0,5 м): стена может пересекать проём без вершин в нём
     for (let i = 0; i < r.length; i++) {
       const a = r[i], b = r[(i + 1) % r.length];

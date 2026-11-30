@@ -57,7 +57,7 @@ import { applyPluginsSetting, onPluginsChange, pluginMapClick, pluginPointClick,
 import { renderPluginsPane } from './view/plugins-pane';
 import { mapillary } from './view/mapillary';
 import { fotoshi, fotoshiRequest } from './view/fotoshi';
-import { centroid, entranceOf, facadeEntranceOf, isWallWindow, floorLevels, incompleteIndoorRelations, INDOOR_GATES, isBareOutlineTags, isOutlinePart, kindOf, markOutlinesWithParts, parseBuildings, parseLevels, withIndoorTags, pointInRing, pointInRingFast, pointOnSurface, type BuildingGroup, type Feature3D, type IndoorFeature, type IndoorKind, type LonLat, type MemberWay, type Polygon } from './osm/model';
+import { centroid, entranceOf, facadeEntranceOf, isWallWindow, floorLevels, incompleteIndoorRelations, INDOOR_GATES, isBareOutlineTags, isBareTransit, isOutlinePart, kindOf, markOutlinesWithParts, parseBuildings, parseLevels, withIndoorTags, pointInRing, pointInRingFast, pointOnSurface, type BuildingGroup, type Feature3D, type IndoorFeature, type IndoorKind, type LonLat, type MemberWay, type Polygon } from './osm/model';
 import { RotateTool } from './edit/rotate-tool';
 import { ScaleTool } from './edit/scale-tool';
 import { featureRings, glueMoves, levelApart, ON_SIDE_M } from './edit/glue-plan';
@@ -11438,7 +11438,7 @@ function buildingIndoorImpl(g: BuildingGroup): IndoorFeature[] {
     const p = indoorAnchor(f);
     if (!p) return false;
     // Путь и платформа вокзала — если хоть одна вершина в здании (рельсы начинаются снаружи), дальше обрезаем
-    if (f.transit) return f.polygons.some((q) => q.outer.some((v) => feats.some((b) => b.polygons.some((r) => pointInRing(v, r.outer)))));
+    if (isBareTransit(f)) return f.polygons.some((q) => q.outer.some((v) => feats.some((b) => b.polygons.some((r) => pointInRing(v, r.outer)))));
     // Дверь на наружной стене лежит ровно на контуре — для такой точки pointInRing случаен
     if (!feats.some((b) => b.polygons.some((q) => pointInRing(p, q.outer) || (!!f.point && nearRing(p, q.outer, 0.3)) || (f.kind === 'wall' && nearRing(p, q.outer, 0.03))))) return false;
     // Площадь, лишь краем заходящая под здание (платформа метро под вокзалом, relation/1422963), — не его:
@@ -11456,7 +11456,7 @@ function buildingIndoorImpl(g: BuildingGroup): IndoorFeature[] {
     let inside = 0;
     for (const v of pts) if (rings.some(({ r, b }) => v[0] >= b[0] && v[0] <= b[2] && v[1] >= b[1] && v[1] <= b[3] && (pointInRing(v, r) || nearRing(v, r, 0.3)))) inside++;
     return inside >= pts.length / 2;
-  }).map((f) => f.transit && !f.tags.indoor ? clipTransit(f, feats, footprint) : f).filter((f): f is IndoorFeature => !!f);
+  }).map((f) => isBareTransit(f) ? clipTransit(f, feats, footprint) : f).filter((f): f is IndoorFeature => !!f);
   const visible = list.filter((f) => overpass.isVisible(f)).filter((f) => f.kind === 'poi' || !!f.transit || !indoorEdited.has(indoorKey(f.key)) || !!f.tags.indoor || (f.escalator && f.tags.highway === 'steps' && !!f.tags.conveying && f.tags.conveying !== 'no'));
   const axes = visible.filter((f) => f.escalator && f.polygons[0]?.outer.length >= 2);
   return visible.map((f) => {
@@ -18667,7 +18667,10 @@ function contextIndoorPlans(g: BuildingGroup, level: Level) {
   const own = new Set(buildingIndoor(g).map((f) => f.key)), members = new Set(g.members);
   // Здания с indoor внутри: по отрисованным объектам карты. От этажа набор не зависит — при смене этажа из кэша
   const rendered = timed('окружение: объекты карты', () => overpass.renderedFeatures());
-  const bsig = `${g.key}|${overpass.revision}|${rendered.length}|${indoorEditRev}|${sessionRevision}`;
+  // Скрытые подземные части — тоже здания: indoor в них (платформа метро в building:part + room=platform без
+  // indoor) из комплексов без здания исключён orphanIndoor, и без них не попал бы ни в один план
+  const hidden = hiddenUnderground();
+  const bsig = `${g.key}|${overpass.revision}|${rendered.length}|${hidden.length}|${indoorEditRev}|${sessionRevision}`;
   let buildings = contextBuildingsCache?.sig === bsig ? contextBuildingsCache.buildings : undefined;
   if (!buildings) {
     const found = buildings = new Map<string, BuildingGroup>();
@@ -18679,7 +18682,7 @@ function contextIndoorPlans(g: BuildingGroup, level: Level) {
       for (const p of anchors) { const k = cell(p[0], p[1]); const a = grid.get(k); if (a) a.push(p); else grid.set(k, [p]); }
       // Пул для implicitBuilding — один на проход: без него каждое здание заново фильтрует все объекты и строит сетку
       let pool: Feature3D[] | undefined;
-      timed('окружение: здания с indoor', () => { for (const { feature: f } of rendered) {
+      timed('окружение: здания с indoor', () => { for (const f of [...rendered.map((x) => x.feature), ...hidden]) {
         if (members.has(f.key) || !f.polygons?.length) continue;
         const [x0, y0, x1, y1] = featureBox(f);
         if (x1 < w - r || x0 > e + r || y1 < s - r || y0 > n + r) continue;
@@ -18854,9 +18857,8 @@ function orphanIndoor(bbox: Bbox): IndoorFeature[] {
     let v = st.verdict.get(f);
     if (v !== undefined) return v;
     v = (() => {
-      // Пути и платформы железной дороги вне вокзала — не план (и склеили бы всё вдоль линии в один комплекс).
-      // Кроме площадной платформы с этажом не 0 (way/313667951: подземная платформа метро, level=-3 без indoor)
-      if (f.transit && !f.tags.indoor && !(f.transit === 'platform' && !f.line && !f.noLevel && f.levels.some((l) => l !== 0))) return false;
+      // Пути и платформы железной дороги вне вокзала — не план (и склеили бы всё вдоль линии в один комплекс)
+      if (isBareTransit(f)) return false;
       const p = indoorAnchor(f);
       if (!p || !overpass.isVisible(f)) return false;
       if (detached.has(f.key)) return true; // под зданием, но комплекс в основном снаружи — не его
@@ -18967,7 +18969,7 @@ function detachedIndoor(bbox: Bbox): Set<string> {
         const k = `${i},${j}`; const a = grid.get(k); if (a) a.push(f); else grid.set(k, [f]);
       }
     }
-    const fs = fsAll.filter((f) => !(f.transit && !f.tags.indoor));
+    const fs = fsAll.filter((f) => !isBareTransit(f));
     // Рамки колец зданий — точка проверяется только кольцами, в рамку которых попала; ключ здания — один раз на объект
     const ringBoxes = new Map<Feature3D, { r: LonLat[]; b: Bbox }[]>();
     const ringsOf = (x: Feature3D) => {

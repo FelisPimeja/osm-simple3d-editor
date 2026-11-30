@@ -162,6 +162,14 @@ export function transitOf(t?: Record<string, string>): 'platform' | 'rail' | und
   if (t.railway && RAIL_TRACKS.has(t.railway)) return 'rail';
 }
 
+/**
+ * Путь или платформа вокзала без indoor: план берёт их только в здании (обрезая по контуру), вне зданий — нет.
+ * Площадная платформа с этажом не 0 (way/313667951: подземная платформа метро, level=-3 без indoor) — как indoor=area.
+ */
+export function isBareTransit(f: { transit?: 'platform' | 'rail'; tags: Record<string, string>; line?: boolean; noLevel?: boolean; levels: number[] }): boolean {
+  return !!f.transit && !f.tags.indoor && !(f.transit === 'platform' && !f.line && !f.noLevel && f.levels.some((l) => l !== 0));
+}
+
 /** Ключи линейных объектов: с ними indoor=yes — признак «внутри», а не площадь (кроме area=yes). */
 const LINEAR_KEYS = ['highway', 'railway', 'waterway', 'barrier', 'conveying', 'power'];
 

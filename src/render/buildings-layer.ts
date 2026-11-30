@@ -1612,7 +1612,26 @@ export class BuildingsLayer implements CustomLayerInterface {
   /** Группы карты, видимые как окружение. */
   private contextGroups(): MeshGroup[] {
     if (!this.context || this.sketching) return [];
-    return [...this.groups].filter(([k]) => k !== FOCUS_GROUP).map(([, g]) => g);
+    const gs = [...this.groups].filter(([k]) => k !== FOCUS_GROUP).map(([, g]) => g);
+    if (!gs.length && this.contextIndoor.length && this.contextHost) gs.push(this.contextHost);
+    return gs;
+  }
+
+  /**
+   * Пустая группа для планов соседей, когда тайлов карты в сцене нет (площадь над метро: наземных зданий нет,
+   * подземные части скрыты) — иначе их некому рисовать. Начало — у здания режима.
+   */
+  private contextHost?: MeshGroup;
+  private syncContextHost() {
+    if (this.contextHost) { this.dropGhost(this.contextHost); this.contextHost = undefined; }
+    if (!this.contextIndoor.length) return;
+    const f = this.groups.get(FOCUS_GROUP);
+    const at = f ? f.origin.toLngLat() : undefined;
+    const first = at ? [at.lng, at.lat] as LonLat : this.contextIndoor.flatMap((p) => p.items).find((it) => it.polygons[0]?.outer.length)?.polygons[0].outer[0];
+    if (!first) return;
+    const g = new MeshGroup(first);
+    g.applyLighting(this.graphics);
+    this.contextHost = g;
   }
 
   get contextShown() { return !!this.context; }
@@ -1633,6 +1652,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       this.mapSnaps = new WeakMap();
     }
     for (const [k, g] of this.groups) if (k !== FOCUS_GROUP && ([...changed].some((m) => g.byKey.has(m)) || changedPlans.some((p) => this.ownsPlan(g, p.members)))) this.dropGhost(g);
+    this.syncContextHost();
     this.map?.triggerRepaint();
   }
 
@@ -1692,8 +1712,8 @@ export class BuildingsLayer implements CustomLayerInterface {
       first ??= x;
       if (members.some((m) => x.byKey.has(m))) return x === g;
     }
-    // План без здания (indoor вне зданий карты) — у первой группы карты
-    return first === g;
+    // План без здания (indoor вне зданий карты) — у первой группы карты, а без тайлов — у группы-хоста
+    return (first ?? this.contextHost) === g;
   }
 
   /** Идёт план соседа: без связей с планом здания режима (его двери, проёмы, сечение у земли). */

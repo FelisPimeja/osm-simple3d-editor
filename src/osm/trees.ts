@@ -6,7 +6,7 @@ import { joinRings, pointInRing, type LonLat } from './model';
 export type LeafType = 'broadleaved' | 'needleleaved' | 'mixed';
 
 /** Отдельное дерево (natural=tree): размеры — из тегов, если указаны, м. */
-export interface TreePoint { key?: string; tags?: Record<string, string>; p: LonLat; leaf?: LeafType; height?: number; crown?: number; trunk?: number }
+export interface TreePoint { key?: string; tags?: Record<string, string>; p: LonLat; leaf?: LeafType; height?: number; crown?: number; trunk?: number; lift?: number }
 /** Ряд деревьев (natural=tree_row) — ломаная. */
 export interface TreeRow { key: string; line: LonLat[]; leaf?: LeafType; height?: number; crown?: number; dates?: LifeDates; nodes?: number[]; tags?: Record<string, string> }
 /** Лес (natural=wood, landuse=forest): кольца без повторённой замыкающей точки. */
@@ -96,7 +96,10 @@ export function ringsFromMembers(members: WoodMember[]): WoodArea['polygons'] {
 /** Отдельное дерево из узла (теги, точка) — и для правок сессии. */
 export function treeFromNode(key: string, tags: Record<string, string>, p: LonLat): TreePoint {
   const circ = meters(tags.circumference, 30);
-  return { key, tags, p, leaf: leafOf(tags), height: meters(tags.height ?? tags.est_height, 150), crown: meters(tags.diameter_crown, 60), ...(circ ? { trunk: circ / (2 * Math.PI) } : {}) };
+  // min_height — где дерево начинается (на крыше, террасе): дерево поднято, его размер — height − min_height
+  const lift = meters(tags.min_height, 500), top = meters(tags.height ?? tags.est_height, 500);
+  const height = lift && top ? (top > lift ? top - lift : undefined) : top && top <= 150 ? top : undefined;
+  return { key, tags, p, leaf: leafOf(tags), height, crown: meters(tags.diameter_crown, 60), ...(circ ? { trunk: circ / (2 * Math.PI) } : {}), ...(lift ? { lift } : {}) };
 }
 
 export function isWood(tags?: Record<string, string>): boolean {

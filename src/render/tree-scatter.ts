@@ -13,14 +13,15 @@ const BUILDING_CELL = 40;
 
 /** Дерево в мировых координатах Меркатора: размеры в метрах, seed — для разброса цвета и поворота. */
 /** src — номер источника + 1: ряд (own.rows), затем лес (woods); 0 — отдельное дерево. */
-interface TreeInstance { mx: number; my: number; needle: boolean; wood?: boolean; height: number; crown: number; trunk: number; seed: number; src?: number }
+interface TreeInstance { mx: number; my: number; needle: boolean; wood?: boolean; height: number; crown: number; trunk: number; seed: number; src?: number; lift?: number }
 
 /**
  * Поля дерева в упакованном массиве; FLAGS: 1 — хвойное, 2 — лесное (ствол под пологом — только вблизи); SRC — номер
- * ряда (в own.rows) или леса (после рядов, в woods) + 1, 0 — отдельное дерево: клик по модели выбирает её объект.
+ * ряда (в own.rows) или леса (после рядов, в woods) + 1, 0 — отдельное дерево: клик по модели выбирает её объект;
+ * LIFT — подъём дерева над землёй, м (min_height: дерево на крыше).
  */
-export const TreeField = { MX: 0, MY: 1, HEIGHT: 2, CROWN: 3, TRUNK: 4, SEED: 5, FLAGS: 6, SRC: 7 } as const;
-export const TREE_STRIDE = 8;
+export const TreeField = { MX: 0, MY: 1, HEIGHT: 2, CROWN: 3, TRUNK: 4, SEED: 5, FLAGS: 6, SRC: 7, LIFT: 8 } as const;
+export const TREE_STRIDE = 9;
 export const NEEDLE_FLAG = 1;
 export const WOOD_FLAG = 2;
 
@@ -75,7 +76,7 @@ export function scatterTrees(own: TreeData, woods: TreeData['woods'], buildings:
 
 function pack(trees: TreeInstance[]): Float64Array {
   const out = new Float64Array(trees.length * TREE_STRIDE);
-  trees.forEach((t, i) => out.set([t.mx, t.my, t.height, t.crown, t.trunk, t.seed, (t.needle ? NEEDLE_FLAG : 0) | (t.wood ? WOOD_FLAG : 0), t.src ?? 0], i * TREE_STRIDE));
+  trees.forEach((t, i) => out.set([t.mx, t.my, t.height, t.crown, t.trunk, t.seed, (t.needle ? NEEDLE_FLAG : 0) | (t.wood ? WOOD_FLAG : 0), t.src ?? 0, t.lift ?? 0], i * TREE_STRIDE));
   return out;
 }
 
@@ -92,7 +93,7 @@ function scatter(own: TreeData, woods: TreeData['woods'], buildings: LonLat[][],
     if (!inTile(x, y)) continue;
     const r = hash(Math.round(x * 1e9), Math.round(y * 1e9));
     const needle = isNeedle(t.leaf, r, false);
-    out.push({ mx: x, my: y, needle, seed: r, ...single(needle, hash(Math.round(x * 1e9), 3, 1), t.height, t.crown, t.trunk) });
+    out.push({ mx: x, my: y, needle, seed: r, ...single(needle, hash(Math.round(x * 1e9), 3, 1), t.height, t.crown, t.trunk), ...(t.lift ? { lift: t.lift } : {}) });
   }
 
   own.rows.forEach((row, rowIndex) => {

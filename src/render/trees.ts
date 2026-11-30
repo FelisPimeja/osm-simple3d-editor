@@ -400,7 +400,7 @@ export class TreeGroup {
       const isNeedle = (flags & NEEDLE_FLAG) !== 0;
       const x = (trees[o + F.MX] - origin.x) / unit, y = -(trees[o + F.MY] - origin.y) / unit;
       // Рельеф (эксперимент): дерево — на отметке земли в своей точке
-      const gz = !ground.on ? 0 : ground.at(new MercatorCoordinate(trees[o + F.MX], trees[o + F.MY], 0).toLngLat().toArray() as [number, number]);
+      const gz = trees[o + F.LIFT] + (!ground.on ? 0 : ground.at(new MercatorCoordinate(trees[o + F.MX], trees[o + F.MY], 0).toLngLat().toArray() as [number, number]));
       if (i === 0) { this.zMin = this.zMax = gz; } else { this.zMin = Math.min(this.zMin, gz); this.zMax = Math.max(this.zMax, gz); }
       const key = pointKeys.get(coordKey(trees[o + F.MX], trees[o + F.MY]));
       // Дерево ряда или леса — выбирается его объект (подсветки отдельного экземпляра у него нет)

@@ -6824,6 +6824,17 @@ export class BuildingsLayer implements CustomLayerInterface {
       done = timed(`${this.id}: стыки тайла (порция)`, () => contacts.step(deadline));
     }
     g.contacts = contacts.contacts;
+    // Сначала — здания у центра экрана
+    const c = this.map?.getCenter();
+    if (c) {
+      const [cx, cy] = g.toLocal([c.lng, c.lat]);
+      const dist = new Map(todo.map((f) => { const [x, y] = g.toLocal(f.polygons[0].outer[0]); return [f, (x - cx) ** 2 + (y - cy) ** 2]; }));
+      todo.sort((a, b) => dist.get(a)! - dist.get(b)!);
+    }
+    // Первый показ тайла — блоками: собранное уже на экране, не ждёт последнего здания тайла. Пересборку показанного
+    // тайла — целиком в конце, как раньше: старая группа стоит до готовности новой
+    const progressive = !this.groups.has(key);
+    let shown = 0, shownAt = performance.now();
     let i = 0;
     while (i < todo.length) {
       const deadline = await nextFrameSlot();
@@ -6831,6 +6842,13 @@ export class BuildingsLayer implements CustomLayerInterface {
       timed(`${this.id}: треугольники (порция)`, () => {
         while (i < todo.length && performance.now() < deadline) this.addItem(g, todo[i++]);
       });
+      if (progressive && i < todo.length && i - shown >= PROGRESSIVE_MIN && performance.now() - shownAt > PROGRESSIVE_MS) {
+        await nextFrameSlot();
+        if (this.pending.get(key) !== token) return;
+        shown = i;
+        shownAt = performance.now();
+        this.showPartial(key, g);
+      }
     }
     if (this.pending.get(key) !== token) return;
     this.pending.delete(key);
@@ -6838,6 +6856,17 @@ export class BuildingsLayer implements CustomLayerInterface {
     // Пока тайл собирался, пришли тайлы рельефа: здания, собранные без них (на 0 м), — на свою отметку
     this.rebuildGroundIn(key, g);
     return g.items.map(rendered);
+  }
+
+  /** Недособранный тайл на экран (без отмены его сборки): слить то, что уже построено. */
+  private showPartial(key: string, g: MeshGroup) {
+    const cur = this.groups.get(key);
+    if (cur && cur !== g) return;
+    for (const it of g.items) if (this.viewHidden.has(it.feature.key) || this.context?.has(it.feature.key)) g.hidden.add(it.feature.key);
+    if (!cur) g.applyLighting(this.graphics);
+    timed(`${this.id}: слияние геометрии (блок)`, () => this.rebuildGeometry(g), () => `${key}, ${g.items.length} зданий`);
+    this.groups.set(key, g);
+    this.map?.triggerRepaint();
   }
 
   private install(key: string, g: MeshGroup) {
@@ -9018,6 +9047,8 @@ function flatSeamGrid(bounds: Float64Array, degenerate: Uint8Array, tris: number
 
 /** Габариты всей группы — чтобы не перебирать здания тайлов, мимо которых луч проходит. */
 const FOCUS_GROUP = '@focus';
+/** Первый показ тайла блоками: не меньше стольких новых зданий и не чаще, мс. */
+const PROGRESSIVE_MIN = 20, PROGRESSIVE_MS = 150;
 /** Пересечение луча с объектом сцены режима здания. */
 export interface FocusHit { key: string; t: number; local: THREE.Vector3; face: 'wall' | 'roof' | 'bottom' }
 
@@ -10531,7 +10562,11 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
   // не берёт): ниша и обход окнами — здесь, иначе дверь оказывалась внутри сплошной стены
   // Список контактов собирается реже правок: дверь, которой уже нет ни у одного объекта (отменили), — не дверь
   const { between, alive } = doorIndex(g);
-  const foreignDoors = (g.contacts?.doors ?? []).filter((d) => d.key !== f.key && (d.id === undefined || alive.has(d.id)));
+  // Чужие двери — только в рамке здания (с допуском strict-проверки): иначе каждое здание сверяло все двери тайла
+  // со всеми своими рёбрами — это была самая дорогая часть сборки тайла
+  const near = box2.clone().expandByScalar(0.1), dp = new THREE.Vector2();
+  const foreignDoors = (g.contacts?.doors ?? []).filter((d) => d.key !== f.key && near.containsPoint(dp.set(d.p[0], d.p[1]))
+    && (d.id === undefined || alive.has(d.id)));
   if (entranceNiches && !shell && !roofOnly && !flat && !tri.pending && (f.entrances?.length || foreignDoors.length)) {
     timed('здание: ниши входов', () => {
       // Дверь плана (indoor=door без entrance) на общей вершине двух частей — между ними, не фасад: ниши нет (как и двери)

@@ -1101,8 +1101,9 @@ export class BuildingsLayer implements CustomLayerInterface {
       if (this.shadeExtra) casters.push(...this.shadeExtra());
     }
     if (!meshes.length && !casters.some((c) => c.objects.length)) return;
-    // На рельефе — прямо на карту с проверкой глубины: бровка перед тенью закрывает её (в буфере глубины нет)
-    const direct = ground.on;
+    // Прямо на карту с проверкой глубины: на рельефе бровка перед тенью закрывает её, на карте — черновые объёмы
+    // MapLibre (глубина общая, вне режима здания); картинкой поверх кадра тень легла бы и на них
+    const direct = ground.on || this.plainDepth() || !this.focused;
     if (this.shadeTarget && this.shadeTarget.samples !== (soft ? 0 : 4)) { this.shadeTarget.dispose(); this.shadeTarget = undefined; }
     const target = this.shadeTarget ??= new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, samples: soft ? 0 : 4 });
     if (target.width !== w || target.height !== h) target.setSize(w, h);

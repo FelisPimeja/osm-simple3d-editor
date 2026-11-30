@@ -7032,6 +7032,11 @@ export class BuildingsLayer implements CustomLayerInterface {
     return [...this.groups.keys()].filter((k) => k !== FOCUS_GROUP);
   }
 
+  /** Тайлы, собранные целиком (без недособранных блоками): под ними можно прятать здания подложки. */
+  completeGroupKeys(): string[] {
+    return [...this.groups].filter(([k, g]) => k !== FOCUS_GROUP && !g.partial).map(([k]) => k);
+  }
+
   removeGroup(key: string) {
     this.pending.delete(key);
     const g = this.groups.get(key);

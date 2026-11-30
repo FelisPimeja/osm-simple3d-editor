@@ -982,7 +982,9 @@ export class BuildingsLayer implements CustomLayerInterface {
   /** Готовые тени на рельефе (userData.model — матрица): ограждения. */
   shadeDraped?: () => THREE.Mesh[];
   private drawMain(options: CustomRenderMethodInput): THREE.Matrix4 {
-    return this.plainDepth() ? new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]) : depthMain(options);
+    // Сжатие — только в режиме здания (подземные этажи): на карте глубина общая с черновыми объёмами MapLibre,
+    // иначе деревья и всё своё рисуются поверх них, пока здания тайла не пришли из API
+    return this.plainDepth() || !this.focused ? new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]) : depthMain(options);
   }
   private selectedTreeKey?: string;
   private ghostTrees: ReadonlySet<string> = new Set();

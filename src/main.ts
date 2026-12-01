@@ -21604,7 +21604,7 @@ mobileCard.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
   if (t.closest('[data-mc-cancel]')) { aimCancel(); return; }
   if (t.closest('[data-mc-place]')) { aimCommit(); return; }
-  if (t.closest('[data-mc-del]')) { deleteSelected(); renderMobileCard(); return; }
+  if (t.closest('[data-mc-del]')) { if (canDeleteCurrent()) deleteCurrent(); renderMobileCard(); return; }
   if (t.closest('[data-mc-move]')) { moveSelected(); return; }
   if (t.closest('[data-mc-exit]')) { closeFocus(); cardGroup = undefined; renderMobileCard(); }
   else if (t.closest('[data-mc-open]') && cardShown) { const g = cardShown; cardGroup = undefined; enterFocus(g); renderMobileCard(); }

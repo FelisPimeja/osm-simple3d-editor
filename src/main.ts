@@ -10277,6 +10277,8 @@ function nodeIds(f: Feature3D): number[] | undefined {
 /** Проверить выделение и включить перемещение (общие с соседями узлы и пути разведутся при применении). */
 function startMove() {
   if (!focus) return;
+  // Палец, одна дверь плана — прицелом, как «＋ Дверь»
+  if (crossPlace() && shownLevel && indoorSelection.length === 1 && isDoor(indoorSelection[0]) && !selectedRoomWalls.length) return startDoorAim(indoorSelection[0]);
   moveSelectedByClick = false;
   const indoor = indoorSelection.filter(editableIndoorGeometry);
   for (const w of selectedRoomWalls) { const f = buildingIndoorFor(w.key); if (f && !indoor.some(g => g.key === f.key)) indoor.push(f); }
@@ -14623,6 +14625,31 @@ function startAddDoor() {
   if (crossPlace()) startAim();
   else setStatus(tr('Наведите курсор на стену — клик ставит дверь. Esc — отмена.'));
 }
+/** Перенос двери плана прицелом (палец): тот же «＋ Дверь», но «Готово» сдвигает выбранную дверь на стену под прицелом. */
+let doorMove: IndoorFeature | undefined;
+function startDoorAim(door: IndoorFeature) {
+  if (pointPick) stopPoint();
+  startPoint();
+  if (!pointPick) return;
+  addDoorOnly = true;
+  doorMove = door;
+  trackIndoor(indoorKey(door.key), door);
+  if (door.point) map.jumpTo({ center: door.point });
+  startAim();
+}
+/** Сдвинуть переносимую дверь в точку стены под экранной точкой. */
+function commitDoorMove(screen: [number, number]) {
+  const door = doorMove!, t = pointTarget(screen);
+  if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Дверь ставится только на стену — наведите на неё.'), true);
+  const a = overpassLayer.focusFromLngLat(door.point!), b = overpassLayer.focusFromLngLat(t.at);
+  if (!a || !b) return;
+  stopPoint();
+  commitMove([door.key], new THREE.Vector3(b[0] - a[0], b[1] - a[1], 0), false);
+  indoorEditRev++;
+  renderLevels();
+  const moved = buildingIndoorFor(door.key);
+  if (moved) selectIndoor(moved);
+}
 function startAddEntrance(g: BuildingGroup) {
   if (pointPick) stopPoint();
   startPoint();
@@ -14659,6 +14686,7 @@ function stopPoint() {
   if (!pointPick) return;
   pointPick = false;
   addDoorOnly = false;
+  doorMove = undefined;
   entranceParent = undefined;
   doorPaste = undefined;
   entranceGroup = undefined;
@@ -15175,6 +15203,7 @@ function solidDoorEditsImpl(door:IndoorFeature,at:LonLat|undefined,tags=door.tag
 
 /** Поставить точку: новый узел (в стороны помещений и, у входа, в пути здания) или теги на готовую вершину. */
 function placePoint(screen: [number, number]) {
+  if (doorMove) return commitDoorMove(screen);
   if (addDoorOnly) {
     const t = pointTarget(screen);
     if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Дверь ставится только на стену — наведите на неё.'), true);
@@ -21583,8 +21612,10 @@ function renderMobileCard() {
   // Одна карточка для телефона и планшета (десктопная вёрстка, ввод пальцем); с мышью — её нет
   if (!mobile && !lastTouch && !aim) { mobileCard.hidden = true; return; }
   if (aim) {
-    const moving = entranceDrag || gateDrag?.from;
-    mobileCard.innerHTML = (moving
+    const moving = entranceDrag || gateDrag?.from || doorMove;
+    mobileCard.innerHTML = (doorMove
+      ? `<div class="mc-text"><div class="mc-name">${tr('Перенос двери')}</div><div class="mc-hint">${tr('Двигайте карту: прицел — на стену')}</div></div>`
+      : moving
       ? `<div class="mc-text"><div class="mc-name">${entranceDrag ? tr('Перенос входа') : tr('Перенос ворот')}</div><div class="mc-hint">${entranceDrag ? tr('Двигайте карту: прицел — на стену здания') : tr('Двигайте карту: прицел — на линию ограждения')}</div></div>`
       : gateDrag
       ? `<div class="mc-text"><div class="mc-name">${tr('Новые ворота')}</div><div class="mc-hint">${tr('Двигайте карту: прицел — на линию ограждения')}</div></div>`
@@ -21736,7 +21767,11 @@ function mobileDoor(): { name: string } | undefined {
   if (!crossPlace() || aim) return;
   const gate = selectedGate();
   if (gate) return { name: gate.tags.name ?? indoorTitle(gate) };
-  if (selectedEntrance === undefined || entranceExtra.length || isWindowNode(selectedEntrance) || shownLevel) return;
+  if (shownLevel) {
+    const d = indoorSelection.length === 1 && !selectedRoomWalls.length && isDoor(indoorSelection[0]) ? indoorSelection[0] : undefined;
+    return d && { name: d.tags.name ?? indoorTitle(d) };
+  }
+  if (selectedEntrance === undefined || entranceExtra.length || isWindowNode(selectedEntrance)) return;
   const t = session.get(`node/${selectedEntrance}`)?.tags ?? entranceTags(selectedEntrance) ?? {};
   return { name: t.name ?? (t.ref ? `${tr('Вход')} ${t.ref}` : tr('Вход')) };
 }

@@ -21580,8 +21580,9 @@ function renderMobileCard() {
   // Выбран вход или ворота — перенести прицелом или удалить
   const door = mobileDoor();
   if (door) {
-    card(door.name, tr('Перенос — прицелом в центре карты'), '', `<div class="mc-actions mc-side"><button type="button" class="secondary" data-mc-del>${tr('Удалить')}</button>`
-      + `<button type="button" data-mc-move>${tr('Переместить')}</button></div>`);
+    // Те же мелкие кнопки, что «＋ Вход» / «＋ Ворота»
+    card(door.name, tr('Перенос — прицелом в центре карты'), `<button type="button" class="secondary" data-mc-move>${tr('Переместить')}</button>`
+      + `<button type="button" class="secondary" data-mc-del>${tr('Удалить')}</button>`);
     return;
   }
   if (focus) {

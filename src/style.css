@@ -1074,7 +1074,7 @@ body:not(.mobile) #mobile-card { left: auto; right: 6px; width: 320px; box-sizin
 body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobile-card-h, 60px) + 12px); }
 /* Карточка внизу: мелкие «＋ …» под текстом, главная кнопка справа — почти квадратная, текст в две строки */
 #mobile-card .mc-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-#mobile-card .mc-actions button { padding: 4px 10px; font-size: 13px; border-radius: 6px; }
+#mobile-card .mc-actions button { padding: 4px 10px; font-size: 13px; line-height: 18px; border-radius: 6px; }
 #mobile-card button.mc-main { align-self: stretch; max-width: 96px; white-space: normal; line-height: 1.2; }
 #mobile-card .mc-actions.mc-side { margin-top: 0; flex: none; }
 

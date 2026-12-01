@@ -14864,7 +14864,7 @@ function hoverPoint(screen: [number, number]) {
   const len = side ? Math.hypot(side[1][0] - side[0][0], side[1][1] - side[0][1]) : 0;
   if (side && len > 1e-6) {
     const ux = (side[1][0] - side[0][0]) / len, uy = (side[1][1] - side[0][1]) / len, h = ENTRANCE_WIDTH / 2, top = z + ENTRANCE_HEIGHT;
-    overpassLayer.setDrawPreview([[-h, z], [h, z], [h, top], [-h, top]].map(([d, zz]) => new THREE.Vector3(x + ux * d, y + uy * d, zz)), true);
+    overpassLayer.setDrawPreview([[-h, z], [h, z], [h, top], [-h, top]].map(([d, zz]) => new THREE.Vector3(x + ux * d, y + uy * d, zz)), true, false, [], true);
   } else overpassLayer.setDrawPreview(t.kind === 'entrance' && t.key ? undefined : [[x - s, y - s], [x + s, y - s], [x + s, y + s], [x - s, y + s]].map(([a, b]) => new THREE.Vector3(a, b, z)), true);
   toolHint(t.kind === 'entrance' ? tr('Вход в здание (entrance=yes): щелчок — поставить.')
     : t.kind === 'door' ? tr('Дверь (door=yes) — узел войдёт в стороны: {n}. Щелчок — поставить.', { n: t.node !== undefined ? 1 : t.indoor.length + t.building.length })

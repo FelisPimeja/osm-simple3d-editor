@@ -6718,14 +6718,34 @@ export class BuildingsLayer implements CustomLayerInterface {
    * Набросок контура; open — просто ломаная (без замыкания и заливки: стороны угла поворота). gain — участки, которые
    * добавятся (метры сцены, кольца: внешнее и дыры), — ярче заливки.
    */
-  setDrawPreview(points: THREE.Vector3[] | undefined, closed = false, open = false, gain: [number, number][][][] = []) {
+  setDrawPreview(points: THREE.Vector3[] | undefined, closed = false, open = false, gain: [number, number][][][] = [], wall = false) {
     const g = this.groups.get(FOCUS_GROUP);
     if (this.drawPreview) {
       this.drawPreview.parent?.remove(this.drawPreview);
       this.drawPreview.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.Line) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
       this.drawPreview = undefined;
     }
-    if (points && points.length >= 2 && g) {
+    if (wall && points && points.length >= 3 && g && this.map) {
+      // Проём двери в плоскости стены (вертикальный многоугольник): насыщенная заливка и жирная обводка
+      const root = new THREE.Group();
+      const overlay = { depthTest: false, depthWrite: false, transparent: true };
+      const idx: number[] = [];
+      for (let i = 1; i + 1 < points.length; i++) idx.push(0, i, i + 1);
+      const geo = new THREE.BufferGeometry().setFromPoints(points);
+      geo.setIndex(idx);
+      const fill = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0x2563eb, opacity: 0.5, side: THREE.DoubleSide, ...overlay }));
+      fill.renderOrder = 1002;
+      const canvas = this.map.getCanvas(), dpr = window.devicePixelRatio || 1;
+      const lg = new LineGeometry();
+      lg.setPositions([...points, points[0]].flatMap((p) => [p.x, p.y, p.z]));
+      const lm = new LineMaterial({ color: 0x1d4ed8, linewidth: 3 * dpr, ...overlay });
+      lm.resolution.set(canvas.width, canvas.height);
+      const edge = new Line2(lg, lm);
+      edge.renderOrder = 1003;
+      root.add(fill, edge);
+      this.toolOverlay.add(root);
+      this.drawPreview = root;
+    } else if (points && points.length >= 2 && g) {
       const root = new THREE.Group();
       const overlay = { depthTest: false, depthWrite: false, transparent: true };
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: 0x1d4ed8, ...overlay }));

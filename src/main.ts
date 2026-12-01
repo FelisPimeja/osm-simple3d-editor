@@ -2374,6 +2374,13 @@ function startGateDrag(paste = false): boolean {
   const from = f ? allBarriers().map(liveBarrier).find((b) => b?.nodes.includes(Number(f.key.slice(5))))?.id : undefined;
   gateDrag = f ? { id: Number(f.key.slice(5)), tags: f.tags, from: from !== undefined ? `way/${from}` : undefined } : { id: nextNewId--, tags: { ...gateClipboard! } };
   syncEntranceTool();
+  // Палец (телефон, планшет): как при добавлении — карта центром на ворота, дальше прицел
+  if (f && crossPlace()) {
+    const at = f.polygons[0]?.outer[0];
+    if (at) map.jumpTo({ center: at });
+    startAim();
+    return true;
+  }
   setStatus(paste ? tr('Ведите курсор вдоль забора или стены — ворота встанут в его линию. Клик — поставить, Esc — отмена.')
     : tr('Ведите курсор вдоль ограждения — ворота едут по его линии. Клик — поставить, Esc — отмена.'));
   if (lastPointer) moveGate(lastPointer);
@@ -4459,6 +4466,11 @@ const moveTool = new MoveTool(overpassLayer, map.getContainer(), (keys, offset, 
   endUnderlaySketch();
   syncMapTools();
 });
+
+/** «Переместить» (M, меню, карточка на телефоне): ворота, вход или прочее — способ (курсор или прицел) выбирают сами инструменты. */
+function moveSelected() {
+  if (!startGateDrag() && !startEntranceDrag('pick')) startMove();
+}
 
 moveBtn.addEventListener('click', () => {
   if (entranceDrag) cancelEntranceDrag();
@@ -9486,6 +9498,7 @@ function syncEntranceEdits(keys: string[]) {
 
 /** phase pick — M: сначала клик по точке входа; move — клик по точке уже был, вход сразу едет за курсором. */
 function startEntranceDrag(phase: 'pick' | 'move' = 'move'): boolean {
+  if (crossPlace() && selectedEntrance !== undefined && !entranceExtra.length && !shownLevel && !isWindowNode(selectedEntrance)) return startEntranceAim(selectedEntrance);
   // On a floor plan entrances are doors: use Move so their solid-wall recess follows.
   if (shownLevel) {
     if(selectedEntrance!==undefined){const door=buildingIndoorFor(`node/${selectedEntrance}`);if(door&&isDoor(door))selectIndoor(door);}
@@ -9498,6 +9511,37 @@ function startEntranceDrag(phase: 'pick' | 'move' = 'move'): boolean {
   syncEntranceTool();
   setStatus(phase === 'pick' ? tr('Переместить вход: кликните по его точке у основания стены, затем — по месту на стене. Esc — отмена.')
     : tr('Ведите курсор по стене здания — вход едет за ним. Клик — поставить, Esc — отмена.'));
+  return true;
+}
+
+/**
+ * Перенос входа прицелом (палец): как при добавлении — карта центром на вход, прицел в центре. Вход переносится в
+ * режиме здания: на карте сначала открыть его здание (без пролёта камеры) и дождаться, пока сцена построится.
+ */
+function startEntranceAim(id: number): boolean {
+  let at: LonLat | undefined, owner: Feature3D | undefined;
+  for (const g of liveFeatures()) { const e = g.entrances?.find((x) => x.id === id); if (e) { at = e.at; owner = g; break; } }
+  if (!owner) return false;
+  if (!focus) {
+    const g = groupOf(owner.key) ?? soloGroup(owner.key);
+    if (!g) return false;
+    enterFocus(g, false);
+    selectEntrance(id);
+  }
+  if (at) map.jumpTo({ center: at });
+  const t0 = performance.now();
+  const go = () => {
+    if (selectedEntrance !== id || aim || entranceDrag) return;
+    if (overpassLayer.focusEntrance(id)) {
+      moveTool.stop(); shapeTool.stop(); pushTool.stop(); splitTool.stop(); measureTool.stop(); rotateTool.stop(); scaleTool.stop(); paintTool.stop(); offsetTool.stop();
+      drawTool.stop();
+      entranceDrag = { id, phase: 'move' };
+      syncEntranceTool();
+      startAim();
+    } else if (performance.now() - t0 < 3000) requestAnimationFrame(go);
+    else setStatus(tr('Не удалось начать перенос входа: здание ещё не построено.'), true);
+  };
+  go();
   return true;
 }
 
@@ -10737,7 +10781,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
   closeCtxMenu();
   cancelCopyPick();
-  if (action === 'move') { if (!startGateDrag() && !startEntranceDrag('pick')) startMove(); } else if (action === 'push') startPush(); else if (action === 'shape') startShape(); else if (action === 'split') startSplit();
+  if (action === 'move') moveSelected(); else if (action === 'push') startPush(); else if (action === 'shape') startShape(); else if (action === 'split') startSplit();
   else if (action === 'rotate') startRotate(); else if (action === 'scale') startScale(); else if (action === 'square') squareSelected(); else if (action === 'merge') mergeSelected(); else if (action === 'point') { if (pointPick) stopPoint(); else startPoint(); }
   else if (action === 'wall') startWall(); else if (action === 'measure') startMeasure(); else if (action === 'paint') startPaint(); else if (action === 'offset') startOffset();
   else if (action === 'rect' || action === 'polygon' || action === 'circle' || action === 'ngon') startDraw(action);
@@ -21561,7 +21605,7 @@ mobileCard.addEventListener('click', (e) => {
   if (t.closest('[data-mc-cancel]')) { aimCancel(); return; }
   if (t.closest('[data-mc-place]')) { aimCommit(); return; }
   if (t.closest('[data-mc-del]')) { deleteSelected(); renderMobileCard(); return; }
-  if (t.closest('[data-mc-move]')) { startDoorMove(); return; }
+  if (t.closest('[data-mc-move]')) { moveSelected(); return; }
   if (t.closest('[data-mc-exit]')) { closeFocus(); cardGroup = undefined; renderMobileCard(); }
   else if (t.closest('[data-mc-open]') && cardShown) { const g = cardShown; cardGroup = undefined; enterFocus(g); renderMobileCard(); }
 });
@@ -21661,48 +21705,14 @@ function syncGateMarker() {
 }
 
 /** Выбранный вход (не окно) или ворота — карточка «Переместить / Удалить» под прицел. */
-function mobileDoor(): { name: string; at?: LonLat } | undefined {
+function mobileDoor(): { name: string } | undefined {
   if (!crossPlace() || aim) return;
   const gate = selectedGate();
-  if (gate) return { name: gate.tags.name ?? indoorTitle(gate), at: gate.polygons[0]?.outer[0] };
+  if (gate) return { name: gate.tags.name ?? indoorTitle(gate) };
   if (selectedEntrance === undefined || entranceExtra.length || isWindowNode(selectedEntrance) || shownLevel) return;
-  const id = selectedEntrance;
-  let at: LonLat | undefined;
-  for (const g of liveFeatures()) { const e = g.entrances?.find((x) => x.id === id); if (e?.at) { at = e.at; break; } }
-  const t = session.get(`node/${id}`)?.tags ?? entranceTags(id) ?? {};
-  return { name: t.name ?? (t.ref ? `${tr('Вход')} ${t.ref}` : tr('Вход')), at };
+  const t = session.get(`node/${selectedEntrance}`)?.tags ?? entranceTags(selectedEntrance) ?? {};
+  return { name: t.name ?? (t.ref ? `${tr('Вход')} ${t.ref}` : tr('Вход')) };
 }
-/** «Переместить» в карточке: карта — центром на объект, дальше прицел, как при добавлении. */
-function startDoorMove() {
-  const d = mobileDoor();
-  if (!d) return;
-  if (selectedGate()) {
-    if (d.at) map.jumpTo({ center: d.at });
-    if (startGateDrag()) startAim();
-    return;
-  }
-  // Вход переносится в режиме здания: на карте — сначала открыть его здание (без пролёта камеры)
-  const id = selectedEntrance!;
-  if (!focus) {
-    const f = liveFeatures().find((x) => x.entrances?.some((e) => e.id === id));
-    if (!f) return;
-    const g = groupOf(f.key) ?? soloGroup(f.key);
-    if (!g) return;
-    enterFocus(g, false);
-    selectEntrance(id);
-  }
-  if (d.at) map.jumpTo({ center: d.at });
-  // Сцена здания строится не сразу — ждём, пока вход в ней появится
-  const t0 = performance.now();
-  const tryStart = () => {
-    if (selectedEntrance !== id || aim) return;
-    if (startEntranceDrag('move')) { startAim(); return; }
-    if (performance.now() - t0 < 3000) requestAnimationFrame(tryStart);
-    else setStatus(tr('Не удалось начать перенос входа: здание ещё не построено.'), true);
-  };
-  tryStart();
-}
-
 /** Выбранное ограждение (одно, не ворота) — карточка «＋ Ворота» на мобильном. */
 function mobileFence(): IndoorFeature | undefined {
   const f = indoorSelection.length === 1 ? indoorSelection[0] : undefined;

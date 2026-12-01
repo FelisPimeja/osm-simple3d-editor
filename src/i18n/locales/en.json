@@ -1853,5 +1853,10 @@
   "Готово": "Done",
   "Перенос — прицелом в центре карты": "Move it with the crosshair at the map centre",
   "Переместить": "Move",
-  "Не удалось начать перенос входа: здание ещё не построено.": "Couldn't start moving the entrance: the building isn't built yet."
+  "Не удалось начать перенос входа: здание ещё не построено.": "Couldn't start moving the entrance: the building isn't built yet.",
+  "Добавить дверь на стену (X)": "Add a door to this wall (X)",
+  "Наведите курсор на стену — клик ставит дверь. Esc — отмена.": "Hover over the wall — click places a door. Esc cancels.",
+  "Дверь ставится только на стену — наведите на неё.": "A door goes only on a wall — point at one.",
+  "Новая дверь": "New door",
+  "Двигайте карту: прицел — на стену": "Pan the map to put the crosshair on a wall"
 }

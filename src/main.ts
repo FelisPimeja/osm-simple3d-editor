@@ -10742,7 +10742,7 @@ document.addEventListener('keydown', (e) => {
   // X — добавить часть к выбранному целому (ворота к забору, вход к зданию); ничего не выбрано — «Точка»
   if (e.code === 'KeyX' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
     // В режиме здания X — «Точка» (вход на фасад — она же); ворота на забор окружения — и там
-    const act = childActions().find((a) => !focus || a.id === 'gate');
+    const act = childActions().find((a) => !focus || a.id === 'gate' || a.id === 'door');
     if (act || gateDrag) {
       e.preventDefault();
       closeCtxMenu();
@@ -14607,8 +14607,21 @@ function childActions(): ChildAction[] {
     : focus ? (shownLevel ? undefined : focus)
     // Выделено само отношение type=building (карточка группы) — оно и есть здание
     : selection.length && !indoorSelection.length ? (() => { const gs = new Set(selection.map((k) => groupOf(k)?.key ?? k)); return gs.size === 1 ? groupOf(selection[0]) ?? editGroups.get(selection[0]) ?? soloGroup(selection[0]) : undefined; })() : undefined;
+  // План этажа: выбрана стена (путь-стена или сторона помещения) — дверь на неё
+  const wall = shownLevel && focus && ((indoorSelection.length === 1 && indoorSelection[0].kind === 'wall' && !selectedRoomWalls.length) || (!indoorSelection.length && selectedRoomWalls.length === 1));
+  if (wall) return [{ id: 'door', label: tr('Дверь'), title: tr('Добавить дверь на стену (X)'), run: startAddDoor }];
   if (building) return [{ id: 'entrance', label: tr('Вход'), title: tr('Добавить вход на фасад этого здания (X)'), group: building, run: () => startAddEntrance(building) }];
   return [];
+}
+/** «＋ Дверь» на плане этажа: «Точка», которая ставит только двери (на стены); палец — прицел. */
+let addDoorOnly = false;
+function startAddDoor() {
+  if (pointPick) stopPoint();
+  startPoint();
+  if (!pointPick) return;
+  addDoorOnly = true;
+  if (crossPlace()) startAim();
+  else setStatus(tr('Наведите курсор на стену — клик ставит дверь. Esc — отмена.'));
 }
 function startAddEntrance(g: BuildingGroup) {
   if (pointPick) stopPoint();
@@ -14645,6 +14658,7 @@ function startPoint() {
 function stopPoint() {
   if (!pointPick) return;
   pointPick = false;
+  addDoorOnly = false;
   entranceParent = undefined;
   doorPaste = undefined;
   entranceGroup = undefined;
@@ -15155,6 +15169,10 @@ function solidDoorEditsImpl(door:IndoorFeature,at:LonLat|undefined,tags=door.tag
 
 /** Поставить точку: новый узел (в стороны помещений и, у входа, в пути здания) или теги на готовую вершину. */
 function placePoint(screen: [number, number]) {
+  if (addDoorOnly) {
+    const t = pointTarget(screen);
+    if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Дверь ставится только на стену — наведите на неё.'), true);
+  }
   if (windowGroup) return placeWindowGroup(screen);
   if (entranceGroup) return placeEntranceGroup(screen);
   const rev = indoorEditRev, fRev = facadeEntranceRev;
@@ -21564,6 +21582,8 @@ function renderMobileCard() {
       ? `<div class="mc-text"><div class="mc-name">${entranceDrag ? tr('Перенос входа') : tr('Перенос ворот')}</div><div class="mc-hint">${entranceDrag ? tr('Двигайте карту: прицел — на стену здания') : tr('Двигайте карту: прицел — на линию ограждения')}</div></div>`
       : gateDrag
       ? `<div class="mc-text"><div class="mc-name">${tr('Новые ворота')}</div><div class="mc-hint">${tr('Двигайте карту: прицел — на линию ограждения')}</div></div>`
+      : addDoorOnly
+      ? `<div class="mc-text"><div class="mc-name">${tr('Новая дверь')}</div><div class="mc-hint">${tr('Двигайте карту: прицел — на стену')}</div></div>`
       : `<div class="mc-text"><div class="mc-name">${tr('Новый вход')}</div><div class="mc-hint">${tr('Двигайте карту: прицел — на стену здания')}</div></div>`)
       + `<button type="button" class="secondary" data-mc-cancel>${tr('Отмена')}</button><button type="button" data-mc-place>${moving ? tr('Готово') : tr('Поставить')}</button>`;
     mobileCard.hidden = false;
@@ -21586,7 +21606,7 @@ function renderMobileCard() {
     return;
   }
   if (focus) {
-    card(groupName(focus), tr('Режим здания · этажи — в панели «Этажи»'), shownLevel ? '' : acts,
+    card(groupName(focus), tr('Режим здания · этажи — в панели «Этажи»'), acts,
       `<button type="button" class="mc-main secondary" data-mc-exit>${tr('К карте')}</button>`);
     return;
   }
@@ -21668,12 +21688,12 @@ function aimCommit() {
     setCollapsed(document.getElementById('info-panel')!, false);
     return;
   }
-  const rev = facadeEntranceRev;
+  const rev = facadeEntranceRev, irev = indoorEditRev;
   if (!pointTarget(c)) { setStatus(tr('Наведите прицел на стену здания.'), true); return; }
   placePoint(c);
-  // Не поставлен — причину уже сказал placeFacadeEntrance
-  if (facadeEntranceRev === rev) return;
-  const id = lastPlacedEntrance;
+  // Не поставлен — причину уже сказали placeFacadeEntrance / placePoint; дверь плана этажа выбрана при постановке
+  if (facadeEntranceRev === rev && indoorEditRev === irev) return;
+  const id = facadeEntranceRev !== rev ? lastPlacedEntrance : undefined;
   stopPoint();
   cardGroup = undefined;
   renderMobileCard();

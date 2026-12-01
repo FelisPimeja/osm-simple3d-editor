@@ -1847,5 +1847,11 @@
   "Добавлены части основного объёма: {keys}.": "Added main volume parts: {keys}.",
   "без level — на всех этажах": "no level — on every floor",
   "Нет level: внутри здания с поэтажным планом этаж не указан — на плане объект показан на каждом этаже пунктиром.": "No level: the floor is not given inside a building with a floor plan — the plan shows it on every floor, dashed.",
-  "Платформа с level=*, но без indoor=*: для поэтажного плана платформу отмечают как indoor=area.": "Platform with level=* but no indoor=*: for floor plans a platform is tagged indoor=area."
+  "Платформа с level=*, но без indoor=*: для поэтажного плана платформу отмечают как indoor=area.": "Platform with level=* but no indoor=*: for floor plans a platform is tagged indoor=area.",
+  "Перенос входа": "Move entrance",
+  "Перенос ворот": "Move gate",
+  "Готово": "Done",
+  "Перенос — прицелом в центре карты": "Move it with the crosshair at the map centre",
+  "Переместить": "Move",
+  "Не удалось начать перенос входа: здание ещё не построено.": "Couldn't start moving the entrance: the building isn't built yet."
 }

@@ -3032,7 +3032,7 @@ map.on('click', (e) => {
   if (performance.now() - eyedropper.pickedAt < 600) return;
   if (copyPick) { pickCopyBase([e.point.x, e.point.y]); return; }
   if (pointPick) { placePoint([e.point.x, e.point.y]); return; }
-  if (entranceDrag) { commitEntrance([e.point.x, e.point.y]); return; }
+  if (entranceDrag) { if (!aim) commitEntrance([e.point.x, e.point.y]); return; }
   if (gateDrag) { if (!aim) commitGateDrag(); return; }
   if (drawTool.active) { drawTool.click([e.point.x, e.point.y]); updateSnap([e.point.x, e.point.y]); return; }
   if (measureTool.active) { measureTool.click([e.point.x, e.point.y]); updateSnap([e.point.x, e.point.y]); return; }
@@ -4332,7 +4332,7 @@ window.addEventListener('blur', () => { overpassLayer.snapsSuspended = false; })
 
 function updateSnapMarker(point: [number, number] | undefined) {
   if (point && moveTool.state === 'move') moveTool.move(point);
-  if (point && entranceDrag) moveEntrance(point);
+  if (point && entranceDrag && !aim) moveEntrance(point);
   if (point && gateDrag && !aim) moveGate(point);
   if (pointPick && (toolActiveExceptPoint() || !focus !== pointOnMap)) stopPoint();
   if (point && pointPick) hoverPoint(point);
@@ -9506,6 +9506,7 @@ function cancelEntranceDrag() {
   if (entranceDrag.start?.window || entranceDrag.handle) overpassLayer.setMoveGuide(undefined);
   entranceDrag = undefined;
   overpassLayer.previewEntrance(undefined);
+  endAim();
   syncEntranceTool();
 }
 
@@ -19282,7 +19283,7 @@ function renderSelected() {
     renderSelectedImpl();
     // Смешанное выделение: подложки едут вместе с частями
     if (selection.length && underlaySelection.length) infoEl.insertAdjacentHTML('afterbegin', `<p class="hint">${tr('И подложек: {n}', { n: underlaySelection.length })}</p>`);
-  } finally { overpassLayer.setOverlay(outlineOverlay); updateTagsClip(); }
+  } finally { overpassLayer.setOverlay(outlineOverlay); updateTagsClip(); queueMicrotask(renderMobileCard); }
 }
 
 // Копировать и вставить теги (кнопки в шапке «Свойств»): все теги одного объекта — на выбранные другие
@@ -21514,10 +21515,13 @@ function renderMobileCard() {
   // Одна карточка для телефона и планшета (десктопная вёрстка, ввод пальцем); с мышью — её нет
   if (!mobile && !lastTouch && !aim) { mobileCard.hidden = true; return; }
   if (aim) {
-    mobileCard.innerHTML = (gateDrag
+    const moving = entranceDrag || gateDrag?.from;
+    mobileCard.innerHTML = (moving
+      ? `<div class="mc-text"><div class="mc-name">${entranceDrag ? tr('Перенос входа') : tr('Перенос ворот')}</div><div class="mc-hint">${entranceDrag ? tr('Двигайте карту: прицел — на стену здания') : tr('Двигайте карту: прицел — на линию ограждения')}</div></div>`
+      : gateDrag
       ? `<div class="mc-text"><div class="mc-name">${tr('Новые ворота')}</div><div class="mc-hint">${tr('Двигайте карту: прицел — на линию ограждения')}</div></div>`
       : `<div class="mc-text"><div class="mc-name">${tr('Новый вход')}</div><div class="mc-hint">${tr('Двигайте карту: прицел — на стену здания')}</div></div>`)
-      + `<button type="button" class="secondary" data-mc-cancel>${tr('Отмена')}</button><button type="button" data-mc-place>${tr('Поставить')}</button>`;
+      + `<button type="button" class="secondary" data-mc-cancel>${tr('Отмена')}</button><button type="button" data-mc-place>${moving ? tr('Готово') : tr('Поставить')}</button>`;
     mobileCard.hidden = false;
     return;
   }
@@ -21529,6 +21533,13 @@ function renderMobileCard() {
       + (add && main ? `<div class="mc-actions">${add}</div>` : '') + `</div>` + (main || (add ? `<div class="mc-actions mc-side">${add}</div>` : ''));
     mobileCard.hidden = false;
   };
+  // Выбран вход или ворота — перенести прицелом или удалить
+  const door = mobileDoor();
+  if (door) {
+    card(door.name, tr('Перенос — прицелом в центре карты'), '', `<div class="mc-actions mc-side"><button type="button" class="secondary" data-mc-del>${tr('Удалить')}</button>`
+      + `<button type="button" data-mc-move>${tr('Переместить')}</button></div>`);
+    return;
+  }
   if (focus) {
     card(groupName(focus), tr('Режим здания · этажи — в панели «Этажи»'), shownLevel ? '' : acts,
       `<button type="button" class="mc-main secondary" data-mc-exit>${tr('К карте')}</button>`);
@@ -21549,6 +21560,8 @@ mobileCard.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
   if (t.closest('[data-mc-cancel]')) { aimCancel(); return; }
   if (t.closest('[data-mc-place]')) { aimCommit(); return; }
+  if (t.closest('[data-mc-del]')) { deleteSelected(); renderMobileCard(); return; }
+  if (t.closest('[data-mc-move]')) { startDoorMove(); return; }
   if (t.closest('[data-mc-exit]')) { closeFocus(); cardGroup = undefined; renderMobileCard(); }
   else if (t.closest('[data-mc-open]') && cardShown) { const g = cardShown; cardGroup = undefined; enterFocus(g); renderMobileCard(); }
 });
@@ -21580,6 +21593,7 @@ function aimMove() {
   const c = mobileCenter();
   if (pointPick) hoverPoint(c);
   if (gateDrag) { gateDrag.reach = aimReach(); moveGate(c); syncGateMarker(); }
+  if (entranceDrag) moveEntrance(c);
   // Значок привязки — тот же, что под курсором
   updateSnapMarker(c);
 }
@@ -21592,6 +21606,14 @@ function endAim() {
 }
 function aimCommit() {
   const c = mobileCenter();
+  if (entranceDrag) {
+    const id = entranceDrag.id;
+    moveEntrance(c);
+    if (!entranceDrag.target) { setStatus(tr('Наведите прицел на стену здания.'), true); return; }
+    commitEntrance(c);
+    if (!entranceDrag) selectEntrance(id);
+    return;
+  }
   if (gateDrag) {
     gateDrag.reach = aimReach();
     moveGate(c);
@@ -21613,7 +21635,11 @@ function aimCommit() {
   if (id !== undefined) { selectEntrance(id); setCollapsed(document.getElementById('info-panel')!, false); }
 }
 function aimCancel() {
-  if (gateDrag) {
+  if (entranceDrag) {
+    const id = entranceDrag.id;
+    cancelEntranceDrag();
+    selectEntrance(id);
+  } else if (gateDrag) {
     const key = gateDrag.only;
     cancelGateDrag();
     const f = key ? barrierFeatureFor(key) : undefined;
@@ -21632,6 +21658,49 @@ function syncGateMarker() {
     el.className = 'map-entrance-marker';
     gateMarker = new maplibregl.Marker({ element: el }).setLngLat(at).addTo(map);
   } else gateMarker.setLngLat(at);
+}
+
+/** Выбранный вход (не окно) или ворота — карточка «Переместить / Удалить» под прицел. */
+function mobileDoor(): { name: string; at?: LonLat } | undefined {
+  if (!crossPlace() || aim) return;
+  const gate = selectedGate();
+  if (gate) return { name: gate.tags.name ?? indoorTitle(gate), at: gate.polygons[0]?.outer[0] };
+  if (selectedEntrance === undefined || entranceExtra.length || isWindowNode(selectedEntrance) || shownLevel) return;
+  const id = selectedEntrance;
+  let at: LonLat | undefined;
+  for (const g of liveFeatures()) { const e = g.entrances?.find((x) => x.id === id); if (e?.at) { at = e.at; break; } }
+  const t = session.get(`node/${id}`)?.tags ?? entranceTags(id) ?? {};
+  return { name: t.name ?? (t.ref ? `${tr('Вход')} ${t.ref}` : tr('Вход')), at };
+}
+/** «Переместить» в карточке: карта — центром на объект, дальше прицел, как при добавлении. */
+function startDoorMove() {
+  const d = mobileDoor();
+  if (!d) return;
+  if (selectedGate()) {
+    if (d.at) map.jumpTo({ center: d.at });
+    if (startGateDrag()) startAim();
+    return;
+  }
+  // Вход переносится в режиме здания: на карте — сначала открыть его здание (без пролёта камеры)
+  const id = selectedEntrance!;
+  if (!focus) {
+    const f = liveFeatures().find((x) => x.entrances?.some((e) => e.id === id));
+    if (!f) return;
+    const g = groupOf(f.key) ?? soloGroup(f.key);
+    if (!g) return;
+    enterFocus(g, false);
+    selectEntrance(id);
+  }
+  if (d.at) map.jumpTo({ center: d.at });
+  // Сцена здания строится не сразу — ждём, пока вход в ней появится
+  const t0 = performance.now();
+  const tryStart = () => {
+    if (selectedEntrance !== id || aim) return;
+    if (startEntranceDrag('move')) { startAim(); return; }
+    if (performance.now() - t0 < 3000) requestAnimationFrame(tryStart);
+    else setStatus(tr('Не удалось начать перенос входа: здание ещё не построено.'), true);
+  };
+  tryStart();
 }
 
 /** Выбранное ограждение (одно, не ворота) — карточка «＋ Ворота» на мобильном. */

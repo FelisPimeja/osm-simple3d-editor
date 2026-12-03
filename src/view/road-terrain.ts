@@ -1,0 +1,93 @@
+import { DEM_SIZE, demHeights, demSourceId, encode } from './dem-tiles';
+
+/**
+ * Рельеф под дорогами (слой дорог на 3D рельефе): поверхность, которую рисует MapLibre, выравнивается по продольному
+ * профилю дорог. Тайлы рельефа идут через свой протокол road-dem://: высоты источника (dem-tiles) + впечатанные
+ * коридоры — полотно по профилю чуть ниже ленты дороги, затем откос к исходному рельефу. Отмывка, горизонтали и
+ * отметки объектов (Dem) берут исходные высоты — профиль дорог считается по ним же, без обратной связи.
+ */
+
+/** Протокол тайлов рельефа с выровненными дорогами. */
+export const ROAD_DEM_PROTOCOL = 'road-dem';
+export const roadDemUrl = () => `${ROAD_DEM_PROTOCOL}://${demSourceId()}/{z}/{x}/{y}`;
+
+/** С этого зума тайлы правим: на z12 пиксель ~30 м — дорога в него не помещается. */
+const MIN_ZOOM = 13;
+/** Обочина: ровная полоса за краем ленты, м. */
+const SHOULDER_M = 1;
+/** Откос: на 1 м перепада — столько по горизонтали, м (1:1,5), в пределах [мин, макс]. */
+const SLOPE_RUN = 1.5;
+const SLOPE_MIN_M = 2;
+const SLOPE_MAX_M = 25;
+/** Полотно ниже ленты дороги, м: сетка рельефа грубее, лента не должна тонуть. */
+const SINK_M = 0.15;
+
+/** Коридоры в координатах Меркатора: x1, y1, z1 (м), x2, y2, z2, полуширина (ед. Меркатора) на отрезок. */
+let corridors: Float64Array = new Float64Array(0);
+
+/** Задать коридоры (пустой массив — рельеф как у источника). Возвращает true, если что-то поменялось. */
+export function setRoadCorridors(c: Float64Array): boolean {
+  if (!c.length && !corridors.length) return false;
+  if (c.length === corridors.length && c.every((v, i) => v === corridors[i])) return false;
+  corridors = c;
+  return true;
+}
+
+/** Отладка (DEV): сколько коридоров и сколько тайлов выровнено. */
+const stats = { patched: 0, served: 0 };
+if (import.meta.env.DEV) (globalThis as unknown as { roadTerrain: unknown }).roadTerrain = { stats, get corridors() { return corridors.length / 7; } };
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/** Высоты тайла с выровненными дорогами (копия; без коридоров в тайле — исходные). */
+function levelled(h: Float32Array, z: number, x: number, y: number): Float32Array {
+  if (z < MIN_ZOOM || !corridors.length) return h;
+  const n = 2 ** z, size = 1 / n, tx0 = x * size, ty0 = y * size;
+  // Метр в единицах Меркатора на широте середины тайла
+  const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty0 + size / 2)))), metre = 1 / (40075016.686 * Math.cos(lat));
+  const px = size / DEM_SIZE;
+  const reachMax = (SHOULDER_M + SLOPE_MAX_M) * metre;
+  /** Вес выравнивания и целевая отметка по пикселям. */
+  let weight: Float32Array | undefined, target: Float32Array | undefined;
+  for (let k = 0; k < corridors.length; k += 7) {
+    const ax = corridors[k], ay = corridors[k + 1], az = corridors[k + 2], bx = corridors[k + 3], by = corridors[k + 4], bz = corridors[k + 5], half = corridors[k + 6];
+    const pad = half + reachMax;
+    const i0 = Math.max(0, Math.floor((Math.min(ax, bx) - pad - tx0) / px)), i1 = Math.min(DEM_SIZE - 1, Math.floor((Math.max(ax, bx) + pad - tx0) / px));
+    const j0 = Math.max(0, Math.floor((Math.min(ay, by) - pad - ty0) / px)), j1 = Math.min(DEM_SIZE - 1, Math.floor((Math.max(ay, by) + pad - ty0) / px));
+    if (i0 > i1 || j0 > j1) continue;
+    weight ??= new Float32Array(DEM_SIZE * DEM_SIZE);
+    target ??= new Float32Array(DEM_SIZE * DEM_SIZE);
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    for (let j = j0; j <= j1; j++) {
+      const cy = ty0 + (j + 0.5) * px;
+      for (let i = i0; i <= i1; i++) {
+        const cx = tx0 + (i + 0.5) * px;
+        const t = l2 ? Math.max(0, Math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / l2)) : 0;
+        const d = Math.hypot(cx - ax - t * dx, cy - ay - t * dy) / metre;
+        const zt = az + (bz - az) * t - SINK_M, idx = j * DEM_SIZE + i;
+        const core = half / metre + SHOULDER_M;
+        const run = Math.min(SLOPE_MAX_M, Math.max(SLOPE_MIN_M, Math.abs(h[idx] - zt) * SLOPE_RUN));
+        const w = d <= core ? 1 : d < core + run ? smooth(1 - (d - core) / run) : 0;
+        if (w <= 0) continue;
+        // Несколько коридоров над пикселем: берём сильнейший, при равенстве (оба полотно) — ниже (перекрёсток в выемке)
+        if (w > weight[idx] || (w === weight[idx] && zt < target[idx])) { weight[idx] = w; target[idx] = zt; }
+      }
+    }
+  }
+  if (!weight || !target) return h;
+  stats.patched++;
+  const out = Float32Array.from(h);
+  for (let i = 0; i < out.length; i++) if (weight[i] > 0) out[i] = h[i] + (target[i] - h[i]) * weight[i];
+  return out;
+}
+
+/** Обработчик протокола road-dem://<источник>/{z}/{x}/{y}: PNG terrarium. */
+export async function roadDemTile(params: { url: string }, abort: AbortController): Promise<{ data: ArrayBuffer }> {
+  const m = /^[\w-]+:\/\/([\w-]+)\/(\d+)\/(\d+)\/(\d+)/.exec(params.url);
+  if (!m) throw new Error(`road-dem url ${params.url}`);
+  const [z, x, y] = [Number(m[2]), Number(m[3]), Number(m[4])];
+  stats.served++;
+  const h = await demHeights(z, x, y, abort.signal, m[1]);
+  if (!h) throw new Error(`DEM нет тайла ${z}/${x}/${y}`);
+  return { data: await (await encode(levelled(h, z, x, y))).arrayBuffer() };
+}

@@ -16,6 +16,6 @@ self.onmessage = (e: MessageEvent<Job>) => {
     return [(x - ox) / m, -(y - oy) / m];
   };
   const data = buildRoadMesh(ways, toLocal, obstacles, ground, terrain);
-  const buffers = [data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer]);
+  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer]), data.corridors.buffer];
   self.postMessage({ id, data }, buffers);
 };

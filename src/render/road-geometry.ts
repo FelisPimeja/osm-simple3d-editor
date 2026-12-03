@@ -213,6 +213,11 @@ export interface RoadMeshData {
   glass: RoadPart;
   /** Дороги на земле (слой дорог): плоские ленты, без теней и рёбер. */
   ground: RoadPart;
+  /**
+   * Коридоры для выравнивания рельефа (слой дорог на рельефе): по 7 чисел на отрезок — x1, y1, z1, x2, y2, z2
+   * (локальные м, z — отметка профиля), полуширина. Мосты и тоннели — без коридора.
+   */
+  corridors: Float32Array;
   /** Сколько путей нарисовано. */
   ways: number;
   /** Полосы поднятого полотна для вырубки деревьев: по 5 чисел — ax, ay, bx, by (локальные м), полуширина. */
@@ -299,8 +304,6 @@ const GROUND_ROAD_Z = 0.08;
 const GROUND_PATH_Z = 0.05;
 /** Сторон многоугольника заплатки на перекрёстке. */
 const JUNCTION_SIDES = 12;
-/** Лента на рельефе — не ниже его на столько, м (сетка рельефа MapLibre грубее выборки DEM). */
-const GROUND_SINK_M = 0.35;
 
 /**
  * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
@@ -1140,11 +1143,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Дороги на земле: всё, что не нарисовано объёмом (кроме рельсов)
   const groundP: number[] = [], groundC: number[] = [], groundW: number[] = [];
   if (ground) {
-    /**
-     * Точка ленты не ниже рельефа под ней (+ запас): пока рельеф под дорогами не выровнен, лента в выемке профиля
-     * ушла бы под землю. Запас — на расхождение сетки рельефа MapLibre с нашей выборкой.
-     */
-    const onGround = (x: number, y: number, z: number) => [x, y, terrain ? Math.max(z, terrainAt(terrain, x, y) + GROUND_SINK_M) : z];
+    /** Точка ленты: рельеф под коридором выровнен по профилю (road-terrain), лента — ровно по профилю. */
+    const onGround = (x: number, y: number, z: number) => [x, y, z];
     const flat = edges.map((e, ei) => !drawn[ei] && !isRailTags(ways[e.way].tags));
     const fAdj: number[][] = Array.from({ length: n }, () => []);
     edges.forEach((e, i) => { if (flat[i]) { fAdj[e.a].push(i); fAdj[e.b].push(i); } });
@@ -1220,7 +1220,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     lift(glass, glassW);
   }
 
+  const corridors: number[] = [];
+  if (terrain && ground) edges.forEach((e, ei) => {
+    const tg = ways[e.way].tags;
+    if (isBridge(tg) || isTunnel(tg)) return;
+    corridors.push(xs[e.a], ys[e.a], base[e.a], xs[e.b], ys[e.b], base[e.b], widths[e.way] / 2);
+  });
+
   return {
+    corridors: new Float32Array(corridors),
     solid: { positions: new Float32Array(solid), colors: new Float32Array(solidC), ways: new Int32Array(solidW) },
     glass: { positions: new Float32Array(glass), colors: new Float32Array(glassC), ways: new Int32Array(glassW) },
     ground: { positions: new Float32Array(groundP), colors: new Float32Array(groundC), ways: new Int32Array(groundW) },

@@ -83,6 +83,7 @@ import { gridKeyOfPoint, queryTileBuildings, tileFeatureIdsByTile, type TileBuil
 import { OverpassTiles, type TileSource } from './view/overpass-tiles';
 import { Dem, DEM_ATTRIBUTION as MAPTERHORN_ATTRIBUTION } from './view/dem';
 import { DEM_MAX_ZOOM, DEM_URL, demTileBlob, demUrl, setDemSource, demSourceId } from './view/dem-tiles';
+import { ROAD_DEM_PROTOCOL, roadDemTile, roadDemUrl, setRoadCorridors } from './view/road-terrain';
 import mlcontour from 'maplibre-contour';
 import { convexHull } from './render/oriented-box';
 import { ContoursLayer } from './render/contours-layer';
@@ -391,6 +392,8 @@ const demSource = new mlcontour.DemSource({ url: DEM_URL, encoding: 'terrarium',
 (demSource.manager as unknown as { getTile: typeof demTileBlob }).getTile = demTileBlob;
 demSource.setupMaplibre(maplibregl);
 const DEM_SHARED = demSource.sharedDemProtocolUrl;
+// Рельеф карты — через свой протокол: высоты те же, под дорогами выровнены (слой дорог, road-terrain)
+maplibregl.addProtocol(ROAD_DEM_PROTOCOL, roadDemTile);
 // Источники высот: Mapterhorn и из плагинов (выбор — под «3D рельеф»)
 const demSources = new Map<string, { name: string; attribution: string }>([['mapterhorn', { name: 'Mapterhorn', attribution: MAPTERHORN_ATTRIBUTION }]]);
 const DEM_CHOICE_KEY = 'osm3d.demSource';
@@ -1002,6 +1005,13 @@ function sessionKind(f: Feature3D): Feature3D {
   return kind === f.kind ? f : { ...f, kind };
 }
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
+// Коридоры поменялись — тайлы рельефа перечитать. refreshTiles до рельефа не доходит (у тайлов raster-dem нет срока),
+// reload менеджера тайлов источника — доходит
+roadsLayer.onCorridors = (c) => {
+  if (!setRoadCorridors(c) || !map.getSource(DEM_SOURCE)) return;
+  const tm = (map.style as unknown as { tileManagers?: Record<string, { reload(): void }> }).tileManagers?.[DEM_SOURCE];
+  if (tm) tm.reload(); else map.refreshTiles(DEM_SOURCE);
+};
 // В режиме здания карта вокруг убрана — мосты и тоннели тоже
 roadsLayer.hidden = () => focusScene();
 // Ограждения — отдельные объекты карты: в режиме здания — как окружение (с ним видны, без него — нет)
@@ -1825,7 +1835,7 @@ function syncTerrain() {
   terrainShown = want;
   dem.setActive(want);
   if (want) {
-    if (!map.getSource(DEM_SOURCE)) map.addSource(DEM_SOURCE, { type: 'raster-dem', tiles: [DEM_SHARED], tileSize: 512, encoding: 'terrarium', maxzoom: DEM_MAX_ZOOM, attribution: demAttribution() });
+    if (!map.getSource(DEM_SOURCE)) map.addSource(DEM_SOURCE, { type: 'raster-dem', tiles: [roadDemUrl()], tileSize: 512, encoding: 'terrarium', maxzoom: DEM_MAX_ZOOM, attribution: demAttribution() });
     map.setTerrain({ source: DEM_SOURCE, exaggeration: 1 });
     setGroundSampler((p) => dem.at(p), dem.revision);
   } else {
@@ -1846,7 +1856,7 @@ function switchDem(id: string) {
     if (terrainShown) map.setTerrain(null);
     if (map.getSource(DEM_SOURCE)) map.removeSource(DEM_SOURCE);
     if (terrainShown) {
-      map.addSource(DEM_SOURCE, { type: 'raster-dem', tiles: [DEM_SHARED], tileSize: 512, encoding: 'terrarium', maxzoom: DEM_MAX_ZOOM, attribution: demAttribution() });
+      map.addSource(DEM_SOURCE, { type: 'raster-dem', tiles: [roadDemUrl()], tileSize: 512, encoding: 'terrarium', maxzoom: DEM_MAX_ZOOM, attribution: demAttribution() });
       map.setTerrain({ source: DEM_SOURCE, exaggeration: 1 });
     }
     if (map.getLayer('hillshade')) map.removeLayer('hillshade');

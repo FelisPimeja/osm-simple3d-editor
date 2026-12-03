@@ -60,7 +60,7 @@ async function decode(blob: Blob): Promise<Float32Array | undefined> {
   return out;
 }
 
-async function encode(h: Float32Array): Promise<Blob> {
+export async function encode(h: Float32Array): Promise<Blob> {
   const img = new ImageData(DEM_SIZE, DEM_SIZE);
   const d = img.data;
   for (let i = 0; i < h.length; i++) {

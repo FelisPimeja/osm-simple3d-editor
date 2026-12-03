@@ -150,6 +150,8 @@ export class RoadsLayer implements CustomLayerInterface {
   drawnWays = 0;
   /** Полосы поднятого полотна в координатах Меркатора: ax, ay, bx, by, полуширина — для вырубки деревьев. */
   treeCuts: Float64Array = new Float64Array(0);
+  /** Коридоры дорог на рельефе (Меркатор, см. road-terrain) — для выравнивания рельефа; пусто — не выравнивать. */
+  onCorridors?: (c: Float64Array) => void;
   /** Вызывается, когда собрана новая сеть (например, чтобы вырубить деревья под мостами). */
   onBuilt?: () => void;
   /** Скрыт ли слой сейчас (например, в режиме здания карта убрана): не рисуется и не кликается. */
@@ -361,6 +363,13 @@ export class RoadsLayer implements CustomLayerInterface {
     this.drawnWays = data.ways;
     this.treeCuts = Float64Array.from(data.cuts, (v, i) => (i % 5 === 0 || i % 5 === 2 ? origin.x + v * m : i % 5 === 1 || i % 5 === 3 ? origin.y - v * m : v * m));
     this.ways = ways;
+    const c = data.corridors, merc = new Float64Array(c.length);
+    for (let i = 0; i < c.length; i += 7) {
+      merc[i] = origin.x + c[i] * m; merc[i + 1] = origin.y - c[i + 1] * m; merc[i + 2] = c[i + 2];
+      merc[i + 3] = origin.x + c[i + 3] * m; merc[i + 4] = origin.y - c[i + 4] * m; merc[i + 5] = c[i + 5];
+      merc[i + 6] = c[i + 6] * m;
+    }
+    this.onCorridors?.(merc);
     this.parts = [data.solid, data.glass, data.ground];
     for (const [part, material, order] of [[data.solid, SOLID, 0], [data.glass, GLASS, 1], [data.ground, GROUND, 2]] as const) {
       if (!part.positions.length) continue;
@@ -425,6 +434,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   clear() {
     this.clearMeshes();
+    this.onCorridors?.(new Float64Array(0));
     this.signature = '';
   }
 

@@ -15,8 +15,14 @@ export const ROAD_DEM_PROTOCOL = 'road-dem';
  */
 export const roadDemUrl = () => `${ROAD_DEM_PROTOCOL}://${demSourceId()}/{z}/{x}/{y}?v=${version}`;
 
-/** С этого зума тайлы правим: на z12 пиксель ~30 м — дорога в него не помещается. */
-const MIN_ZOOM = 13;
+/** С этого зума тайлы правим (на дальних планах MapLibre берёт тайлы рельефа мельче зума карты). */
+const MIN_ZOOM = 11;
+/**
+ * Сетка, которой MapLibre рисует тайл рельефа (Terrain.meshSize): вершина на каждые 512 / 128 = 4 пикселя. Между
+ * вершинами высоты не видны — узкий коридор проваливался бы между ними, и треугольник брал высоты с откосов. Поэтому
+ * полотно шире на шаг сетки (на z14 это ~11 м, на z17 ~1,3 м), и откос не короче шага.
+ */
+const TERRAIN_MESH = 128;
 /** Обочина: ровная полоса за краем ленты, м. */
 const SHOULDER_M = 1;
 /** Откос: на 1 м перепада — столько по горизонтали, м (1:1,5), в пределах [мин, макс]. */
@@ -63,7 +69,8 @@ function levelled(h: Float32Array, z: number, x: number, y: number): Float32Arra
   // Метр в единицах Меркатора на широте середины тайла
   const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty0 + size / 2)))), metre = 1 / (40075016.686 * Math.cos(lat));
   const px = size / DEM_SIZE;
-  const reachMax = (SHOULDER_M + SLOPE_MAX_M) * metre;
+  const cellM = size / TERRAIN_MESH / metre;
+  const reachMax = (SHOULDER_M + cellM + Math.max(SLOPE_MAX_M, cellM)) * metre;
   /** Вес выравнивания и целевая отметка по пикселям. */
   let weight: Float32Array | undefined, target: Float32Array | undefined;
   for (let k = 0; k < corridors.length; k += 7) {
@@ -82,8 +89,8 @@ function levelled(h: Float32Array, z: number, x: number, y: number): Float32Arra
         const t = l2 ? Math.max(0, Math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / l2)) : 0;
         const d = Math.hypot(cx - ax - t * dx, cy - ay - t * dy) / metre;
         const zt = az + (bz - az) * t - SINK_M, idx = j * DEM_SIZE + i;
-        const core = half / metre + SHOULDER_M;
-        const run = Math.min(SLOPE_MAX_M, Math.max(SLOPE_MIN_M, Math.abs(h[idx] - zt) * SLOPE_RUN));
+        const core = half / metre + SHOULDER_M + cellM;
+        const run = Math.max(cellM, Math.min(SLOPE_MAX_M, Math.max(SLOPE_MIN_M, Math.abs(h[idx] - zt) * SLOPE_RUN)));
         const w = d <= core ? 1 : d < core + run ? smooth(1 - (d - core) / run) : 0;
         if (w <= 0) continue;
         // Несколько коридоров над пикселем: берём сильнейший, при равенстве (оба полотно) — ниже (перекрёсток в выемке)

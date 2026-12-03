@@ -301,6 +301,9 @@ function profileOf(tags: Record<string, string>): { reach: number; grade: number
   return { reach: 25, grade: 0.12 };
 }
 const PROFILE_ITERATIONS = 150;
+/** Единый поперечник: наибольший зазор между краями параллельных лент, м, и сила связи поперёк (продольная — ~1). */
+const CROSS_GAP_M = 8;
+const CROSS_LINK = 25;
 const GRADE_PASSES = 30;
 
 /** Дорога на земле чуть над ней, м: пешеходные ниже проезжих — на пересечении сверху проезжая часть. */
@@ -362,6 +365,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // Мосты и тоннели рельеф под собой не берут — пролёт между концами. Считается до высот мостов: просвет над нижним
   // путём и над зданием — в отметках над морем (основание моста над долиной и дороги в ней разные)
   const base = new Float64Array(n);
+  /** Полосы рельефа между параллельными лентами (единый поперечник): треугольники x, y, z — выравниваются по профилю. */
+  const bandTris: number[] = [];
   if (terrain) {
     const t = new Float64Array(n);
     for (let v = 0; v < n; v++) t[v] = terrainAt(terrain, xs[v], ys[v]);
@@ -372,12 +377,62 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const adjB: number[][] = Array.from({ length: n }, () => []);
     edges.forEach((e, i) => { adjB[e.a].push(i); adjB[e.b].push(i); });
     const lam = edges.map((e, ei) => { const l = Math.max(1, len0(e)); return (prof[ei].reach / l) ** 2; });
+    // Единый поперечник: параллельные пути рядом (встречные проезжие части, тротуары, велодорожки одного layer) —
+    // вершина связана с точкой напротив на соседнем пути по каждую сторону; связь сильнее продольной, и полосы
+    // поперёк получают общую отметку (без ступенек между проезжей частью и тротуаром)
+    const wOf = ways.map((w) => roadWidth(w.tags));
+    const lvl = ways.map((w) => roadLevel(w.tags));
+    const LCELL = 20;
+    const cellKey = (gx: number, gy: number) => gx * 1_000_003 + gy;
+    const lgrid = new Map<number, number[]>();
+    edges.forEach((e, ei) => {
+      if (span[ei] || isRailTags(ways[e.way].tags)) return;
+      const x0 = Math.floor(Math.min(xs[e.a], xs[e.b]) / LCELL), x1 = Math.floor(Math.max(xs[e.a], xs[e.b]) / LCELL);
+      const y0 = Math.floor(Math.min(ys[e.a], ys[e.b]) / LCELL), y1 = Math.floor(Math.max(ys[e.a], ys[e.b]) / LCELL);
+      for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const k = cellKey(gx, gy); const l = lgrid.get(k); if (l) l.push(ei); else lgrid.set(k, [ei]); }
+    });
+    /** Связь конца end (0 — a, 1 — b) отрезка ei по стороне side: отрезок соседа (−1 — нет) и точка t на нём. */
+    const slot = (ei: number, end: number, side: number) => (ei * 2 + end) * 2 + side;
+    const linkF = new Int32Array(edges.length * 4).fill(-1), linkT = new Float32Array(edges.length * 4), linkD = new Float32Array(edges.length * 4);
+    const seenAt = new Int32Array(edges.length).fill(-1);
+    let stamp = 0;
+    edges.forEach((e, ei) => {
+      if (span[ei] || isRailTags(ways[e.way].tags)) return;
+      const l = len0(e);
+      if (l < 0.5) return;
+      const ux = (xs[e.b] - xs[e.a]) / l, uy = (ys[e.b] - ys[e.a]) / l;
+      for (let end = 0; end < 2; end++) {
+        const v = end ? e.b : e.a;
+        const gx = Math.floor(xs[v] / LCELL), gy = Math.floor(ys[v] / LCELL);
+        stamp++;
+        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of lgrid.get(cellKey(gx + ax, gy + ay)) ?? []) {
+          if (seenAt[fj] === stamp) continue;
+          seenAt[fj] = stamp;
+          const f = edges[fj];
+          if (f.way === e.way || f.a === v || f.b === v || lvl[f.way] !== lvl[e.way]) continue;
+          const lf = len0(f);
+          if (lf < 0.5) continue;
+          const vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
+          if (Math.abs(ux * vx + uy * vy) < SIDE_BY_SIDE_COS) continue;
+          const tt = ((xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy) / lf;
+          if (tt < 0 || tt > 1) continue;
+          const d = (xs[f.a] + vx * lf * tt - xs[v]) * -uy + (ys[f.a] + vy * lf * tt - ys[v]) * ux;
+          const ad = Math.abs(d);
+          if (ad < 0.5 || ad - (wOf[e.way] + wOf[f.way]) / 2 > CROSS_GAP_M) continue;
+          const k = slot(ei, end, d > 0 ? 0 : 1);
+          if (linkF[k] < 0 || ad < linkD[k]) { linkF[k] = fj; linkT[k] = tt; linkD[k] = ad; }
+        }
+      }
+    });
+    const latOf: { f: number; t: number }[][] = Array.from({ length: n }, () => []);
+    for (let k = 0; k < linkF.length; k++) if (linkF[k] >= 0) latOf[(k >> 1) & 1 ? edges[k >> 2].b : edges[k >> 2].a].push({ f: linkF[k], t: linkT[k] });
     base.set(t);
     // Гаусс — Зейдель по вершинам
     for (let it = 0; it < PROFILE_ITERATIONS; it++) {
       for (let v = 0; v < n; v++) {
         let num = wData[v] * t[v], den = wData[v];
         for (const ei of adjB[v]) { num += lam[ei] * base[other0(edges[ei], v)]; den += lam[ei]; }
+        for (const { f, t: tt } of latOf[v]) { const fe = edges[f]; num += CROSS_LINK * (base[fe.a] + (base[fe.b] - base[fe.a]) * tt); den += CROSS_LINK; }
         if (den > 0) base[v] = num / den;
       }
     }
@@ -391,6 +446,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         moved = true;
       });
       if (!moved) break;
+    }
+    // Рельеф между парными лентами — по профилю (четырёхугольник от отрезка до проекций его концов на соседа)
+    for (let ei = 0; ei < edges.length; ei++) for (let side = 0; side < 2; side++) {
+      const fa = linkF[slot(ei, 0, side)], fb = linkF[slot(ei, 1, side)];
+      if (fa < 0 || fa !== fb) continue;
+      const e = edges[ei], f = edges[fa];
+      const pt = (tt: number) => [xs[f.a] + (xs[f.b] - xs[f.a]) * tt, ys[f.a] + (ys[f.b] - ys[f.a]) * tt, base[f.a] + (base[f.b] - base[f.a]) * tt];
+      const A = [xs[e.a], ys[e.a], base[e.a]], B = [xs[e.b], ys[e.b], base[e.b]], PA = pt(linkT[slot(ei, 0, side)]), PB = pt(linkT[slot(ei, 1, side)]);
+      bandTris.push(...A, ...B, ...PB, ...A, ...PB, ...PA);
     }
   }
 
@@ -1266,7 +1330,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Площади покрытия (слой дорог): треугольники с вырезами (островки безопасности вычитаются); отметка вершины —
   // основание дороги рядом (стык с лентой без ступеньки), иначе рельеф. Рельеф под ними выравнивается по тем же
   // треугольникам, края — коридорами нулевой ширины (обочина и откос)
-  const areaTris: number[] = [];
+  const areaTris: number[] = ground ? [...bandTris] : [];
   const areaEdges: number[] = [];
   if (ground && areas.length) {
     const toRing = (ring: LonLat[]) => ring.map(toLocal);

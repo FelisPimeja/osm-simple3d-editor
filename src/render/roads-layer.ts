@@ -106,7 +106,7 @@ let nextJob = 1;
 const jobs = new Map<number, (data: RoadMeshData) => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
-function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: boolean): Promise<RoadMeshData> {
+function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number): Promise<RoadMeshData> {
   const local = () => buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
@@ -353,10 +353,10 @@ export class RoadsLayer implements CustomLayerInterface {
     const areaById = new Map<string, RoadArea>();
     if (this.ground) for (const a of allAreas) areaById.set(`${a.type}/${a.id}`, a);
     const areas = [...areaById.values()];
-    // Отладка разбивки поверхности дорог (этап 1): localStorage osm3d.roadPartition = '1'
-    let partitionDebug = false;
-    try { partitionDebug = localStorage.getItem('osm3d.roadPartition') === '1'; } catch { /* без хранилища */ }
-    const signature = `${+partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
+    // Разбивка поверхности дорог (в разработке): localStorage osm3d.roadPartition = '1' — включить, 'owners' — цвет по владельцу
+    let partitionDebug = 0;
+    try { const v = localStorage.getItem('osm3d.roadPartition'); partitionDebug = v === 'owners' ? 2 : v === '1' ? 1 : 0; } catch { /* без хранилища */ }
+    const signature = `${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
     if (signature === this.signature) return;
     this.signature = signature;
     if (!ways.length) { this.clearMeshes(); this.onBuilt?.(); return; }

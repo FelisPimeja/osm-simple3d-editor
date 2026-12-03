@@ -5,7 +5,7 @@ import type { LonLat } from '../osm/model';
 import type { RoadArea, RoadWay } from '../osm/roads';
 
 /** ox, oy — начало локальной системы в координатах Меркатора, m — метр в них. */
-interface Job { id: number; ways: RoadWay[]; obstacles: Obstacle[]; ox: number; oy: number; m: number; ground: boolean; terrain?: TerrainGrid; areas: RoadArea[]; partitionDebug: boolean }
+interface Job { id: number; ways: RoadWay[]; obstacles: Obstacle[]; ox: number; oy: number; m: number; ground: boolean; terrain?: TerrainGrid; areas: RoadArea[]; partitionDebug: number }
 
 self.onmessage = (e: MessageEvent<Job>) => {
   const { id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug } = e.data;

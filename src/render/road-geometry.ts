@@ -315,6 +315,10 @@ function ownerColour(owner: number): [number, number, number] {
   return [f(0), f(8), f(4)];
 }
 const PROFILE_ITERATIONS = 150;
+/** Разбивка: шаг дробления краёв кусков, м; швы — грань, если кусок выше соседа больше чем на это, м; щуп соседа, м. */
+const PIECE_STEP_M = 4;
+const SEAM_MIN_M = 0.04;
+const SEAM_PROBE_M = 0.1;
 /** Единый поперечник: наибольший зазор между краями параллельных лент, м, и сила связи поперёк (продольная — ~1). */
 const CROSS_GAP_M = 8;
 const CROSS_LINK = 25;
@@ -349,7 +353,9 @@ const AREA_SNAP_M = 6;
  * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
  * плоские ленты по ширине (width → lanes → класс), стыки в узлах — miter, на перекрёстках — заплатка.
  */
-export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionDebug = false): RoadMeshData {
+export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionMode = 0): RoadMeshData {
+  /** Разбивка поверхности: 0 — нет, 1 — настоящие цвета, 2 — цвет по владельцу (отладка). */
+  const partitionDebug = partitionMode > 0;
   // --- Граф: узлы OSM общие для путей, промежуточные точки сгущения — свои у каждого отрезка
   const xs: number[] = [], ys: number[] = [];
   const vertexOf = new Map<number, number>();
@@ -1287,6 +1293,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
    * контуры; поверхность — куски встык по приоритету (road-partition), цвет — по владельцу.
    */
   const fps: Footprint[] = [];
+  /** Подъём тротуара над дорогой на высоту бордюра, по вершинам (см. щели ниже). */
+  const kerbRaise = new Float64Array(n);
   /** Приоритет пути: проезжие части по классу (2.00 — магистраль … 2.09), дорожки — 5. */
   const wayPrio = (wi: number) => (PATHS.has(ways[wi].tags.highway) ? 5 : 2 + classRank(ways[wi].tags.highway) / 100);
   let areaZAt: ((x: number, y: number) => number) | undefined;
@@ -1309,7 +1317,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     // заполняем, если в щели газон (landuse=grass, area:highway=verge) или вдоль неё ограждение. Между проезжей
     // частью и тротуаром — бордюр: тротуар и заполнение выше дороги на его высоту (линия barrier=kerb в щели, иначе
     // 0,15 м), у края проезжей части — вертикальная грань; узел kerb=lowered/flush рядом опускает бордюр (переход)
-    const kerbRaise = new Float64Array(n);
     const fills: { e: number; f: number; side: number; ta: number; tb: number; kerb: number }[] = [];
     {
       const segs = (kind: string) => areas.filter((a) => a.kind === kind).flatMap((a) => {
@@ -1522,36 +1529,103 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   // Коридоры: полотно по основанию; рампа вниз (к тоннелю, height < 0) — выемка до её отметки, с откосами. Рампа
   // вверх стоит насыпью на земле — коридор по основанию
+  /** Треугольники и края кусков разбивки для выравнивания рельефа (вместо коридоров лент и полос). */
+  const pieceTris: number[] = [], pieceEdges: number[] = [];
   if (partitionDebug && fps.length) {
-    // Куски встык, цвет по владельцу; отметка — у пути по его основанию, у площади — как у её вершин
-    for (const { owner, polygons } of partition(fps)) {
-      const c = ownerColour(owner);
-      const zOfPt = (x: number, y: number) => (owner >= 0 ? baseOnWay(x, y, owner) : (areaZAt?.(x, y) ?? 0)) + 0.06;
-      for (const { outer, holes } of polygons) {
-        if (outer.length < 3) continue;
-        let tris: number[][];
-        try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
-        const pts = [outer, ...holes].flat();
-        for (const [i0, i1, i2] of tris) {
-          const ccw = (pts[i1][0] - pts[i0][0]) * (pts[i2][1] - pts[i0][1]) - (pts[i1][1] - pts[i0][1]) * (pts[i2][0] - pts[i0][0]) > 0;
-          for (const k of ccw ? [i0, i1, i2] : [i0, i2, i1]) { groundP.push(pts[k][0], pts[k][1], zOfPt(pts[k][0], pts[k][1])); groundC.push(...c); }
-          groundW.push(owner);
+    const isPathW = (wi: number) => PATHS.has(ways[wi].tags.highway);
+    /** Верх покрытия пути у точки: по ближайшему отрезку пути — основание, спуск рампы, бордюр — и подъём над основанием. */
+    const wayTop = (x: number, y: number, wi: number): number => {
+      let best = Infinity, z = NaN;
+      const tryEdge = (ei: number) => {
+        const e = edges[ei], dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
+        const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
+        const d = Math.hypot(x - xs[e.a] - tt * dx, y - ys[e.a] - tt * dy);
+        if (d >= best) return;
+        best = d;
+        const za = base[e.a] + height[e.a] + kerbRaise[e.a], zb = base[e.b] + height[e.b] + kerbRaise[e.b];
+        z = za + (zb - za) * tt;
+      };
+      const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
+      for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) if (edges[ei].way === wi) tryEdge(ei);
+      if (Number.isNaN(z)) for (const ei of byWay.get(wi) ?? []) tryEdge(ei);
+      return (Number.isNaN(z) ? 0 : z) + (isPathW(wi) ? GROUND_PATH_Z : GROUND_ROAD_Z);
+    };
+    const areaStyle = (owner: number) => AREA_STYLE[areas[-owner - 1].kind as keyof typeof AREA_STYLE];
+    const topOf = (owner: number) => (x: number, y: number) => (owner >= 0 ? wayTop(x, y, owner) : (areaZAt?.(x, y) ?? 0) + areaStyle(owner).z);
+    const colourOf = (owner: number): Rgb => (partitionMode === 2 ? ownerColour(owner) : owner >= 0 ? (isPathW(owner) ? PATH_TOP : ASPHALT) : hex(areaStyle(owner).colour));
+    /** Края дробятся: Clipper убирает точки на прямых, и длинный кусок лёг бы плоско поперёк профиля. */
+    const densify = (ring: [number, number][]) => {
+      const out: [number, number][] = [];
+      ring.forEach((p, i) => {
+        const q = ring[(i + 1) % ring.length], L = Math.hypot(q[0] - p[0], q[1] - p[1]), k = Math.max(1, Math.ceil(L / PIECE_STEP_M));
+        for (let j = 0; j < k; j++) out.push([p[0] + (q[0] - p[0]) * j / k, p[1] + (q[1] - p[1]) * j / k]);
+      });
+      return out;
+    };
+    const pieces = partition(fps).flatMap(({ owner, polygons }) => polygons.map(({ outer, holes }) => ({ owner, outer: densify(outer), holes: holes.map(densify), top: topOf(owner) })));
+    // Индекс кусков для швов
+    const PCELL = 16;
+    const pgrid = new Map<string, number[]>();
+    const pbox = pieces.map((pc) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pc.outer) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
+    pieces.forEach((_, i) => {
+      const [x0, y0, x1, y1] = pbox[i];
+      for (let gx = Math.floor(x0 / PCELL); gx <= Math.floor(x1 / PCELL); gx++) for (let gy = Math.floor(y0 / PCELL); gy <= Math.floor(y1 / PCELL); gy++) { const k = `${gx},${gy}`; const l = pgrid.get(k); if (l) l.push(i); else pgrid.set(k, [i]); }
+    });
+    const inPiece = (i: number, pt: [number, number]) => { const b = pbox[i]; return pt[0] >= b[0] && pt[0] <= b[2] && pt[1] >= b[1] && pt[1] <= b[3] && pointInRing(pt, pieces[i].outer) && !pieces[i].holes.some((h) => pointInRing(pt, h)); };
+    const pieceAt = (pt: [number, number], not: number) => (pgrid.get(`${Math.floor(pt[0] / PCELL)},${Math.floor(pt[1] / PCELL)}`) ?? []).find((i) => i !== not && inPiece(i, pt));
+    pieces.forEach((pc, pi) => {
+      const c = colourOf(pc.owner);
+      if (pc.outer.length < 3) return;
+      let tris: number[][];
+      try { tris = ShapeUtils.triangulateShape(pc.outer.map(([x, y]) => new Vector2(x, y)), pc.holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { return; }
+      const pts = [pc.outer, ...pc.holes].flat(), zs = pts.map(([x, y]) => pc.top(x, y));
+      const lift = pc.owner >= 0 ? (isPathW(pc.owner) ? GROUND_PATH_Z : GROUND_ROAD_Z) : areaStyle(pc.owner).z;
+      for (const [i0, i1, i2] of tris) {
+        const ccw = (pts[i1][0] - pts[i0][0]) * (pts[i2][1] - pts[i0][1]) - (pts[i1][1] - pts[i0][1]) * (pts[i2][0] - pts[i0][0]) > 0;
+        for (const k of ccw ? [i0, i1, i2] : [i0, i2, i1]) {
+          groundP.push(pts[k][0], pts[k][1], zs[k]); groundC.push(...c);
+          if (terrain) pieceTris.push(pts[k][0], pts[k][1], zs[k] - lift);
         }
+        groundW.push(pc.owner);
       }
-    }
+      // Края куска: для рельефа (обочина и откос) и швы — вертикальная грань, где кусок выше соседа (бордюр у
+      // тротуара, борт платформы). Проверяем только поднятые куски: тротуар с бордюром и платформы
+      const raised = pc.owner >= 0 ? isPathW(pc.owner) : areas[-pc.owner - 1].kind === 'platform';
+      [pc.outer, ...pc.holes].forEach((ring, ri) => ring.forEach((p, k) => {
+        const q = ring[(k + 1) % ring.length];
+        if (terrain && k % 2 === 0) { const q2 = ring[(k + 2) % ring.length]; pieceEdges.push(p[0], p[1], pc.top(p[0], p[1]) - lift, q2[0], q2[1], pc.top(q2[0], q2[1]) - lift, 0); }
+        if (!raised) return;
+        const L = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, nx = (q[1] - p[1]) / L, ny = -(q[0] - p[0]) / L;
+        const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
+        // Наружу — та нормаль, по которой точка рядом не в этом куске
+        const s = inPiece(pi, [mx + nx * SEAM_PROBE_M, my + ny * SEAM_PROBE_M]) ? -1 : 1;
+        const probe: [number, number] = [mx + nx * SEAM_PROBE_M * s, my + ny * SEAM_PROBE_M * s];
+        const nb = pieceAt(probe, pi);
+        const zp = pc.top(p[0], p[1]), zq = pc.top(q[0], q[1]);
+        const bp = nb !== undefined ? pieces[nb].top(p[0], p[1]) : terrain ? terrainAt(terrain, p[0], p[1]) : 0;
+        const bq = nb !== undefined ? pieces[nb].top(q[0], q[1]) : terrain ? terrainAt(terrain, q[0], q[1]) : 0;
+        if (zp - bp < SEAM_MIN_M && zq - bq < SEAM_MIN_M) return;
+        groundP.push(p[0], p[1], bp, q[0], q[1], bq, q[0], q[1], zq, p[0], p[1], bp, q[0], q[1], zq, p[0], p[1], zp);
+        for (let j = 0; j < 6; j++) groundC.push(...(partitionMode === 2 ? c : KERB));
+        groundW.push(pc.owner, pc.owner);
+        void ri;
+      }));
+    });
   }
 
-  const corridors: number[] = [...areaEdges];
+  const corridors: number[] = partitionDebug ? [...pieceEdges] : [...areaEdges];
   const cutZ = (v: number) => base[v] + Math.min(0, height[v]);
   if (terrain && ground) edges.forEach((e, ei) => {
     const tg = ways[e.way].tags;
     if (isBridge(tg) || isTunnel(tg)) return;
+    // С разбивкой рельеф под покрытием на земле — по кускам; коридоры остаются только у рамп (насыпь, выемка)
+    if (partitionDebug && !drawn[ei] && !isRailTags(tg)) return;
     corridors.push(xs[e.a], ys[e.a], cutZ(e.a), xs[e.b], ys[e.b], cutZ(e.b), widths[e.way] / 2);
   });
   // Полосы между параллельными лентами — только если обе на земле: рядом с выемкой или насыпью рельеф уходит в её
   // откос, а не держит ровную площадку до края
   const onGround = (v: number) => Math.abs(height[v]) <= GROUND_EPS;
-  for (const { ei, f: fj, ta, tb } of bandPairs) {
+  for (const { ei, f: fj, ta, tb } of partitionDebug ? [] : bandPairs) {
     const e = edges[ei], f = edges[fj];
     if (![e.a, e.b, f.a, f.b].every(onGround)) continue;
     const pt = (tt: number) => [xs[f.a] + (xs[f.b] - xs[f.a]) * tt, ys[f.a] + (ys[f.b] - ys[f.a]) * tt, base[f.a] + (base[f.b] - base[f.a]) * tt];
@@ -1561,6 +1635,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   // Циклом, не push(...): у большого города аргументов было бы больше предела стека
   if (ground) for (const v of bandTris) areaTris.push(v);
+  if (partitionDebug) { areaTris.length = 0; for (const v of pieceTris) areaTris.push(v); }
 
   return {
     corridors: new Float32Array(corridors),

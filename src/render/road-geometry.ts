@@ -261,17 +261,52 @@ interface Edge { a: number; b: number; way: number }
 /** Здание под возможным мостом: внешние кольца следа и высоты (низ, верх), м. */
 export interface Obstacle { rings: LonLat[][]; min: number; top: number }
 
+/**
+ * Отметки рельефа на регулярной сетке в метрах сцены (x — восток, y — север): узел (i, j) — (x0 + i·step, y0 + j·step),
+ * h[j·nx + i]. Собирается в главном потоке (там тайлы DEM), в воркере — билинейная выборка.
+ */
+export interface TerrainGrid { x0: number; y0: number; step: number; nx: number; ny: number; h: Float32Array }
+
+export function terrainAt(g: TerrainGrid, x: number, y: number): number {
+  const fx = Math.min(g.nx - 1, Math.max(0, (x - g.x0) / g.step)), fy = Math.min(g.ny - 1, Math.max(0, (y - g.y0) / g.step));
+  const i0 = Math.min(g.nx - 2, Math.floor(fx)), j0 = Math.min(g.ny - 2, Math.floor(fy));
+  if (i0 < 0 || j0 < 0) return g.h[0] ?? 0;
+  const tx = fx - i0, ty = fy - j0, h = g.h, nx = g.nx;
+  const a = h[j0 * nx + i0] * (1 - tx) + h[j0 * nx + i0 + 1] * tx, b = h[(j0 + 1) * nx + i0] * (1 - tx) + h[(j0 + 1) * nx + i0 + 1] * tx;
+  return a * (1 - ty) + b * ty;
+}
+
+/**
+ * Продольный профиль: длина выравнивания, м (на ней неровности рельефа сглаживаются), и наибольший уклон по классу.
+ * Магистрали — длинные и пологие, проезды и дорожки повторяют рельеф ближе.
+ */
+function profileOf(tags: Record<string, string>): { reach: number; grade: number } {
+  if (isRailTags(tags)) return { reach: 80, grade: 0.04 };
+  const h = (tags.highway ?? '').replace(/_link$/, '');
+  if (h === 'steps') return { reach: 2, grade: Infinity };
+  if (h === 'motorway' || h === 'trunk') return { reach: 80, grade: 0.06 };
+  if (h === 'primary' || h === 'secondary') return { reach: 50, grade: 0.08 };
+  if (h === 'tertiary' || h === 'unclassified' || h === 'residential' || h === 'living_street') return { reach: 30, grade: 0.12 };
+  if (h === 'service' || h === 'track') return { reach: 15, grade: 0.18 };
+  if (PATHS.has(h)) return { reach: 8, grade: 0.25 };
+  return { reach: 25, grade: 0.12 };
+}
+const PROFILE_ITERATIONS = 150;
+const GRADE_PASSES = 30;
+
 /** Дорога на земле чуть над ней, м: пешеходные ниже проезжих — на пересечении сверху проезжая часть. */
 const GROUND_ROAD_Z = 0.08;
 const GROUND_PATH_Z = 0.05;
 /** Сторон многоугольника заплатки на перекрёстке. */
 const JUNCTION_SIDES = 12;
+/** Лента на рельефе — не ниже его на столько, м (сетка рельефа MapLibre грубее выборки DEM). */
+const GROUND_SINK_M = 0.35;
 
 /**
  * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
  * плоские ленты по ширине (width → lanes → класс), стыки в узлах — miter, на перекрёстках — заплатка.
  */
-export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false): RoadMeshData {
+export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid): RoadMeshData {
   // --- Граф: узлы OSM общие для путей, промежуточные точки сгущения — свои у каждого отрезка
   const xs: number[] = [], ys: number[] = [];
   const vertexOf = new Map<number, number>();
@@ -600,6 +635,40 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   for (let it = 0; it < SMOOTH_ITERATIONS; it++) {
     for (let v = 0; v < n; v++) { const p = nb[v]; tmp[v] = p ? height[v] * 0.5 + (height[p[0]] + height[p[1]]) * 0.25 : height[v]; }
     height.set(tmp);
+  }
+
+  // --- Профиль по рельефу (отметка «основания» в каждой вершине; height выше — над ним). Вершина тянется к рельефу
+  // под собой и к соседям (мембрана: на длине reach неровности сглаживаются), затем уклон отрезка ограничивается.
+  // Мосты и тоннели рельеф под собой не берут — пролёт между концами
+  const base = new Float64Array(n);
+  if (terrain) {
+    const t = new Float64Array(n);
+    for (let v = 0; v < n; v++) t[v] = terrainAt(terrain, xs[v], ys[v]);
+    const span = edges.map((e) => { const tg = ways[e.way].tags; return isBridge(tg) || isTunnel(tg); });
+    const prof = edges.map((e) => profileOf(ways[e.way].tags));
+    const wData = new Float64Array(n);
+    edges.forEach((e, ei) => { if (!span[ei]) { wData[e.a] = 1; wData[e.b] = 1; } });
+    const lam = edges.map((e, ei) => { const l = Math.max(1, len(e)); return (prof[ei].reach / l) ** 2; });
+    base.set(t);
+    // Гаусс — Зейдель по вершинам
+    for (let it = 0; it < PROFILE_ITERATIONS; it++) {
+      for (let v = 0; v < n; v++) {
+        let num = wData[v] * t[v], den = wData[v];
+        for (const ei of adj[v]) { num += lam[ei] * base[other(edges[ei], v)]; den += lam[ei]; }
+        if (den > 0) base[v] = num / den;
+      }
+    }
+    for (let it = 0; it < GRADE_PASSES; it++) {
+      let moved = false;
+      edges.forEach((e, ei) => {
+        const lim = prof[ei].grade * len(e), d = base[e.b] - base[e.a];
+        if (!(Math.abs(d) > lim + 1e-3)) return;
+        const fix = (Math.abs(d) - lim) / 2 * Math.sign(d);
+        base[e.a] += fix; base[e.b] -= fix;
+        moved = true;
+      });
+      if (!moved) break;
+    }
   }
 
   // --- Какие отрезки рисуем: неплоские пути целиком, подходы — пока они над (под) землёй
@@ -1071,6 +1140,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Дороги на земле: всё, что не нарисовано объёмом (кроме рельсов)
   const groundP: number[] = [], groundC: number[] = [], groundW: number[] = [];
   if (ground) {
+    /**
+     * Точка ленты не ниже рельефа под ней (+ запас): пока рельеф под дорогами не выровнен, лента в выемке профиля
+     * ушла бы под землю. Запас — на расхождение сетки рельефа MapLibre с нашей выборкой.
+     */
+    const onGround = (x: number, y: number, z: number) => [x, y, terrain ? Math.max(z, terrainAt(terrain, x, y) + GROUND_SINK_M) : z];
     const flat = edges.map((e, ei) => !drawn[ei] && !isRailTags(ways[e.way].tags));
     const fAdj: number[][] = Array.from({ length: n }, () => []);
     edges.forEach((e, i) => { if (flat[i]) { fAdj[e.a].push(i); fAdj[e.b].push(i); } });
@@ -1100,9 +1174,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     edges.forEach((e, ei) => {
       if (!flat[ei]) return;
-      const z = zOf(e.way), [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
-      const p0 = [xs[e.a] + lax, ys[e.a] + lay, z], p1 = [xs[e.b] + lbx, ys[e.b] + lby, z];
-      const p2 = [xs[e.b] - lbx, ys[e.b] - lby, z], p3 = [xs[e.a] - lax, ys[e.a] - lay, z];
+      const z = zOf(e.way), za = base[e.a] + z, zb = base[e.b] + z, [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
+      const p0 = onGround(xs[e.a] + lax, ys[e.a] + lay, za), p1 = onGround(xs[e.b] + lbx, ys[e.b] + lby, zb);
+      const p2 = onGround(xs[e.b] - lbx, ys[e.b] - lby, zb), p3 = onGround(xs[e.a] - lax, ys[e.a] - lay, za);
       // Против часовой сверху: нормаль вверх
       push(e.way, colOf(e.way), ...p3, ...p2, ...p1, ...p3, ...p1, ...p0);
     });
@@ -1114,12 +1188,36 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (fs.length === 1 && !drawnAdj[v].length) continue;
       let wi = edges[fs[0]].way;
       for (const ei of fs) if (zOf(edges[ei].way) > zOf(wi) || (zOf(edges[ei].way) === zOf(wi) && widths[edges[ei].way] > widths[wi])) wi = edges[ei].way;
-      const r = widths[wi] / 2, z = zOf(wi) + 0.01;
+      const r = widths[wi] / 2, z = base[v] + zOf(wi) + 0.01;
       for (let i = 0; i < JUNCTION_SIDES; i++) {
         const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI, a1 = ((i + 1) / JUNCTION_SIDES) * 2 * Math.PI;
-        push(wi, colOf(wi), xs[v], ys[v], z, xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0), z, xs[v] + r * Math.cos(a1), ys[v] + r * Math.sin(a1), z);
+        push(wi, colOf(wi), ...onGround(xs[v], ys[v], z), ...onGround(xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0), z), ...onGround(xs[v] + r * Math.cos(a1), ys[v] + r * Math.sin(a1), z));
       }
     }
+  }
+
+  // Объёмные части собраны над нулём: поднять на профиль ближайшего отрезка своего пути (низ опор и стенок — на основание)
+  if (terrain) {
+    const byWay = new Map<number, number[]>();
+    edges.forEach((e, ei) => { const l = byWay.get(e.way); if (l) l.push(ei); else byWay.set(e.way, [ei]); });
+    const lift = (pos: number[], wOf: number[]) => {
+      for (let i = 0; i < pos.length; i += 3) {
+        const x = pos[i], y = pos[i + 1], gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
+        let best = Infinity, off = NaN;
+        const tryEdge = (ei: number) => {
+          const e = edges[ei], dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
+          const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
+          const d = Math.hypot(x - xs[e.a] - tt * dx, y - ys[e.a] - tt * dy);
+          if (d < best) { best = d; off = base[e.a] + (base[e.b] - base[e.a]) * tt; }
+        };
+        const wi = wOf[Math.floor(i / 9)];
+        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) if (edges[ei].way === wi) tryEdge(ei);
+        if (Number.isNaN(off)) for (const ei of byWay.get(wi) ?? []) tryEdge(ei);
+        pos[i + 2] += Number.isNaN(off) ? terrainAt(terrain, x, y) : off;
+      }
+    };
+    lift(solid, solidW);
+    lift(glass, glassW);
   }
 
   return {

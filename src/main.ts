@@ -1877,6 +1877,7 @@ function refreshGround() {
   scheduleBarriers();
   scheduleModels();
   scheduleIndoorBadges();
+  scheduleRoads();
 }
 /** Отметки основания здания: по контуру здания (у части — по контуру её здания: части одного здания на одной отметке). */
 const groundCache = new Map<string, [number, number]>();

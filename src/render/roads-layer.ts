@@ -6,7 +6,29 @@ import { isBridge, isTunnel, nearElevated, roadLevel, type RoadWay } from '../os
 import { timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, type Obstacle, type RoadMeshData, type RoadPart } from './road-geometry';
+import { buildRoadMesh, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { ground as terrainGround } from './ground';
+
+/** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
+const TERRAIN_STEP_M = 5;
+const TERRAIN_MAX_SIDE = 800;
+
+/** Отметки рельефа под охватом путей на решётке в метрах сцены (рельеф выключен — undefined). */
+function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): TerrainGrid | undefined {
+  if (!terrainGround.on) return;
+  const toLocal = ([lng, lat]: LonLat) => { const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0); return [(c.x - ox) / m, -(c.y - oy) / m]; };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const w of ways) for (const p of w.coords) { const [x, y] = toLocal(p); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+  x0 -= 30; y0 -= 30; x1 += 30; y1 += 30;
+  const step = Math.max(TERRAIN_STEP_M, (x1 - x0) / TERRAIN_MAX_SIDE, (y1 - y0) / TERRAIN_MAX_SIDE);
+  const nx = Math.ceil((x1 - x0) / step) + 1, ny = Math.ceil((y1 - y0) / step) + 1;
+  const h = new Float32Array(nx * ny);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const c = new MercatorCoordinate(ox + (x0 + i * step) * m, oy - (y0 + j * step) * m, 0).toLngLat();
+    h[j * nx + i] = terrainGround.at([c.lng, c.lat]);
+  }
+  return { x0, y0, step, nx, ny, h };
+}
 
 // Сдвиг глубины (как у оболочек зданий): рёбра на гранях не тонут в них
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
@@ -76,11 +98,11 @@ let nextJob = 1;
 const jobs = new Map<number, (data: RoadMeshData) => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
-function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean): Promise<RoadMeshData> {
+function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain?: TerrainGrid): Promise<RoadMeshData> {
   const local = () => buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
-  }, obstacles, ground);
+  }, obstacles, ground, terrain);
   if (typeof Worker === 'undefined') return Promise.resolve(local());
   if (!worker) {
     worker = new Worker(new URL('./road-geometry-worker.ts', import.meta.url), { type: 'module' });
@@ -98,7 +120,7 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
   const id = nextJob++;
   return new Promise((resolve) => {
     jobs.set(id, resolve);
-    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground });
+    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain });
   });
 }
 
@@ -312,7 +334,7 @@ export class RoadsLayer implements CustomLayerInterface {
     // Без слоя дорог — только неплоские пути и подходы к ним
     const ways = this.ground ? [...byId.values()] : nearElevated([...byId.values()]);
     const keys = ways.map((w) => w.id).sort((a, b) => a - b);
-    const signature = `${+this.bridges}${+this.tunnels}${+this.ground}:${obstacles.length}:` + keys.join(',');
+    const signature = `${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',');
     if (signature === this.signature) return;
     this.signature = signature;
     if (!ways.length) { this.clearMeshes(); this.onBuilt?.(); return; }
@@ -322,14 +344,15 @@ export class RoadsLayer implements CustomLayerInterface {
     const m = origin.meterInMercatorCoordinateUnits();
     const started = performance.now();
     // Сборка — в воркере; старые мосты остаются на экране, пока не придут новые
-    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground).then((data) => {
+    const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
+    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain).then((data) => {
       if (this.signature !== signature || !this.enabled) return; // за это время набор путей сменился
-      timed('дороги: сборка (воркер)', () => this.install(ways, data, origin, m), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
+      timed('дороги: сборка (воркер)', () => this.install(ways, data, origin, m, !!terrain), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
     });
   }
 
   /** Поставить собранные меши (вместо прежних). */
-  private install(ways: RoadWay[], data: RoadMeshData, origin: MercatorCoordinate, m: number) {
+  private install(ways: RoadWay[], data: RoadMeshData, origin: MercatorCoordinate, m: number, onTerrain: boolean) {
     this.clearMeshes();
     this.origin = origin;
     this.metre = m;
@@ -361,7 +384,8 @@ export class RoadsLayer implements CustomLayerInterface {
         this.scene.add(lines);
       }
     }
-    if (data.solid.positions.length) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
+    // На рельефе z — отметки над морем: порог «полотно над землёй» не работает (тени дорог на рельефе и так выключены)
+    if (data.solid.positions.length && !onTerrain) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
     this.paint();
     this.onBuilt?.();
   }

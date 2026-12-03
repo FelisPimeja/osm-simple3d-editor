@@ -1585,6 +1585,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   if (partitionDebug && fps.length) {
     const isPathW = (wi: number) => PATHS.has(ways[wi].tags.highway);
     /** Верх покрытия пути у точки: по ближайшему отрезку пути — основание, спуск рампы, бордюр — и подъём над основанием. */
+    // Отрезки путей на земле по ячейкам (числовой ключ — строковые были узким местом) и по путям
+    const WCELL = 16, wkey = (gx: number, gy: number) => gx * 1_000_003 + gy;
+    const wgrid = new Map<number, number[]>();
+    edges.forEach((e, ei) => {
+      const x0 = Math.floor(Math.min(xs[e.a], xs[e.b]) / WCELL), x1 = Math.floor(Math.max(xs[e.a], xs[e.b]) / WCELL);
+      const y0 = Math.floor(Math.min(ys[e.a], ys[e.b]) / WCELL), y1 = Math.floor(Math.max(ys[e.a], ys[e.b]) / WCELL);
+      for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const k = wkey(gx, gy); const l = wgrid.get(k); if (l) l.push(ei); else wgrid.set(k, [ei]); }
+    });
+    /** У пути есть бордюр (поднятый тротуар) — его кускам нужны швы. */
+    const wayKerb = new Uint8Array(ways.length);
+    edges.forEach((e) => { if (kerbRaise[e.a] > 0 || kerbRaise[e.b] > 0) wayKerb[e.way] = 1; });
     const wayTop = (x: number, y: number, wi: number): number => {
       let best = Infinity, z = NaN;
       const tryEdge = (ei: number) => {
@@ -1596,8 +1607,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const za = base[e.a] + height[e.a] + kerbRaise[e.a], zb = base[e.b] + height[e.b] + kerbRaise[e.b];
         z = za + (zb - za) * tt;
       };
-      const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
-      for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) if (edges[ei].way === wi) tryEdge(ei);
+      const gx = Math.floor(x / WCELL), gy = Math.floor(y / WCELL);
+      for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) { const l = wgrid.get(wkey(gx + ax, gy + ay)); if (l) for (const ei of l) if (edges[ei].way === wi) tryEdge(ei); }
       if (Number.isNaN(z)) for (const ei of byWay.get(wi) ?? []) tryEdge(ei);
       return (Number.isNaN(z) ? 0 : z) + (isPathW(wi) ? GROUND_PATH_Z : GROUND_ROAD_Z);
     };
@@ -1629,7 +1640,31 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (pc.outer.length < 3) return;
       let tris: number[][];
       try { tris = ShapeUtils.triangulateShape(pc.outer.map(([x, y]) => new Vector2(x, y)), pc.holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { return; }
-      const pts = [pc.outer, ...pc.holes].flat(), zs = pts.map(([x, y]) => pc.top(x, y));
+      const pts = [pc.outer, ...pc.holes].flat();
+      let zs: number[];
+      if (pc.owner >= 0) {
+        // Отрезки владельца рядом с куском — один раз на кусок, а не поиск по ячейкам для каждой точки
+        const [x0, y0, x1, y1] = pbox[pi], cand = new Set<number>();
+        for (let gx = Math.floor(x0 / WCELL) - 1; gx <= Math.floor(x1 / WCELL) + 1; gx++) for (let gy = Math.floor(y0 / WCELL) - 1; gy <= Math.floor(y1 / WCELL) + 1; gy++) {
+          const l = wgrid.get(wkey(gx, gy));
+          if (l) for (const ei of l) if (edges[ei].way === pc.owner) cand.add(ei);
+        }
+        const list = cand.size ? [...cand] : byWay.get(pc.owner) ?? [];
+        const lift0 = isPathW(pc.owner) ? GROUND_PATH_Z : GROUND_ROAD_Z;
+        zs = pts.map(([x, y]) => {
+          let best = Infinity, z = 0;
+          for (const ei of list) {
+            const e = edges[ei], dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
+            const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
+            const ex = x - xs[e.a] - tt * dx, ey = y - ys[e.a] - tt * dy, d = ex * ex + ey * ey;
+            if (d >= best) continue;
+            best = d;
+            const za = base[e.a] + height[e.a] + kerbRaise[e.a], zb = base[e.b] + height[e.b] + kerbRaise[e.b];
+            z = za + (zb - za) * tt;
+          }
+          return z + lift0;
+        });
+      } else zs = pts.map(([x, y]) => pc.top(x, y));
       const lift = pc.owner >= 0 ? (isPathW(pc.owner) ? GROUND_PATH_Z : GROUND_ROAD_Z) : areaStyle(pc.owner).z;
       for (const [i0, i1, i2] of tris) {
         const ccw = (pts[i1][0] - pts[i0][0]) * (pts[i2][1] - pts[i0][1]) - (pts[i1][1] - pts[i0][1]) * (pts[i2][0] - pts[i0][0]) > 0;
@@ -1641,10 +1676,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       // Края куска: для рельефа (обочина и откос) и швы — вертикальная грань, где кусок выше соседа (бордюр у
       // тротуара, борт платформы). Проверяем только поднятые куски: тротуар с бордюром и платформы
-      const raised = pc.owner >= 0 ? isPathW(pc.owner) : areas[-pc.owner - 1].kind === 'platform';
-      [pc.outer, ...pc.holes].forEach((ring, ri) => ring.forEach((p, k) => {
+      const raised = pc.owner >= 0 ? wayKerb[pc.owner] === 1 : areas[-pc.owner - 1].kind === 'platform';
+      let off = 0;
+      [pc.outer, ...pc.holes].forEach((ring) => { const base0 = off; off += ring.length; ring.forEach((p, k) => {
         const q = ring[(k + 1) % ring.length];
-        if (terrain && k % 2 === 0) { const q2 = ring[(k + 2) % ring.length]; pieceEdges.push(p[0], p[1], pc.top(p[0], p[1]) - lift, q2[0], q2[1], pc.top(q2[0], q2[1]) - lift, 0); }
+        const zAtK = (j: number) => zs[base0 + (j % ring.length)];
+        if (terrain && k % 2 === 0) { const q2 = ring[(k + 2) % ring.length]; pieceEdges.push(p[0], p[1], zAtK(k) - lift, q2[0], q2[1], zAtK(k + 2) - lift, 0); }
         if (!raised) return;
         const L = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1, nx = (q[1] - p[1]) / L, ny = -(q[0] - p[0]) / L;
         const mx = (p[0] + q[0]) / 2, my = (p[1] + q[1]) / 2;
@@ -1652,15 +1689,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const s = inPiece(pi, [mx + nx * SEAM_PROBE_M, my + ny * SEAM_PROBE_M]) ? -1 : 1;
         const probe: [number, number] = [mx + nx * SEAM_PROBE_M * s, my + ny * SEAM_PROBE_M * s];
         const nb = pieceAt(probe, pi);
-        const zp = pc.top(p[0], p[1]), zq = pc.top(q[0], q[1]);
+        const zp = zAtK(k), zq = zAtK(k + 1);
         const bp = nb !== undefined ? pieces[nb].top(p[0], p[1]) : terrain ? terrainAt(terrain, p[0], p[1]) : 0;
         const bq = nb !== undefined ? pieces[nb].top(q[0], q[1]) : terrain ? terrainAt(terrain, q[0], q[1]) : 0;
         if (zp - bp < SEAM_MIN_M && zq - bq < SEAM_MIN_M) return;
         groundP.push(p[0], p[1], bp, q[0], q[1], bq, q[0], q[1], zq, p[0], p[1], bp, q[0], q[1], zq, p[0], p[1], zp);
         for (let j = 0; j < 6; j++) groundC.push(...(partitionMode === 2 ? c : KERB));
         groundW.push(pc.owner, pc.owner);
-        void ri;
-      }));
+      }); });
     });
   }
 

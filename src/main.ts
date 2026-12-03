@@ -1005,12 +1005,10 @@ function sessionKind(f: Feature3D): Feature3D {
   return kind === f.kind ? f : { ...f, kind };
 }
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
-// Коридоры поменялись — тайлы рельефа перечитать. refreshTiles до рельефа не доходит (у тайлов raster-dem нет срока),
-// reload менеджера тайлов источника — доходит
+// Коридоры поменялись — тайлы рельефа по новому адресу (с версией коридоров)
 roadsLayer.onCorridors = (c) => {
-  if (!setRoadCorridors(c) || !map.getSource(DEM_SOURCE)) return;
-  const tm = (map.style as unknown as { tileManagers?: Record<string, { reload(): void }> }).tileManagers?.[DEM_SOURCE];
-  if (tm) tm.reload(); else map.refreshTiles(DEM_SOURCE);
+  if (!setRoadCorridors(c)) return;
+  map.getSource<maplibregl.RasterDEMTileSource>(DEM_SOURCE)?.setTiles([roadDemUrl()]);
 };
 // В режиме здания карта вокруг убрана — мосты и тоннели тоже
 roadsLayer.hidden = () => focusScene();

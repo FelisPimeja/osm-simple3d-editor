@@ -9,7 +9,11 @@ import { DEM_SIZE, demHeights, demSourceId, encode } from './dem-tiles';
 
 /** Протокол тайлов рельефа с выровненными дорогами. */
 export const ROAD_DEM_PROTOCOL = 'road-dem';
-export const roadDemUrl = () => `${ROAD_DEM_PROTOCOL}://${demSourceId()}/{z}/{x}/{y}`;
+/**
+ * Адрес тайлов: с номером версии коридоров — новые коридоры дают новые адреса, и MapLibre перечитывает тайлы
+ * (reload источника не перечитывает тайлы, которые ещё грузятся, — они оставались невыровненными).
+ */
+export const roadDemUrl = () => `${ROAD_DEM_PROTOCOL}://${demSourceId()}/{z}/{x}/{y}?v=${version}`;
 
 /** С этого зума тайлы правим: на z12 пиксель ~30 м — дорога в него не помещается. */
 const MIN_ZOOM = 13;
@@ -24,18 +28,31 @@ const SINK_M = 0.15;
 
 /** Коридоры в координатах Меркатора: x1, y1, z1 (м), x2, y2, z2, полуширина (ед. Меркатора) на отрезок. */
 let corridors: Float64Array = new Float64Array(0);
+let version = 0;
 
 /** Задать коридоры (пустой массив — рельеф как у источника). Возвращает true, если что-то поменялось. */
 export function setRoadCorridors(c: Float64Array): boolean {
   if (!c.length && !corridors.length) return false;
   if (c.length === corridors.length && c.every((v, i) => v === corridors[i])) return false;
   corridors = c;
+  version++;
   return true;
 }
 
 /** Отладка (DEV): сколько коридоров и сколько тайлов выровнено. */
 const stats = { patched: 0, served: 0 };
-if (import.meta.env.DEV) (globalThis as unknown as { roadTerrain: unknown }).roadTerrain = { stats, get corridors() { return corridors.length / 7; } };
+if (import.meta.env.DEV) (globalThis as unknown as { roadTerrain: unknown }).roadTerrain = {
+  stats, get corridors() { return corridors.length / 7; },
+  /** Высота точки в тайле zoom: исходная и выровненная (ближайший пиксель). */
+  async probe(lng: number, lat: number, z: number) {
+    const n = 2 ** z, fx = ((lng + 180) / 360) * n, s = Math.sin((lat * Math.PI) / 180);
+    const fy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n, x = Math.floor(fx), y = Math.floor(fy);
+    const h = await demHeights(z, x, y, undefined, demSourceId());
+    if (!h) return;
+    const i = Math.min(DEM_SIZE - 1, Math.floor((fx - x) * DEM_SIZE)), j = Math.min(DEM_SIZE - 1, Math.floor((fy - y) * DEM_SIZE));
+    return { raw: h[j * DEM_SIZE + i], lev: levelled(h, z, x, y)[j * DEM_SIZE + i] };
+  },
+};
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
 

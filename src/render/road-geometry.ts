@@ -341,13 +341,13 @@ const KERB = hex(0xbdb8ae);
 /** Площади покрытия: над рельефом (или основанием дороги рядом), м, и цвет. Контур проезжей части — над лентами. */
 const AREA_STYLE: Record<Exclude<RoadAreaKind, 'island' | 'verge' | 'kerb' | 'divider' | 'kerb_point'>, { z: number; colour: number }> = {
   carriageway: { z: 0.1, colour: 0x6f7378 },
-  pedestrian: { z: 0.04, colour: 0xc9bea9 },
-  parking: { z: 0.03, colour: 0x8a8e93 },
-  platform: { z: 0.25, colour: 0xbdb6a8 },
+  pedestrian: { z: 0.04, colour: 0xb9a98f },
+  parking: { z: 0.03, colour: 0x6f7378 },
+  platform: { z: 0.25, colour: 0xb9a98f },
   aeroway: { z: 0.03, colour: 0x7a7e83 },
 };
 /** Боковые стенки платформ (темнее верха). */
-const PLATFORM_SIDE = 0x9a948a;
+const PLATFORM_SIDE = 0x9a8c76;
 /** Вершина площади ближе этого к краю ленты дороги берёт отметку её основания, м (иначе — рельеф под собой). */
 const AREA_SNAP_M = 6;
 

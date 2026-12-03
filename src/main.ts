@@ -1020,6 +1020,8 @@ function sessionKind(f: Feature3D): Feature3D {
   if (!kind) return { ...f, polygons: [] };
   return kind === f.kind ? f : { ...f, kind };
 }
+const roadsIndicator = document.getElementById('roads-indicator')!;
+roadsLayer.onBusy = (busy) => { roadsIndicator.hidden = !busy; };
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
 // Коридоры поменялись — тайлы рельефа по новому адресу (с версией коридоров)
 roadsLayer.onCorridors = (c, tris) => {

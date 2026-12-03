@@ -164,6 +164,8 @@ export class RoadsLayer implements CustomLayerInterface {
   onCorridors?: (c: Float64Array, tris: Float64Array) => void;
   /** Вызывается, когда собрана новая сеть (например, чтобы вырубить деревья под мостами). */
   onBuilt?: () => void;
+  /** Идёт ли сборка сети в воркере (для индикатора «Строю дороги»). */
+  onBusy?: (busy: boolean) => void;
   /** Скрыт ли слой сейчас (например, в режиме здания карта убрана): не рисуется и не кликается. */
   hidden: () => boolean = () => false;
   private enabled = false;
@@ -360,17 +362,20 @@ export class RoadsLayer implements CustomLayerInterface {
     const signature = `${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
     if (signature === this.signature) return;
     this.signature = signature;
-    if (!ways.length) { this.clearMeshes(); this.onBuilt?.(); return; }
+    if (!ways.length) { this.clearMeshes(); this.onBusy?.(false); this.onBuilt?.(); return; }
     let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
     for (const r of ways) for (const [x, y] of r.coords) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
     const origin = MercatorCoordinate.fromLngLat({ lng: (w + e) / 2, lat: (s + n) / 2 }, 0);
     const m = origin.meterInMercatorCoordinateUnits();
     const started = performance.now();
     // Сборка — в воркере; старые мосты остаются на экране, пока не придут новые
+    this.onBusy?.(true);
     const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
     void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas, partitionDebug).then((data) => {
-      if (this.signature !== signature || !this.enabled) return; // за это время набор путей сменился
+      if (!this.enabled) return this.onBusy?.(false);
+      if (this.signature !== signature) return; // за это время набор путей сменился — ждём новую сборку
       timed('дороги: сборка (воркер)', () => this.install(ways, areas, data, origin, m, !!terrain), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
+      this.onBusy?.(false);
     });
   }
 

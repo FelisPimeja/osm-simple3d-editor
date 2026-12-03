@@ -16,7 +16,7 @@ import { TREE_STRIDE, TreeField } from '../render/tree-scatter';
 import { parseBarriers, type BarrierWay } from '../osm/barriers';
 import { modelObjectKey, parseModelNodes, type ModelNode } from '../osm/model-nodes';
 import { toWire, type Wire } from '../osm/wire';
-import { parsePassages, parseRoads, type PassageWay, type RoadWay } from '../osm/roads';
+import { parsePassages, parseRoadAreas, parseRoads, type PassageWay, type RoadArea, type RoadWay } from '../osm/roads';
 import { frameDeadline } from '../render/frame-budget';
 
 export const OVERPASS_TILE_ZOOM = GRID_ZOOM;
@@ -38,7 +38,7 @@ type Entry =
   | { state: 'lookup' } // ищем в IndexedDB
   | { state: 'queued' } // в IndexedDB нет, ждёт свободного слота запроса к API
   | { state: 'loading'; abort: AbortController }
-  | { state: 'ready'; features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; wire?: Wire; fetchedAt: number; via?: TileVia; refreshing?: AbortController; refreshAfter?: number; partial?: boolean }
+  | { state: 'ready'; features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; roadAreas?: RoadArea[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; wire?: Wire; fetchedAt: number; via?: TileVia; refreshing?: AbortController; refreshAfter?: number; partial?: boolean }
   | { state: 'error'; retryAt: number; attempts: number };
 
 /**
@@ -232,6 +232,13 @@ export class OverpassTiles {
     const out: RoadWay[] = [];
     for (const k of this.wanted) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roads) out.push(...e.roads); }
     return out.filter((f) => this.visible(f));
+  }
+
+  /** Площади покрытия дорог показанных тайлов (на границе — по разу от каждого тайла). */
+  roadAreas(): RoadArea[] {
+    const out: RoadArea[] = [];
+    for (const k of this.wanted) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roadAreas) out.push(...e.roadAreas); }
+    return out;
   }
 
   /**
@@ -632,9 +639,9 @@ export class OverpassTiles {
     try {
       if (!this.source) throw new Error('источник данных не задан');
       if (this.source.josm) {
-        const { features, groups, indoor, trees, roads, passages, barriers, modelNodes } = josmTile(await josmParsed(), tileBbox(key));
+        const { features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes } = josmTile(await josmParsed(), tileBbox(key));
         if (abort.signal.aborted) throw new DOMException('aborted', 'AbortError');
-        this.cache.set(key, { state: 'ready', features, groups, indoor, trees, roads, passages, barriers, modelNodes, fetchedAt: Date.now() });
+        this.cache.set(key, { state: 'ready', features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes, fetchedAt: Date.now() });
         this.reloading.delete(key);
         this.reloadFailed.delete(key);
         this.evict();
@@ -700,6 +707,7 @@ export class OverpassTiles {
       trees.woodRels = woodRels.filter((id) => !trees.woods.some((w) => w.key === `relation/${id}`));
       // Без дорог в запросе — undefined, а не []: при включении галок тайл перекачается (isStale)
       const roads = via === 'overpass' && !withRoads ? undefined : timed('тайлы: дороги', () => parseRoads(elements), (r) => `${key}, ${r.length} путей`);
+      const roadAreas = roads && parseRoadAreas(elements);
       const passages = parsePassages(elements);
       const barriers = parseBarriers(elements);
       const modelNodes = parseModelNodes(elements);
@@ -707,11 +715,11 @@ export class OverpassTiles {
       const fetchedAt = this.behindUploads(elements) ? 0 : Date.now();
       // Каркас OSM (отладочный слой) — только при локальном запуске: в кеше это ещё столько же места
       const wire = import.meta.env.DEV ? toWire(elements) : undefined;
-      this.cache.set(key, { state: 'ready', features, groups, indoor, trees, roads, passages, barriers, modelNodes, wire, fetchedAt, via });
+      this.cache.set(key, { state: 'ready', features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes, wire, fetchedAt, via });
       this.lastApiError = undefined;
       this.reloading.delete(key);
       this.reloadFailed.delete(key);
-      void this.store.put(key, { features, groups, indoor, trees, roads, passages, barriers, modelNodes, wire, fetchedAt, via });
+      void this.store.put(key, { features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes, wire, fetchedAt, via });
       this.stored.add(key);
       this.evict();
       this.tileReady(key);
@@ -1218,11 +1226,11 @@ export class OverpassTiles {
 }
 
 /** Разобранный слой JOSM — один на все тайлы (разбор заново, только когда слой перезапрошен). */
-type JosmParsed = ReturnType<typeof parseBuildings> & { trees: TreeData; roads: RoadWay[]; passages: PassageWay[]; barriers: BarrierWay[]; modelNodes: ModelNode[] };
+type JosmParsed = ReturnType<typeof parseBuildings> & { trees: TreeData; roads: RoadWay[]; roadAreas: RoadArea[]; passages: PassageWay[]; barriers: BarrierWay[]; modelNodes: ModelNode[] };
 let josmCache: { elements: OsmElement[]; parsed: JosmParsed } | undefined;
 async function josmParsed() {
   const { elements } = await josmLayer();
-  if (josmCache?.elements !== elements) josmCache = { elements, parsed: { ...timed('JOSM: разбор слоя', () => parseBuildings(elements), (r) => `${r.features.length} зданий`), trees: parseTrees(elements), roads: parseRoads(elements), passages: parsePassages(elements), barriers: parseBarriers(elements), modelNodes: parseModelNodes(elements) } };
+  if (josmCache?.elements !== elements) josmCache = { elements, parsed: { ...timed('JOSM: разбор слоя', () => parseBuildings(elements), (r) => `${r.features.length} зданий`), trees: parseTrees(elements), roads: parseRoads(elements), roadAreas: parseRoadAreas(elements), passages: parsePassages(elements), barriers: parseBarriers(elements), modelNodes: parseModelNodes(elements) } };
   return josmCache.parsed;
 }
 
@@ -1240,6 +1248,7 @@ function josmTile(all: JosmParsed, [w, s, e, n]: Bbox) {
     indoor: all.indoor.filter((f) => hits(f.polygons, f.point)),
     trees: all.trees, // свои деревья тайл отбирает сам (по положению), леса — по bbox
     roads: all.roads.filter((r) => r.coords.some(([x, y]) => x >= w && x <= e && y >= s && y <= n)),
+    roadAreas: all.roadAreas.filter((a) => a.polygons.some((p) => p.outer.some(([x, y]) => x >= w && x <= e && y >= s && y <= n))),
     passages: all.passages.filter((r) => r.coords.some(([x, y]) => x >= w && x <= e && y >= s && y <= n)),
     barriers: all.barriers.filter((r) => r.coords.some(([x, y]) => x >= w && x <= e && y >= s && y <= n)),
     modelNodes: all.modelNodes.filter(({ p: [x, y] }) => x >= w && x <= e && y >= s && y <= n),

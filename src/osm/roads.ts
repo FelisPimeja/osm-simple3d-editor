@@ -1,5 +1,5 @@
 import type { OsmElement, OsmNode, OsmWay } from './api';
-import type { LonLat } from './model';
+import { joinRings, pointInRing, type LonLat } from './model';
 import { parseLength } from './heights';
 
 /**
@@ -234,4 +234,85 @@ export function passageHeight(tags: Record<string, string>): number | undefined 
   const rail = tags.railway && RAIL_PASSAGE[tags.railway];
   if (!rail) return;
   return tags.railway === 'rail' && tags.electrified === 'no' ? 5.5 : rail.height;
+}
+
+/**
+ * Площадь дорожного покрытия (слой дорог): контуры проезжей части (area:highway), пешеходные площади и площадки,
+ * платформы, наземные парковки, аэродромные покрытия. island — островок безопасности: вырез в покрытии.
+ */
+export interface RoadArea {
+  id: number;
+  type: 'way' | 'relation';
+  tags: Record<string, string>;
+  kind: RoadAreaKind;
+  polygons: { outer: LonLat[]; inners: LonLat[][] }[];
+}
+export type RoadAreaKind = 'carriageway' | 'pedestrian' | 'parking' | 'platform' | 'aeroway' | 'island';
+
+const AREA_HIGHWAY_PATHS = new Set(['footway', 'pedestrian', 'cycleway', 'path', 'steps', 'bridleway', 'footway;cycleway']);
+const PARKING_SMALL = new Set(['parking_space', 'bicycle_parking', 'motorcycle_parking']);
+
+/**
+ * Вид площади покрытия по тегам; undefined — не площадь покрытия. closed — путь замкнут (у отношений — всегда):
+ * платформы и аэродромные полосы бывают и линиями. Не на земле (мост, тоннель, layer ≠ 0, под землёй, в здании) —
+ * пока не рисуем.
+ */
+export function roadAreaKind(tags: Record<string, string> | undefined, closed = true): RoadAreaKind | undefined {
+  if (!tags || !closed) return;
+  if (tags.building || (tags.indoor && tags.indoor !== 'no') || tags.location === 'underground' || tags.location === 'rooftop') return;
+  if (isBridge(tags) || isTunnel(tags) || (Number.parseFloat(tags.layer ?? '0') || 0) !== 0) return;
+  const ah = tags['area:highway'];
+  if (ah) return ah === 'traffic_island' ? 'island' : AREA_HIGHWAY_PATHS.has(ah) ? 'pedestrian' : 'carriageway';
+  const h = tags.highway;
+  if (h === 'platform') return 'platform';
+  if (tags.area === 'yes' && (h === 'pedestrian' || h === 'footway' || h === 'track' || h === 'service')) return h === 'pedestrian' || h === 'footway' ? 'pedestrian' : 'carriageway';
+  if (tags.place === 'square') return 'pedestrian';
+  if (tags.public_transport === 'platform' || tags.railway === 'platform') return 'platform';
+  if (tags.amenity === 'parking') return !tags.parking || tags.parking === 'surface' || tags.parking === 'lane' || tags.parking === 'street_side' ? 'parking' : undefined;
+  if (PARKING_SMALL.has(tags.amenity)) return 'parking';
+  if (tags.aeroway === 'apron' || ((tags.aeroway === 'runway' || tags.aeroway === 'taxiway') && tags.area === 'yes')) return 'aeroway';
+}
+
+/** Площади покрытия из ответа /map: замкнутые пути и мультиполигоны (неполные — пропускаем). */
+export function parseRoadAreas(elements: OsmElement[]): RoadArea[] {
+  const nodes = new Map<number, OsmNode>();
+  const ways = new Map<number, OsmWay>();
+  for (const e of elements) { if (e.type === 'node') nodes.set(e.id, e); else if (e.type === 'way') ways.set(e.id, e); }
+  const ring = (ids: number[]): LonLat[] | undefined => {
+    const out: LonLat[] = [];
+    for (const id of ids) { const n = nodes.get(id); if (!n) return; out.push([n.lon, n.lat]); }
+    return out.length >= 4 ? out : undefined;
+  };
+  const out: RoadArea[] = [];
+  for (const w of ways.values()) {
+    const closed = w.nodes.length >= 4 && w.nodes[0] === w.nodes[w.nodes.length - 1];
+    const kind = roadAreaKind(w.tags, closed);
+    if (!kind) continue;
+    const outer = ring(w.nodes);
+    if (outer) out.push({ id: w.id, type: 'way', tags: w.tags!, kind, polygons: [{ outer, inners: [] }] });
+  }
+  for (const r of elements) {
+    if (r.type !== 'relation' || r.tags?.type !== 'multipolygon') continue;
+    const kind = roadAreaKind(r.tags);
+    if (!kind) continue;
+    const segs = { outer: [] as number[][], inner: [] as number[][] };
+    let incomplete = false;
+    for (const m of r.members) {
+      if (m.type !== 'way') continue;
+      const w = ways.get(m.ref);
+      if (!w) { incomplete = true; break; }
+      (m.role === 'inner' ? segs.inner : segs.outer).push(w.nodes);
+    }
+    const outers = incomplete ? null : joinRings(segs.outer), inners = incomplete ? null : joinRings(segs.inner);
+    if (!outers || !inners) continue;
+    const polygons: RoadArea['polygons'] = [];
+    for (const ids of outers) { const o = ring(ids); if (o) polygons.push({ outer: o, inners: [] }); }
+    for (const ids of inners) {
+      const inner = ring(ids);
+      const p = inner && polygons.find((q) => pointInRing(inner[0], q.outer));
+      if (p) p.inners.push(inner!);
+    }
+    if (polygons.length) out.push({ id: r.id, type: 'relation', tags: r.tags, kind, polygons });
+  }
+  return out;
 }

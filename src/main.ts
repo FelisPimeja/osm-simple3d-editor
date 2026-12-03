@@ -1022,8 +1022,8 @@ function sessionKind(f: Feature3D): Feature3D {
 }
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
 // Коридоры поменялись — тайлы рельефа по новому адресу (с версией коридоров)
-roadsLayer.onCorridors = (c) => {
-  if (!setRoadCorridors(c)) return;
+roadsLayer.onCorridors = (c, tris) => {
+  if (!setRoadCorridors(c, tris)) return;
   map.getSource<maplibregl.RasterDEMTileSource>(DEM_SOURCE)?.setTiles([roadDemUrl()]);
 };
 // В режиме здания карта вокруг убрана — мосты и тоннели тоже
@@ -2849,7 +2849,7 @@ function scheduleRoads() {
       const h = computeHeights(f.tags);
       return { rings: f.polygons.map((p) => p.outer), min: h.min, top: h.top };
     });
-    roadsLayer.setRoads(overpass.roads(), obstacles);
+    roadsLayer.setRoads(overpass.roads(), obstacles, overpass.roadAreas());
   }, 300);
 }
 applyGraphics();

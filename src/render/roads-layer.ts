@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { lit, toneMapping } from './look';
 import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MlMap } from 'maplibre-gl';
 import type { LonLat } from '../osm/model';
-import { isBridge, isTunnel, nearElevated, roadLevel, type RoadWay } from '../osm/roads';
+import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWay } from '../osm/roads';
 import { timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
@@ -101,11 +101,11 @@ let nextJob = 1;
 const jobs = new Map<number, (data: RoadMeshData) => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
-function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain?: TerrainGrid): Promise<RoadMeshData> {
+function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[]): Promise<RoadMeshData> {
   const local = () => buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
-  }, obstacles, ground, terrain);
+  }, obstacles, ground, terrain, areas);
   if (typeof Worker === 'undefined') return Promise.resolve(local());
   if (!worker) {
     worker = new Worker(new URL('./road-geometry-worker.ts', import.meta.url), { type: 'module' });
@@ -123,7 +123,7 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
   const id = nextJob++;
   return new Promise((resolve) => {
     jobs.set(id, resolve);
-    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain });
+    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain, areas });
   });
 }
 
@@ -154,7 +154,7 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Полосы поднятого полотна в координатах Меркатора: ax, ay, bx, by, полуширина — для вырубки деревьев. */
   treeCuts: Float64Array = new Float64Array(0);
   /** Коридоры дорог на рельефе (Меркатор, см. road-terrain) — для выравнивания рельефа; пусто — не выравнивать. */
-  onCorridors?: (c: Float64Array) => void;
+  onCorridors?: (c: Float64Array, tris: Float64Array) => void;
   /** Вызывается, когда собрана новая сеть (например, чтобы вырубить деревья под мостами). */
   onBuilt?: () => void;
   /** Скрыт ли слой сейчас (например, в режиме здания карта убрана): не рисуется и не кликается. */
@@ -326,7 +326,7 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   /** Пути всех показанных тайлов (с повторами — пути на границе приходят в обоих). */
-  setRoads(all: RoadWay[], obstacles: Obstacle[] = []) {
+  setRoads(all: RoadWay[], obstacles: Obstacle[] = [], allAreas: RoadArea[] = []) {
     if (!this.enabled) return;
     const byId = new Map<string, RoadWay>();
     for (const w of all) {
@@ -339,7 +339,11 @@ export class RoadsLayer implements CustomLayerInterface {
     // Без слоя дорог — только неплоские пути и подходы к ним
     const ways = this.ground ? [...byId.values()] : nearElevated([...byId.values()]);
     const keys = ways.map((w) => w.id).sort((a, b) => a - b);
-    const signature = `${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',');
+    // Площади покрытия — только со слоем дорог (по разу: на границе тайлов приходят из обоих)
+    const areaById = new Map<string, RoadArea>();
+    if (this.ground) for (const a of allAreas) areaById.set(`${a.type}/${a.id}`, a);
+    const areas = [...areaById.values()];
+    const signature = `${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
     if (signature === this.signature) return;
     this.signature = signature;
     if (!ways.length) { this.clearMeshes(); this.onBuilt?.(); return; }
@@ -350,7 +354,7 @@ export class RoadsLayer implements CustomLayerInterface {
     const started = performance.now();
     // Сборка — в воркере; старые мосты остаются на экране, пока не придут новые
     const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
-    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain).then((data) => {
+    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas).then((data) => {
       if (this.signature !== signature || !this.enabled) return; // за это время набор путей сменился
       timed('дороги: сборка (воркер)', () => this.install(ways, data, origin, m, !!terrain), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
     });
@@ -372,7 +376,9 @@ export class RoadsLayer implements CustomLayerInterface {
       merc[i + 3] = origin.x + c[i + 3] * m; merc[i + 4] = origin.y - c[i + 4] * m; merc[i + 5] = c[i + 5];
       merc[i + 6] = c[i + 6] * m;
     }
-    this.onCorridors?.(merc);
+    const t = data.areaTris, tris = new Float64Array(t.length);
+    for (let i = 0; i < t.length; i += 3) { tris[i] = origin.x + t[i] * m; tris[i + 1] = origin.y - t[i + 1] * m; tris[i + 2] = t[i + 2]; }
+    this.onCorridors?.(merc, tris);
     this.parts = [data.solid, data.glass, data.ground];
     for (const [part, material, order] of [[data.solid, SOLID, 0], [data.glass, GLASS, 1], [data.ground, GROUND, 2]] as const) {
       if (!part.positions.length) continue;
@@ -418,6 +424,7 @@ export class RoadsLayer implements CustomLayerInterface {
     for (const part of this.parts) {
       const pos = part.positions;
       for (let i = 0, t = 0; i < pos.length; i += 9, t++) {
+        if (part.ways[t] < 0) continue; // площадь покрытия — не путь
         a.fromArray(pos, i); b.fromArray(pos, i + 3); c.fromArray(pos, i + 6);
         if (!ray.intersectTriangle(a, b, c, false, hit)) continue;
         const dist = hit.distanceTo(ray.origin);
@@ -437,7 +444,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   clear() {
     this.clearMeshes();
-    this.onCorridors?.(new Float64Array(0));
+    this.onCorridors?.(new Float64Array(0), new Float64Array(0));
     this.signature = '';
   }
 

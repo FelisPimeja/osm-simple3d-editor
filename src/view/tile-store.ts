@@ -2,7 +2,7 @@ import type { Wire } from '../osm/wire';
 import { recordMs } from '../perf';
 import type { BuildingGroup, Feature3D, IndoorFeature } from '../osm/model';
 import type { TreeData } from '../osm/trees';
-import type { PassageWay, RoadWay } from '../osm/roads';
+import type { PassageWay, RoadArea, RoadWay } from '../osm/roads';
 import type { BarrierWay } from '../osm/barriers';
 import type { ModelNode } from '../osm/model-nodes';
 
@@ -27,20 +27,21 @@ const STORE = 'overpass-tiles';
 // 21 — в modelNodes и пути/отношения с 3dmr, не здания (крепость, мост); записи 20 обновляются в фоне
 // 26 — арки без highway (tunnel=building_passage, как их создаёт редактор); записи 25 показываются и обновляются в фоне
 // 27 — у деревьев подъём min_height (lift); записи 26 показываются и обновляются в фоне
+// 29 — площади покрытия дорог (roadAreas); записи 28 показываются и обновляются в фоне
 // 28 — все дороги (слой дорог), а не только мосты, тоннели и подходы; записи 27 показываются и обновляются в фоне
-const FORMAT = 28;
+const FORMAT = 29;
 /** Роль члена, которая неизвестна (кеш старого формата): при отправке сверяемся с сервером только по type/ref. */
 export const UNKNOWN_ROLE = '?';
 /** Сколько тайлов хранить; при превышении удаляются самые старые. */
 const MAX_TILES = 300;
 
-interface TileRecord { key: string; format: number; fetchedAt: number; features: Feature3D[]; groups: BuildingGroup[]; indoor?: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; via?: TileVia; wire?: Wire }
+interface TileRecord { key: string; format: number; fetchedAt: number; features: Feature3D[]; groups: BuildingGroup[]; indoor?: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; roadAreas?: RoadArea[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; via?: TileVia; wire?: Wire }
 
 /** Откуда пришли данные тайла: OSM API (overpass — старые записи кеша, когда данные брались из Overpass). */
 export type TileVia = 'overpass' | 'api';
 
 /** roads — нет у записей до формата 9. */
-export interface StoredTile { features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; fetchedAt: number; via?: TileVia; wire?: Wire }
+export interface StoredTile { features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; roadAreas?: RoadArea[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; fetchedAt: number; via?: TileVia; wire?: Wire }
 
 /**
  * Постоянный кеш тайлов (данные OSM API) в IndexedDB.
@@ -75,8 +76,8 @@ export class TileStore {
 
   async get(key: string): Promise<StoredTile | undefined> {
     const rec = await this.request<TileRecord | undefined>('readonly', (s) => s.get(key), 'тайлы: запрос к IndexedDB');
-    if (rec?.format === FORMAT) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: rec.fetchedAt, via: rec.via, wire: rec.wire };
-    if (rec?.format === 27 || rec?.format === 26 || rec?.format === 25 || rec?.format === 24 || rec?.format === 23 || rec?.format === 22 || rec?.format === 21 || rec?.format === 20) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: 0, via: rec.via };
+    if (rec?.format === FORMAT) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, roadAreas: rec.roadAreas, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: rec.fetchedAt, via: rec.via, wire: rec.wire };
+    if (rec?.format === 28 || rec?.format === 27 || rec?.format === 26 || rec?.format === 25 || rec?.format === 24 || rec?.format === 23 || rec?.format === 22 || rec?.format === 21 || rec?.format === 20) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: 0, via: rec.via };
     if (rec?.format === 19) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, fetchedAt: 0, via: rec.via };
     if (rec?.format === 18) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, fetchedAt: 0, via: rec.via };
     if (rec?.format === 17) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, fetchedAt: 0, via: rec.via };
@@ -99,8 +100,8 @@ export class TileStore {
     return undefined;
   }
 
-  async put(key: string, { features, groups, indoor, trees, roads, passages, barriers, modelNodes, fetchedAt, via, wire }: StoredTile) {
-    const rec: TileRecord = { key, format: FORMAT, fetchedAt, features, groups, indoor, trees, roads, passages, barriers, modelNodes, via, ...(wire && { wire }) };
+  async put(key: string, { features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes, fetchedAt, via, wire }: StoredTile) {
+    const rec: TileRecord = { key, format: FORMAT, fetchedAt, features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes, via, ...(wire && { wire }) };
     const ok = await this.request('readwrite', (s) => s.put(rec));
     if (ok === undefined) {
       // Скорее всего, квота: освобождаем половину и пробуем ещё раз

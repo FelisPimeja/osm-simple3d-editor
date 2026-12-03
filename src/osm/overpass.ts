@@ -25,7 +25,11 @@ export const overpassFree = () => !active && Date.now() >= coolUntil;
  */
 export async function fetchOverpassTile([w, s, e, n]: Bbox, signal: AbortSignal, roads = false): Promise<OsmElement[]> {
   const b = `${s},${w},${n},${e}`;
-  const roadSets = roads ? `\n  way["highway"](${b}); way["railway"~"^(${[...RAILWAYS].join('|')})$"](${b});` : '';
+  const roadSets = roads ? `\n  way["highway"](${b}); way["railway"~"^(${[...RAILWAYS].join('|')})$"](${b});`
+    // Площади покрытия (слой дорог): контуры проезжей части, площади, платформы, наземные парковки, аэродромы
+    + `\n  way["area:highway"](${b}); relation["area:highway"](${b}); relation["highway"]["type"="multipolygon"](${b});`
+    + ` way["place"="square"](${b}); relation["place"="square"](${b}); way["public_transport"="platform"](${b}); relation["public_transport"="platform"](${b}); way["railway"="platform"](${b});`
+    + ` way["amenity"~"^(parking|parking_space|bicycle_parking|motorcycle_parking)$"](${b}); relation["amenity"="parking"](${b}); way["aeroway"~"^(apron|runway|taxiway)$"](${b}); relation["aeroway"="apron"](${b});` : '';
   const query = `[out:json][timeout:25];
 (
   way["building"](${b}); way["building:part"](${b});

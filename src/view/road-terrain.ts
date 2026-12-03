@@ -34,13 +34,16 @@ const SINK_M = 0.15;
 
 /** Коридоры в координатах Меркатора: x1, y1, z1 (м), x2, y2, z2, полуширина (ед. Меркатора) на отрезок. */
 let corridors: Float64Array = new Float64Array(0);
+/** Треугольники площадей покрытия (Меркатор): x, y, z (м) по три вершины — полотно площади. */
+let areaTris: Float64Array = new Float64Array(0);
 let version = 0;
 
 /** Задать коридоры (пустой массив — рельеф как у источника). Возвращает true, если что-то поменялось. */
-export function setRoadCorridors(c: Float64Array): boolean {
-  if (!c.length && !corridors.length) return false;
-  if (c.length === corridors.length && c.every((v, i) => v === corridors[i])) return false;
+export function setRoadCorridors(c: Float64Array, tris: Float64Array = new Float64Array(0)): boolean {
+  const same = (a: Float64Array, b: Float64Array) => a.length === b.length && a.every((v, i) => v === b[i]);
+  if (same(c, corridors) && same(tris, areaTris)) return false;
   corridors = c;
+  areaTris = tris;
   version++;
   return true;
 }
@@ -64,7 +67,7 @@ const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** Высоты тайла с выровненными дорогами (копия; без коридоров в тайле — исходные). */
 function levelled(h: Float32Array, z: number, x: number, y: number): Float32Array {
-  if (z < MIN_ZOOM || !corridors.length) return h;
+  if (z < MIN_ZOOM || (!corridors.length && !areaTris.length)) return h;
   const n = 2 ** z, size = 1 / n, tx0 = x * size, ty0 = y * size;
   // Метр в единицах Меркатора на широте середины тайла
   const lat = Math.atan(Math.sinh(Math.PI * (1 - 2 * (ty0 + size / 2)))), metre = 1 / (40075016.686 * Math.cos(lat));
@@ -95,6 +98,28 @@ function levelled(h: Float32Array, z: number, x: number, y: number): Float32Arra
         if (w <= 0) continue;
         // Несколько коридоров над пикселем: берём сильнейший, при равенстве (оба полотно) — ниже (перекрёсток в выемке)
         if (w > weight[idx] || (w === weight[idx] && zt < target[idx])) { weight[idx] = w; target[idx] = zt; }
+      }
+    }
+  }
+  // Площади покрытия: пиксели внутри треугольника — на его плоскость (края и откос — коридорами по контуру)
+  for (let k = 0; k < areaTris.length; k += 9) {
+    const ax = areaTris[k], ay = areaTris[k + 1], az = areaTris[k + 2], bx = areaTris[k + 3], by = areaTris[k + 4], bz = areaTris[k + 5];
+    const cx = areaTris[k + 6], cy = areaTris[k + 7], cz = areaTris[k + 8];
+    const i0 = Math.max(0, Math.floor((Math.min(ax, bx, cx) - tx0) / px)), i1 = Math.min(DEM_SIZE - 1, Math.floor((Math.max(ax, bx, cx) - tx0) / px));
+    const j0 = Math.max(0, Math.floor((Math.min(ay, by, cy) - ty0) / px)), j1 = Math.min(DEM_SIZE - 1, Math.floor((Math.max(ay, by, cy) - ty0) / px));
+    if (i0 > i1 || j0 > j1) continue;
+    const den = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy);
+    if (Math.abs(den) < 1e-30) continue;
+    weight ??= new Float32Array(DEM_SIZE * DEM_SIZE);
+    target ??= new Float32Array(DEM_SIZE * DEM_SIZE);
+    for (let j = j0; j <= j1; j++) {
+      const qy = ty0 + (j + 0.5) * px;
+      for (let i = i0; i <= i1; i++) {
+        const qx = tx0 + (i + 0.5) * px;
+        const l1 = ((by - cy) * (qx - cx) + (cx - bx) * (qy - cy)) / den, l2 = ((cy - ay) * (qx - cx) + (ax - cx) * (qy - cy)) / den, l3 = 1 - l1 - l2;
+        if (l1 < 0 || l2 < 0 || l3 < 0) continue;
+        const zt = l1 * az + l2 * bz + l3 * cz - SINK_M, idx = j * DEM_SIZE + i;
+        if (1 > weight[idx] || zt < target[idx]) { weight[idx] = 1; target[idx] = zt; }
       }
     }
   }

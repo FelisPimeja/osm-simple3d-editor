@@ -1,5 +1,7 @@
 import { looseLength } from '../osm/heights';
-import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, type RoadWay } from '../osm/roads';
+import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, type RoadArea, type RoadAreaKind, type RoadWay } from '../osm/roads';
+import { ShapeUtils, Vector2 } from 'three';
+import polygonClipping, { type Polygon as ClipPolygon } from 'polygon-clipping';
 import { pointInRing, type LonLat } from '../osm/model';
 
 /**
@@ -218,6 +220,8 @@ export interface RoadMeshData {
    * (локальные м, z — отметка профиля), полуширина. Мосты и тоннели — без коридора.
    */
   corridors: Float32Array;
+  /** Треугольники площадей покрытия для выравнивания рельефа: x, y, z по три вершины (локальные м, z — отметка). */
+  areaTris: Float32Array;
   /** Сколько путей нарисовано. */
   ways: number;
   /** Полосы поднятого полотна для вырубки деревьев: по 5 чисел — ax, ay, bx, by (локальные м), полуширина. */
@@ -304,12 +308,22 @@ const GROUND_ROAD_Z = 0.08;
 const GROUND_PATH_Z = 0.05;
 /** Сторон многоугольника заплатки на перекрёстке. */
 const JUNCTION_SIDES = 12;
+/** Площади покрытия: над рельефом (или основанием дороги рядом), м, и цвет. Контур проезжей части — над лентами. */
+const AREA_STYLE: Record<Exclude<RoadAreaKind, 'island'>, { z: number; colour: number }> = {
+  carriageway: { z: 0.1, colour: 0x6f7378 },
+  pedestrian: { z: 0.04, colour: 0xc9bea9 },
+  parking: { z: 0.03, colour: 0x8a8e93 },
+  platform: { z: 0.25, colour: 0xbdb6a8 },
+  aeroway: { z: 0.03, colour: 0x7a7e83 },
+};
+/** Вершина площади ближе этого к краю ленты дороги берёт отметку её основания, м (иначе — рельеф под собой). */
+const AREA_SNAP_M = 6;
 
 /**
  * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
  * плоские ленты по ширине (width → lanes → класс), стыки в узлах — miter, на перекрёстках — заплатка.
  */
-export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid): RoadMeshData {
+export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = []): RoadMeshData {
   // --- Граф: узлы OSM общие для путей, промежуточные точки сгущения — свои у каждого отрезка
   const xs: number[] = [], ys: number[] = [];
   const vertexOf = new Map<number, number>();
@@ -1247,7 +1261,70 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     lift(glass, glassW);
   }
 
-  const corridors: number[] = [];
+  // --- Площади покрытия (слой дорог): треугольники с вырезами (островки безопасности вычитаются); отметка вершины —
+  // основание дороги рядом (стык с лентой без ступеньки), иначе рельеф. Рельеф под ними выравнивается по тем же
+  // треугольникам, края — коридорами нулевой ширины (обочина и откос)
+  const areaTris: number[] = [];
+  const areaEdges: number[] = [];
+  if (ground && areas.length) {
+    const flatAreas = areas.filter((a) => a.kind !== 'island');
+    const toRing = (ring: LonLat[]) => ring.map(toLocal);
+    const islands = areas.filter((a) => a.kind === 'island').flatMap((a) => a.polygons.map((p) => [toRing(p.outer), ...p.inners.map(toRing)] as ClipPolygon));
+    const islandBox = islands.map((pol) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pol[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
+    const zAt = (x: number, y: number): number => {
+      if (!terrain) return 0;
+      const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
+      let best = Infinity, z = NaN;
+      for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) {
+        const e = edges[ei], tg = ways[e.way].tags;
+        if (isBridge(tg) || isTunnel(tg) || isRailTags(tg)) continue;
+        const dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
+        const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
+        const d = Math.hypot(x - xs[e.a] - tt * dx, y - ys[e.a] - tt * dy) - widths[e.way] / 2;
+        if (d < best) { best = d; z = base[e.a] + (base[e.b] - base[e.a]) * tt; }
+      }
+      return best <= AREA_SNAP_M ? z : terrainAt(terrain, x, y);
+    };
+    for (const a of flatAreas) {
+      const st = AREA_STYLE[a.kind as Exclude<RoadAreaKind, 'island'>];
+      const c = hex(st.colour);
+      for (const poly of a.polygons) {
+        let shape: ClipPolygon[] = [[toRing(poly.outer), ...poly.inners.map(toRing)]];
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [x, y] of shape[0][0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        const cut = islands.filter((_, i) => islandBox[i][0] <= x1 && islandBox[i][2] >= x0 && islandBox[i][1] <= y1 && islandBox[i][3] >= y0);
+        if (cut.length) { try { shape = polygonClipping.difference(shape, ...cut); } catch { /* самопересечение — без вырезов */ } }
+        for (const [outerR, ...holesR] of shape) {
+          const strip = (r: [number, number][]) => (r.length > 1 && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1] ? r.slice(0, -1) : r);
+          const outer = strip(outerR as [number, number][]), holes = holesR.map((h) => strip(h as [number, number][]));
+          if (outer.length < 3) continue;
+          const all = [outer, ...holes];
+          const zs = all.map((ring) => ring.map(([x, y]) => zAt(x, y)));
+          let tris: number[][];
+          try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
+          const flatPts = all.flat(), flatZ = zs.flat();
+          for (const t of tris) {
+            // Нормаль вверх: порядок вершин против часовой сверху
+            const [i0, i1, i2] = t;
+            const ccw = (flatPts[i1][0] - flatPts[i0][0]) * (flatPts[i2][1] - flatPts[i0][1]) - (flatPts[i1][1] - flatPts[i0][1]) * (flatPts[i2][0] - flatPts[i0][0]) > 0;
+            const order = ccw ? [i0, i1, i2] : [i0, i2, i1];
+            for (const k of order) {
+              groundP.push(flatPts[k][0], flatPts[k][1], flatZ[k] + st.z);
+              groundC.push(...c);
+              if (terrain) areaTris.push(flatPts[k][0], flatPts[k][1], flatZ[k]);
+            }
+            groundW.push(-1);
+          }
+          if (terrain) all.forEach((ring, ri) => ring.forEach((p, k) => {
+            const q = ring[(k + 1) % ring.length];
+            areaEdges.push(p[0], p[1], zs[ri][k], q[0], q[1], zs[ri][(k + 1) % ring.length], 0);
+          }));
+        }
+      }
+    }
+  }
+
+  const corridors: number[] = [...areaEdges];
   if (terrain && ground) edges.forEach((e, ei) => {
     const tg = ways[e.way].tags;
     if (isBridge(tg) || isTunnel(tg)) return;
@@ -1256,6 +1333,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   return {
     corridors: new Float32Array(corridors),
+    areaTris: new Float32Array(areaTris),
     solid: { positions: new Float32Array(solid), colors: new Float32Array(solidC), ways: new Int32Array(solidW) },
     glass: { positions: new Float32Array(glass), colors: new Float32Array(glassC), ways: new Int32Array(glassW) },
     ground: { positions: new Float32Array(groundP), colors: new Float32Array(groundC), ways: new Int32Array(groundW) },

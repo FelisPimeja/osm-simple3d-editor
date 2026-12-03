@@ -67,7 +67,7 @@ import * as THREE from 'three';
 import { inheritedTags, inheritedValue } from './osm/inherit';
 import { TileBorders } from './view/tile-borders';
 import { OsmWire } from './view/osm-wire';
-import { RoadsLayer } from './render/roads-layer';
+import { RoadsLayer, type RoadPick } from './render/roads-layer';
 import { BarriersLayer } from './render/barriers-layer';
 import { placeCombo } from './edit/combo-place';
 import { ModelPins } from './view/model-pins';
@@ -75,7 +75,7 @@ import { modelObjectKey } from './osm/model-nodes';
 import { DMR, LICENSES, modelIdOf, ModelsLayer, type ModelPlacement } from './render/models-layer';
 import { barrierShape, gateWidth, isBarrierTags, isGateTags, type BarrierGate, type BarrierWay } from './osm/barriers';
 import { isWood, ringsFromMembers, rowFromWay, treeFromNode, woodFromRings, woodFromWay, type TreePoint, type TreeRow, type WoodArea, type WoodMember } from './osm/trees';
-import { isBridge, isRailTags, isTunnel, PASSAGE_HEIGHT, passageHeight, passageWidth, roadLevel, type PassageWay, type RoadWay } from './osm/roads';
+import { isBridge, isRailTags, isTunnel, PASSAGE_HEIGHT, passageHeight, passageWidth, roadLevel, type PassageWay, type RoadAreaKind, type RoadWay } from './osm/roads';
 import { indoorLevelInfo, partLevels, withIndoorLevels, MAX_LEVEL_STEP, MIN_LEVEL_STEP, type Level, type LevelInfo } from './osm/levels';
 import { BuildingsLayer, setNodeExists, doorWings, ENTRANCE_HEIGHT, ENTRANCE_WIDTH, GARAGE_WIDTH, TOILET_DOOR_WIDTH, entranceZ, entrancePlace, levelGrid, windowOutline, windowSize, type WindowHandle, isHiddenUnderground, setGround, setInheritance, setLevelGrid, setPassages, type EntrancePlace, type GraphicsOptions, type IndoorItem, type ContextPlan, type EscalatorItem, type StairsRails, type RenderedFeature, type SnapHit, type SnapKind } from './render/buildings-layer';
 import { CONTRAST, setContrastValues } from './render/look';
@@ -3454,8 +3454,8 @@ map.on('click', (e) => {
   if (road) {
     const hit = key ? overpassLayer.pickHit(e.point) : undefined;
     if (!hit || road.depth < roadsLayer.depthOf(hit.lngLat, hit.altitude)) {
-      if (reclick && roadSelection.length === 1 && roadSelection[0].id === road.way.id) { select(undefined); clearInfo(); return; }
-      selectRoad(road.way, e.originalEvent.shiftKey); return;
+      if (reclick && roadSelection.length === 1 && roadSelection[0].key === road.item.key) { select(undefined); clearInfo(); return; }
+      selectRoad(road.item, e.originalEvent.shiftKey); return;
     }
   }
   // Shift-клик мимо объектов сохраняет выделение и текущую группу.
@@ -13723,8 +13723,8 @@ function setIndoorTags(edits: { key: string; tags: Record<string, string> }[], c
 }
 
 /** Мост, тоннель или подход к ним: теги пути в панели свойств (только просмотр). */
-/** Выделенные мосты, тоннели и подходы (Shift+клик добавляет и убирает). */
-let roadSelection: RoadWay[] = [];
+/** Выделенные пути и площади покрытия слоя дорог (Shift+клик добавляет и убирает). */
+let roadSelection: RoadPick[] = [];
 /** Выбранное отдельное дерево (ключ узла) — для снятия выбора повторным кликом. */
 let selectedTreeKey: string | undefined;
 function clearTreeSelection() { selectedTreeKey = undefined; overpassLayer.setTreeSelection(undefined); }
@@ -13740,18 +13740,24 @@ function selectTree(tree: TreePoint) {
     + `<p class="hint">${tr('только просмотр')}</p><details class="all-tags" open><summary>${tr('Все теги')}</summary>${tagTable(tree.tags ?? {})}</details>`;
 }
 
-/** Мост, тоннель или подход: теги пути в панели свойств (только просмотр). add — Shift: добавить к выделению или убрать. */
-function selectRoad(w: RoadWay, add = false) {
+/** Название площади покрытия по виду. */
+function roadAreaLabel(kind: RoadAreaKind): string {
+  return kind === 'carriageway' ? tr('Проезжая часть') : kind === 'pedestrian' ? tr('Пешеходная площадь') : kind === 'parking' ? tr('Парковка')
+    : kind === 'platform' ? tr('Платформа') : kind === 'aeroway' ? tr('Аэродромное покрытие') : tr('Островок безопасности');
+}
+
+/** Путь или площадь слоя дорог: теги в панели свойств (только просмотр). add — Shift: добавить к выделению или убрать. */
+function selectRoad(w: RoadPick, add = false) {
   const keep = add ? roadSelection : [];
   select(undefined); // сбрасывает и выделение дорог
   clearTileHighlight();
-  roadSelection = keep.some((r) => r.id === w.id) ? keep.filter((r) => r.id !== w.id) : [...keep, w];
-  roadsLayer.select(roadSelection.map((r) => r.id));
+  roadSelection = keep.some((r) => r.key === w.key) ? keep.filter((r) => r.key !== w.key) : [...keep, w];
+  roadsLayer.select(roadSelection.map((r) => r.key));
   if (!roadSelection.length) { infoEl.innerHTML = ''; return; }
   if (roadSelection.length === 1) {
-    const kind = isBridge(w.tags) ? tr('Мост') : isTunnel(w.tags) ? tr('Тоннель') : tr('Подход');
-    infoEl.innerHTML = objectHeading(`${esc(kind)}${w.tags.name ? ' ' + tr('«{name}»', { name: esc(w.tags.name) }) : w.tags.ref ? ` ${esc(w.tags.ref)}` : ''}`, `${server().web}/way/${w.id}`, `way/${w.id}`)
-      + `<p class="hint">${tr('layer {layer} · только просмотр', { layer: roadLevel(w.tags) })}</p>`
+    const kind = w.area ? roadAreaLabel(w.area.kind) : isBridge(w.tags) ? tr('Мост') : isTunnel(w.tags) ? tr('Тоннель') : gfx.roads3d ? tr('Дорога') : tr('Подход');
+    infoEl.innerHTML = objectHeading(`${esc(kind)}${w.tags.name ? ' ' + tr('«{name}»', { name: esc(w.tags.name) }) : w.tags.ref ? ` ${esc(w.tags.ref)}` : ''}`, `${server().web}/${w.key}`, w.key)
+      + `<p class="hint">${w.area ? tr('только просмотр') : tr('layer {layer} · только просмотр', { layer: roadLevel(w.tags) })}</p>`
       + `<details class="all-tags" open><summary>${tr('Все теги')}</summary>${tagTable(w.tags)}</details>`;
     return;
   }
@@ -13765,7 +13771,7 @@ function selectRoad(w: RoadWay, add = false) {
     return `<tr><td>${esc(k)}</td><td>${v}</td></tr>`;
   });
   infoEl.innerHTML = `<h2>${tr('Выбрано путей: {n}', { n: roadSelection.length })}</h2>`
-    + `<p class="hint">${roadSelection.map((r) => `<a href="${server().web}/way/${r.id}" target="_blank" rel="noopener">way/${r.id}</a>`).join(', ')} · ${tr('только просмотр')}</p>`
+    + `<p class="hint">${roadSelection.map((r) => `<a href="${server().web}/${r.key}" target="_blank" rel="noopener">${r.key}</a>`).join(', ')} · ${tr('только просмотр')}</p>`
     + `<details class="all-tags" open><summary>${tr('Все теги')}</summary><table>${rows.join('')}</table></details>`;
 }
 

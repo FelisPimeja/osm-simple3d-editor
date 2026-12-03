@@ -316,6 +316,8 @@ const AREA_STYLE: Record<Exclude<RoadAreaKind, 'island'>, { z: number; colour: n
   platform: { z: 0.25, colour: 0xbdb6a8 },
   aeroway: { z: 0.03, colour: 0x7a7e83 },
 };
+/** Боковые стенки платформ (темнее верха). */
+const PLATFORM_SIDE = 0x9a948a;
 /** Вершина площади ближе этого к краю ленты дороги берёт отметку её основания, м (иначе — рельеф под собой). */
 const AREA_SNAP_M = 6;
 
@@ -1267,7 +1269,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const areaTris: number[] = [];
   const areaEdges: number[] = [];
   if (ground && areas.length) {
-    const flatAreas = areas.filter((a) => a.kind !== 'island');
     const toRing = (ring: LonLat[]) => ring.map(toLocal);
     const islands = areas.filter((a) => a.kind === 'island').flatMap((a) => a.polygons.map((p) => [toRing(p.outer), ...p.inners.map(toRing)] as ClipPolygon));
     const islandBox = islands.map((pol) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pol[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
@@ -1285,9 +1286,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       return best <= AREA_SNAP_M ? z : terrainAt(terrain, x, y);
     };
-    for (const a of flatAreas) {
-      const st = AREA_STYLE[a.kind as Exclude<RoadAreaKind, 'island'>];
-      const c = hex(st.colour);
+    areas.forEach((a, ai) => {
+      if (a.kind === 'island') return;
+      // Треугольники площади помечены -(номер + 1): клик выбирает площадь, а не путь
+      const tag = -(ai + 1);
+      const st = AREA_STYLE[a.kind];
+      const c = hex(st.colour), side = hex(PLATFORM_SIDE);
       for (const poly of a.polygons) {
         let shape: ClipPolygon[] = [[toRing(poly.outer), ...poly.inners.map(toRing)]];
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -1313,15 +1317,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
               groundC.push(...c);
               if (terrain) areaTris.push(flatPts[k][0], flatPts[k][1], flatZ[k]);
             }
-            groundW.push(-1);
+            groundW.push(tag);
           }
+          // Платформа приподнята — боковые стенки от земли до её верха
+          if (a.kind === 'platform') all.forEach((ring, ri) => ring.forEach((p, k) => {
+            const k2 = (k + 1) % ring.length, q = ring[k2], z0 = zs[ri][k], z1 = zs[ri][k2];
+            groundP.push(p[0], p[1], z0, q[0], q[1], z1, q[0], q[1], z1 + st.z, p[0], p[1], z0, q[0], q[1], z1 + st.z, p[0], p[1], z0 + st.z);
+            for (let n = 0; n < 6; n++) groundC.push(...side);
+            groundW.push(tag, tag);
+          }));
           if (terrain) all.forEach((ring, ri) => ring.forEach((p, k) => {
             const q = ring[(k + 1) % ring.length];
             areaEdges.push(p[0], p[1], zs[ri][k], q[0], q[1], zs[ri][(k + 1) % ring.length], 0);
           }));
         }
       }
-    }
+    });
   }
 
   const corridors: number[] = [...areaEdges];

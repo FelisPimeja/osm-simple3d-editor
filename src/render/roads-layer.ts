@@ -353,9 +353,10 @@ export class RoadsLayer implements CustomLayerInterface {
     const areaById = new Map<string, RoadArea>();
     if (this.ground) for (const a of allAreas) areaById.set(`${a.type}/${a.id}`, a);
     const areas = [...areaById.values()];
-    // Разбивка поверхности дорог (в разработке): localStorage osm3d.roadPartition = '1' — включить, 'owners' — цвет по владельцу
-    let partitionDebug = 0;
-    try { const v = localStorage.getItem('osm3d.roadPartition'); partitionDebug = v === 'owners' ? 2 : v === '1' ? 1 : 0; } catch { /* без хранилища */ }
+    // Поверхность дорог — разбивкой на куски встык (по умолчанию). Отладка: localStorage osm3d.roadPartition =
+    // 'owners' — цвет по владельцу куска, '0' — прежняя сборка наложением лент и площадей
+    let partitionDebug = 1;
+    try { const v = localStorage.getItem('osm3d.roadPartition'); partitionDebug = v === 'owners' ? 2 : v === '0' ? 0 : 1; } catch { /* без хранилища */ }
     const signature = `${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
     if (signature === this.signature) return;
     this.signature = signature;

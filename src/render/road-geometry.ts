@@ -367,6 +367,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const base = new Float64Array(n);
   /** Полосы рельефа между параллельными лентами (единый поперечник): треугольники x, y, z — выравниваются по профилю. */
   const bandTris: number[] = [];
+  const bandPairs: { ei: number; f: number; ta: number; tb: number }[] = [];
   if (terrain) {
     const t = new Float64Array(n);
     for (let v = 0; v < n; v++) t[v] = terrainAt(terrain, xs[v], ys[v]);
@@ -448,13 +449,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (!moved) break;
     }
     // Рельеф между парными лентами — по профилю (четырёхугольник от отрезка до проекций его концов на соседа)
+    // Пары для полос рельефа между лентами (сами полосы — после высот: только где обе ленты на земле)
     for (let ei = 0; ei < edges.length; ei++) for (let side = 0; side < 2; side++) {
       const fa = linkF[slot(ei, 0, side)], fb = linkF[slot(ei, 1, side)];
-      if (fa < 0 || fa !== fb) continue;
-      const e = edges[ei], f = edges[fa];
-      const pt = (tt: number) => [xs[f.a] + (xs[f.b] - xs[f.a]) * tt, ys[f.a] + (ys[f.b] - ys[f.a]) * tt, base[f.a] + (base[f.b] - base[f.a]) * tt];
-      const A = [xs[e.a], ys[e.a], base[e.a]], B = [xs[e.b], ys[e.b], base[e.b]], PA = pt(linkT[slot(ei, 0, side)]), PB = pt(linkT[slot(ei, 1, side)]);
-      bandTris.push(...A, ...B, ...PB, ...A, ...PB, ...PA);
+      if (fa >= 0 && fa === fb) bandPairs.push({ ei, f: fa, ta: linkT[slot(ei, 0, side)], tb: linkT[slot(ei, 1, side)] });
     }
   }
 
@@ -1330,7 +1328,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Площади покрытия (слой дорог): треугольники с вырезами (островки безопасности вычитаются); отметка вершины —
   // основание дороги рядом (стык с лентой без ступеньки), иначе рельеф. Рельеф под ними выравнивается по тем же
   // треугольникам, края — коридорами нулевой ширины (обочина и откос)
-  const areaTris: number[] = ground ? [...bandTris] : [];
+  const areaTris: number[] = [];
   const areaEdges: number[] = [];
   if (ground && areas.length) {
     const toRing = (ring: LonLat[]) => ring.map(toLocal);
@@ -1399,12 +1397,28 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     });
   }
 
+  // Коридоры: полотно по основанию; рампа вниз (к тоннелю, height < 0) — выемка до её отметки, с откосами. Рампа
+  // вверх стоит насыпью на земле — коридор по основанию
   const corridors: number[] = [...areaEdges];
+  const cutZ = (v: number) => base[v] + Math.min(0, height[v]);
   if (terrain && ground) edges.forEach((e, ei) => {
     const tg = ways[e.way].tags;
     if (isBridge(tg) || isTunnel(tg)) return;
-    corridors.push(xs[e.a], ys[e.a], base[e.a], xs[e.b], ys[e.b], base[e.b], widths[e.way] / 2);
+    corridors.push(xs[e.a], ys[e.a], cutZ(e.a), xs[e.b], ys[e.b], cutZ(e.b), widths[e.way] / 2);
   });
+  // Полосы между параллельными лентами — только если обе на земле: рядом с выемкой или насыпью рельеф уходит в её
+  // откос, а не держит ровную площадку до края
+  const onGround = (v: number) => Math.abs(height[v]) <= GROUND_EPS;
+  for (const { ei, f: fj, ta, tb } of bandPairs) {
+    const e = edges[ei], f = edges[fj];
+    if (![e.a, e.b, f.a, f.b].every(onGround)) continue;
+    const pt = (tt: number) => [xs[f.a] + (xs[f.b] - xs[f.a]) * tt, ys[f.a] + (ys[f.b] - ys[f.a]) * tt, base[f.a] + (base[f.b] - base[f.a]) * tt];
+    const A = [xs[e.a], ys[e.a], base[e.a]], B = [xs[e.b], ys[e.b], base[e.b]], PA = pt(ta), PB = pt(tb);
+    bandTris.push(...A, ...B, ...PB, ...A, ...PB, ...PA);
+  }
+
+  // Циклом, не push(...): у большого города аргументов было бы больше предела стека
+  if (ground) for (const v of bandTris) areaTris.push(v);
 
   return {
     corridors: new Float32Array(corridors),

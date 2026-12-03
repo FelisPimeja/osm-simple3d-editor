@@ -3,6 +3,7 @@ import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, SURFACE
 import { ShapeUtils, Vector2 } from 'three';
 import polygonClipping, { type Polygon as ClipPolygon } from 'polygon-clipping';
 import { pointInRing, type LonLat } from '../osm/model';
+import { partition, type Footprint } from './road-partition';
 
 /**
  * Объёмные мосты, тоннели и развязки (эксперимент).
@@ -300,6 +301,19 @@ function profileOf(tags: Record<string, string>): { reach: number; grade: number
   if (PATHS.has(h)) return { reach: 8, grade: 0.25 };
   return { reach: 25, grade: 0.12 };
 }
+/** Порядок важности классов дорог (для разбивки поверхности: перекрёсток и общая площадь — у важнейшей). */
+const CLASS_ORDER = ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street', 'service', 'track'];
+function classRank(h: string | undefined): number {
+  const i = CLASS_ORDER.indexOf((h ?? '').replace(/_link$/, ''));
+  return i < 0 ? CLASS_ORDER.length : i;
+}
+/** Отладочный цвет владельца куска: стабильный по номеру, площади — холоднее, пути — теплее. */
+function ownerColour(owner: number): [number, number, number] {
+  const h = ((owner * 0.618033988749895) % 1 + 1) % 1, s = 0.55, l = owner < 0 ? 0.6 : 0.55;
+  const k = (n: number) => (n + h * 12) % 12, a = s * Math.min(l, 1 - l);
+  const f = (n: number) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+  return [f(0), f(8), f(4)];
+}
 const PROFILE_ITERATIONS = 150;
 /** Единый поперечник: наибольший зазор между краями параллельных лент, м, и сила связи поперёк (продольная — ~1). */
 const CROSS_GAP_M = 8;
@@ -335,7 +349,7 @@ const AREA_SNAP_M = 6;
  * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
  * плоские ленты по ширине (width → lanes → класс), стыки в узлах — miter, на перекрёстках — заплатка.
  */
-export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = []): RoadMeshData {
+export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionDebug = false): RoadMeshData {
   // --- Граф: узлы OSM общие для путей, промежуточные точки сгущения — свои у каждого отрезка
   const xs: number[] = [], ys: number[] = [];
   const vertexOf = new Map<number, number>();
@@ -1268,6 +1282,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   // --- Дороги на земле: всё, что не нарисовано объёмом (кроме рельсов)
   const groundP: number[] = [], groundC: number[] = [], groundW: number[] = [];
+  /**
+   * Разбивка поверхности (отладка, этап 1): ленты, пятна перекрёстков, заливки и площади не рисуются сами, а отдают
+   * контуры; поверхность — куски встык по приоритету (road-partition), цвет — по владельцу.
+   */
+  const fps: Footprint[] = [];
+  /** Приоритет пути: проезжие части по классу (2.00 — магистраль … 2.09), дорожки — 5. */
+  const wayPrio = (wi: number) => (PATHS.has(ways[wi].tags.highway) ? 5 : 2 + classRank(ways[wi].tags.highway) / 100);
+  let areaZAt: ((x: number, y: number) => number) | undefined;
   if (ground) {
     /** Точка ленты: рельеф под коридором выровнен по профилю (road-terrain), лента — ровно по профилю. */
     const onGround = (x: number, y: number, z: number) => [x, y, z];
@@ -1355,7 +1377,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const p0 = onGround(xs[e.a] + lax, ys[e.a] + lay, za), p1 = onGround(xs[e.b] + lbx, ys[e.b] + lby, zb);
       const p2 = onGround(xs[e.b] - lbx, ys[e.b] - lby, zb), p3 = onGround(xs[e.a] - lax, ys[e.a] - lay, za);
       // Против часовой сверху: нормаль вверх
-      push(e.way, colOf(e.way), ...p3, ...p2, ...p1, ...p3, ...p1, ...p0);
+      // Разбивка: четырёхугольник отрезка (в ячейке Clipper объединит их заливкой; длинный контур участка пересекался
+      // с каждой ячейкой целиком и был в разы медленнее)
+      if (partitionDebug) fps.push({ owner: e.way, prio: wayPrio(e.way), shape: [[p0, p1, p2, p3].map((q) => [q[0], q[1]] as [number, number])] });
+      else push(e.way, colOf(e.way), ...p3, ...p2, ...p1, ...p3, ...p1, ...p0);
     });
     // Перекрёсток (три и больше лент) и стык с объёмной частью — многоугольник по самой широкой ленте:
     // без него у прямоугольных концов лент на углах дыры
@@ -1366,6 +1391,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       let wi = edges[fs[0]].way;
       for (const ei of fs) if (zOf(edges[ei].way) > zOf(wi) || (zOf(edges[ei].way) === zOf(wi) && widths[edges[ei].way] > widths[wi])) wi = edges[ei].way;
       const r = widths[wi] / 2, z = base[v] + zOf(wi) + kerbRaise[v] + 0.01;
+      if (partitionDebug) {
+        // Пятно перекрёстка — у самой важной дороги узла, чуть важнее её лент
+        const ring: [number, number][] = [];
+        for (let i = 0; i < JUNCTION_SIDES; i++) { const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI; ring.push([xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0)]); }
+        fps.push({ owner: wi, prio: wayPrio(wi) - 0.001, shape: [ring] });
+        continue;
+      }
       for (let i = 0; i < JUNCTION_SIDES; i++) {
         const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI, a1 = ((i + 1) / JUNCTION_SIDES) * 2 * Math.PI;
         push(wi, colOf(wi), ...onGround(xs[v], ys[v], z), ...onGround(xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0), z), ...onGround(xs[v] + r * Math.cos(a1), ys[v] + r * Math.sin(a1), z));
@@ -1385,6 +1417,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const fa = [PA[0] - nx * hf, PA[1] - ny * hf], fb = [PB[0] - nx * hf, PB[1] - ny * hf];
       const za = zFill(PA, e.a), zb = zFill(PB, e.b);
       const c = kerb > 0 || isPath(e.way) ? colOf(f.way) : colOf(e.way);
+      if (partitionDebug) {
+        // Заливка у тротуара — его (приоритет 6), между проезжими частями — дороги e (3)
+        const path = kerb > 0 || isPath(e.way);
+        fps.push({ owner: path && !isPath(e.way) ? f.way : e.way, prio: path ? 6 : 3, shape: [[[ea[0], ea[1]], [eb[0], eb[1]], [fb[0], fb[1]], [fa[0], fa[1]]]] });
+        continue;
+      }
       push(e.way, c, ea[0], ea[1], za, eb[0], eb[1], zb, fb[0], fb[1], zb, ea[0], ea[1], za, fb[0], fb[1], zb, fa[0], fa[1], za);
       if (kerb > 0) push(e.way, KERB, ea[0], ea[1], zE(e.a), eb[0], eb[1], zE(e.b), eb[0], eb[1], zb, ea[0], ea[1], zE(e.a), eb[0], eb[1], zb, ea[0], ea[1], za);
     }
@@ -1408,6 +1446,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const toRing = (ring: LonLat[]) => ring.map(toLocal);
     const islands = areas.filter((a) => a.kind === 'island').flatMap((a) => a.polygons.map((p) => [toRing(p.outer), ...p.inners.map(toRing)] as ClipPolygon));
     const islandBox = islands.map((pol) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pol[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
+    areaZAt = (x: number, y: number) => zAt(x, y);
     const heightAny = height.some((h) => Math.abs(h) > GROUND_EPS);
     const zAt = (x: number, y: number): number => {
       if (!terrain && !heightAny) return 0;
@@ -1436,6 +1475,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         for (const [x, y] of shape[0][0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
         const cut = islands.filter((_, i) => islandBox[i][0] <= x1 && islandBox[i][2] >= x0 && islandBox[i][1] <= y1 && islandBox[i][3] >= y0);
         if (cut.length) { try { shape = polygonClipping.difference(shape, ...cut); } catch { /* самопересечение — без вырезов */ } }
+        if (partitionDebug) {
+          // Площадные покрытия важнее линейных: лента там, где уже есть площадь, не строится. Внутри — area:highway
+          // (1), парковки, платформы, аэродромы (1.2), площадные проезды (1.4), пешеходные площади и place=square (1.6)
+          const ah = !!a.tags['area:highway'];
+          const prio = ah ? 1 : a.kind === 'carriageway' ? 1.4 : a.kind === 'pedestrian' ? 1.6 : 1.2;
+          for (const pol of shape) fps.push({ owner: tag, prio, shape: pol });
+          continue;
+        }
         for (const [outerR, ...holesR] of shape) {
           const strip = (r: [number, number][]) => (r.length > 1 && r[0][0] === r[r.length - 1][0] && r[0][1] === r[r.length - 1][1] ? r.slice(0, -1) : r);
           const outer = strip(outerR as [number, number][]), holes = holesR.map((h) => strip(h as [number, number][]));
@@ -1475,6 +1522,25 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   // Коридоры: полотно по основанию; рампа вниз (к тоннелю, height < 0) — выемка до её отметки, с откосами. Рампа
   // вверх стоит насыпью на земле — коридор по основанию
+  if (partitionDebug && fps.length) {
+    // Куски встык, цвет по владельцу; отметка — у пути по его основанию, у площади — как у её вершин
+    for (const { owner, polygons } of partition(fps)) {
+      const c = ownerColour(owner);
+      const zOfPt = (x: number, y: number) => (owner >= 0 ? baseOnWay(x, y, owner) : (areaZAt?.(x, y) ?? 0)) + 0.06;
+      for (const { outer, holes } of polygons) {
+        if (outer.length < 3) continue;
+        let tris: number[][];
+        try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
+        const pts = [outer, ...holes].flat();
+        for (const [i0, i1, i2] of tris) {
+          const ccw = (pts[i1][0] - pts[i0][0]) * (pts[i2][1] - pts[i0][1]) - (pts[i1][1] - pts[i0][1]) * (pts[i2][0] - pts[i0][0]) > 0;
+          for (const k of ccw ? [i0, i1, i2] : [i0, i2, i1]) { groundP.push(pts[k][0], pts[k][1], zOfPt(pts[k][0], pts[k][1])); groundC.push(...c); }
+          groundW.push(owner);
+        }
+      }
+    }
+  }
+
   const corridors: number[] = [...areaEdges];
   const cutZ = (v: number) => base[v] + Math.min(0, height[v]);
   if (terrain && ground) edges.forEach((e, ei) => {

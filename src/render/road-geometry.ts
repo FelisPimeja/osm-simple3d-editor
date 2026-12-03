@@ -1334,8 +1334,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const toRing = (ring: LonLat[]) => ring.map(toLocal);
     const islands = areas.filter((a) => a.kind === 'island').flatMap((a) => a.polygons.map((p) => [toRing(p.outer), ...p.inners.map(toRing)] as ClipPolygon));
     const islandBox = islands.map((pol) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pol[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
+    const heightAny = height.some((h) => Math.abs(h) > GROUND_EPS);
     const zAt = (x: number, y: number): number => {
-      if (!terrain) return 0;
+      if (!terrain && !heightAny) return 0;
       const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
       let best = Infinity, z = NaN;
       for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) {
@@ -1344,9 +1345,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
         const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
         const d = Math.hypot(x - xs[e.a] - tt * dx, y - ys[e.a] - tt * dy) - widths[e.way] / 2;
-        if (d < best) { best = d; z = base[e.a] + (base[e.b] - base[e.a]) * tt; }
+        // Отметка полотна, а не основания: рампа к тоннелю ниже земли, и площадь над ней легла бы крышкой
+        if (d < best) { best = d; z = base[e.a] + height[e.a] + (base[e.b] + height[e.b] - base[e.a] - height[e.a]) * tt; }
       }
-      return best <= AREA_SNAP_M ? z : terrainAt(terrain, x, y);
+      return best <= AREA_SNAP_M ? z : terrain ? terrainAt(terrain, x, y) : 0;
     };
     areas.forEach((a, ai) => {
       if (a.kind === 'island') return;

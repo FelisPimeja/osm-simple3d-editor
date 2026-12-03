@@ -1,5 +1,5 @@
 import { looseLength } from '../osm/heights';
-import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, type RoadArea, type RoadAreaKind, type RoadWay } from '../osm/roads';
+import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, SURFACE_KINDS, type RoadArea, type RoadAreaKind, type RoadWay, kerbHeight } from '../osm/roads';
 import { ShapeUtils, Vector2 } from 'three';
 import polygonClipping, { type Polygon as ClipPolygon } from 'polygon-clipping';
 import { pointInRing, type LonLat } from '../osm/model';
@@ -311,8 +311,15 @@ const GROUND_ROAD_Z = 0.08;
 const GROUND_PATH_Z = 0.05;
 /** Сторон многоугольника заплатки на перекрёстке. */
 const JUNCTION_SIDES = 12;
+/** Щель между параллельными лентами шире этого, м, — не заливаем (газон, разделительная полоса). */
+const FILL_GAP_M = 3;
+/** Бордюр между дорогой и тротуаром без разметки, м, и радиус действия узла kerb=* на переходе, м. */
+const DEFAULT_KERB_M = 0.15;
+const KERB_NODE_REACH_M = 4;
+/** Грань бордюра (светлый бетон). */
+const KERB = hex(0xbdb8ae);
 /** Площади покрытия: над рельефом (или основанием дороги рядом), м, и цвет. Контур проезжей части — над лентами. */
-const AREA_STYLE: Record<Exclude<RoadAreaKind, 'island'>, { z: number; colour: number }> = {
+const AREA_STYLE: Record<Exclude<RoadAreaKind, 'island' | 'verge' | 'kerb' | 'divider' | 'kerb_point'>, { z: number; colour: number }> = {
   carriageway: { z: 0.1, colour: 0x6f7378 },
   pedestrian: { z: 0.04, colour: 0xc9bea9 },
   parking: { z: 0.03, colour: 0x8a8e93 },
@@ -367,64 +374,69 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const base = new Float64Array(n);
   /** Полосы рельефа между параллельными лентами (единый поперечник): треугольники x, y, z — выравниваются по профилю. */
   const bandTris: number[] = [];
-  const bandPairs: { ei: number; f: number; ta: number; tb: number }[] = [];
+  /** Пары параллельных лент: отрезок ei и сосед f по стороне side (0 — слева), проекции концов ei на f (ta, tb). */
+  const bandPairs: { ei: number; f: number; side: number; ta: number; tb: number }[] = [];
+  const span = edges.map((e) => { const tg = ways[e.way].tags; return isBridge(tg) || isTunnel(tg); });
+  // Единый поперечник: параллельные пути рядом (встречные проезжие части, тротуары, велодорожки одного layer) —
+  // вершина связана с точкой напротив на соседнем пути по каждую сторону; связь сильнее продольной, и полосы
+  // поперёк получают общую отметку (без ступенек между проезжей частью и тротуаром)
+  const wOf = ways.map((w) => roadWidth(w.tags));
+  const lvl = ways.map((w) => roadLevel(w.tags));
+  const LCELL = 20;
+  const cellKey = (gx: number, gy: number) => gx * 1_000_003 + gy;
+  const lgrid = new Map<number, number[]>();
+  edges.forEach((e, ei) => {
+    if (span[ei] || isRailTags(ways[e.way].tags)) return;
+    const x0 = Math.floor(Math.min(xs[e.a], xs[e.b]) / LCELL), x1 = Math.floor(Math.max(xs[e.a], xs[e.b]) / LCELL);
+    const y0 = Math.floor(Math.min(ys[e.a], ys[e.b]) / LCELL), y1 = Math.floor(Math.max(ys[e.a], ys[e.b]) / LCELL);
+    for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const k = cellKey(gx, gy); const l = lgrid.get(k); if (l) l.push(ei); else lgrid.set(k, [ei]); }
+  });
+  /** Связь конца end (0 — a, 1 — b) отрезка ei по стороне side: отрезок соседа (−1 — нет) и точка t на нём. */
+  const slot = (ei: number, end: number, side: number) => (ei * 2 + end) * 2 + side;
+  const linkF = new Int32Array(edges.length * 4).fill(-1), linkT = new Float32Array(edges.length * 4), linkD = new Float32Array(edges.length * 4);
+  const seenAt = new Int32Array(edges.length).fill(-1);
+  let stamp = 0;
+  edges.forEach((e, ei) => {
+    if (span[ei] || isRailTags(ways[e.way].tags)) return;
+    const l = len0(e);
+    if (l < 0.5) return;
+    const ux = (xs[e.b] - xs[e.a]) / l, uy = (ys[e.b] - ys[e.a]) / l;
+    for (let end = 0; end < 2; end++) {
+      const v = end ? e.b : e.a;
+      const gx = Math.floor(xs[v] / LCELL), gy = Math.floor(ys[v] / LCELL);
+      stamp++;
+      for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of lgrid.get(cellKey(gx + ax, gy + ay)) ?? []) {
+        if (seenAt[fj] === stamp) continue;
+        seenAt[fj] = stamp;
+        const f = edges[fj];
+        if (f.way === e.way || f.a === v || f.b === v || lvl[f.way] !== lvl[e.way]) continue;
+        const lf = len0(f);
+        if (lf < 0.5) continue;
+        const vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
+        if (Math.abs(ux * vx + uy * vy) < SIDE_BY_SIDE_COS) continue;
+        const tt = ((xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy) / lf;
+        if (tt < 0 || tt > 1) continue;
+        const d = (xs[f.a] + vx * lf * tt - xs[v]) * -uy + (ys[f.a] + vy * lf * tt - ys[v]) * ux;
+        const ad = Math.abs(d);
+        if (ad < 0.5 || ad - (wOf[e.way] + wOf[f.way]) / 2 > CROSS_GAP_M) continue;
+        const k = slot(ei, end, d > 0 ? 0 : 1);
+        if (linkF[k] < 0 || ad < linkD[k]) { linkF[k] = fj; linkT[k] = tt; linkD[k] = ad; }
+      }
+    }
+  });
+  for (let ei = 0; ei < edges.length; ei++) for (let side = 0; side < 2; side++) {
+    const fa = linkF[slot(ei, 0, side)], fb = linkF[slot(ei, 1, side)];
+    if (fa >= 0 && fa === fb) bandPairs.push({ ei, f: fa, side, ta: linkT[slot(ei, 0, side)], tb: linkT[slot(ei, 1, side)] });
+  }
   if (terrain) {
     const t = new Float64Array(n);
     for (let v = 0; v < n; v++) t[v] = terrainAt(terrain, xs[v], ys[v]);
-    const span = edges.map((e) => { const tg = ways[e.way].tags; return isBridge(tg) || isTunnel(tg); });
     const prof = edges.map((e) => profileOf(ways[e.way].tags));
     const wData = new Float64Array(n);
     edges.forEach((e, ei) => { if (!span[ei]) { wData[e.a] = 1; wData[e.b] = 1; } });
     const adjB: number[][] = Array.from({ length: n }, () => []);
     edges.forEach((e, i) => { adjB[e.a].push(i); adjB[e.b].push(i); });
     const lam = edges.map((e, ei) => { const l = Math.max(1, len0(e)); return (prof[ei].reach / l) ** 2; });
-    // Единый поперечник: параллельные пути рядом (встречные проезжие части, тротуары, велодорожки одного layer) —
-    // вершина связана с точкой напротив на соседнем пути по каждую сторону; связь сильнее продольной, и полосы
-    // поперёк получают общую отметку (без ступенек между проезжей частью и тротуаром)
-    const wOf = ways.map((w) => roadWidth(w.tags));
-    const lvl = ways.map((w) => roadLevel(w.tags));
-    const LCELL = 20;
-    const cellKey = (gx: number, gy: number) => gx * 1_000_003 + gy;
-    const lgrid = new Map<number, number[]>();
-    edges.forEach((e, ei) => {
-      if (span[ei] || isRailTags(ways[e.way].tags)) return;
-      const x0 = Math.floor(Math.min(xs[e.a], xs[e.b]) / LCELL), x1 = Math.floor(Math.max(xs[e.a], xs[e.b]) / LCELL);
-      const y0 = Math.floor(Math.min(ys[e.a], ys[e.b]) / LCELL), y1 = Math.floor(Math.max(ys[e.a], ys[e.b]) / LCELL);
-      for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const k = cellKey(gx, gy); const l = lgrid.get(k); if (l) l.push(ei); else lgrid.set(k, [ei]); }
-    });
-    /** Связь конца end (0 — a, 1 — b) отрезка ei по стороне side: отрезок соседа (−1 — нет) и точка t на нём. */
-    const slot = (ei: number, end: number, side: number) => (ei * 2 + end) * 2 + side;
-    const linkF = new Int32Array(edges.length * 4).fill(-1), linkT = new Float32Array(edges.length * 4), linkD = new Float32Array(edges.length * 4);
-    const seenAt = new Int32Array(edges.length).fill(-1);
-    let stamp = 0;
-    edges.forEach((e, ei) => {
-      if (span[ei] || isRailTags(ways[e.way].tags)) return;
-      const l = len0(e);
-      if (l < 0.5) return;
-      const ux = (xs[e.b] - xs[e.a]) / l, uy = (ys[e.b] - ys[e.a]) / l;
-      for (let end = 0; end < 2; end++) {
-        const v = end ? e.b : e.a;
-        const gx = Math.floor(xs[v] / LCELL), gy = Math.floor(ys[v] / LCELL);
-        stamp++;
-        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of lgrid.get(cellKey(gx + ax, gy + ay)) ?? []) {
-          if (seenAt[fj] === stamp) continue;
-          seenAt[fj] = stamp;
-          const f = edges[fj];
-          if (f.way === e.way || f.a === v || f.b === v || lvl[f.way] !== lvl[e.way]) continue;
-          const lf = len0(f);
-          if (lf < 0.5) continue;
-          const vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
-          if (Math.abs(ux * vx + uy * vy) < SIDE_BY_SIDE_COS) continue;
-          const tt = ((xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy) / lf;
-          if (tt < 0 || tt > 1) continue;
-          const d = (xs[f.a] + vx * lf * tt - xs[v]) * -uy + (ys[f.a] + vy * lf * tt - ys[v]) * ux;
-          const ad = Math.abs(d);
-          if (ad < 0.5 || ad - (wOf[e.way] + wOf[f.way]) / 2 > CROSS_GAP_M) continue;
-          const k = slot(ei, end, d > 0 ? 0 : 1);
-          if (linkF[k] < 0 || ad < linkD[k]) { linkF[k] = fj; linkT[k] = tt; linkD[k] = ad; }
-        }
-      }
-    });
     const latOf: { f: number; t: number }[][] = Array.from({ length: n }, () => []);
     for (let k = 0; k < linkF.length; k++) if (linkF[k] >= 0) latOf[(k >> 1) & 1 ? edges[k >> 2].b : edges[k >> 2].a].push({ f: linkF[k], t: linkT[k] });
     base.set(t);
@@ -447,12 +459,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         moved = true;
       });
       if (!moved) break;
-    }
-    // Рельеф между парными лентами — по профилю (четырёхугольник от отрезка до проекций его концов на соседа)
-    // Пары для полос рельефа между лентами (сами полосы — после высот: только где обе ленты на земле)
-    for (let ei = 0; ei < edges.length; ei++) for (let side = 0; side < 2; side++) {
-      const fa = linkF[slot(ei, 0, side)], fb = linkF[slot(ei, 1, side)];
-      if (fa >= 0 && fa === fb) bandPairs.push({ ei, f: fa, ta: linkT[slot(ei, 0, side)], tb: linkT[slot(ei, 1, side)] });
     }
   }
 
@@ -1276,6 +1282,57 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       for (let i = 0; i < p.length / 3; i++) groundC.push(...c);
       for (let i = 0; i < p.length / 9; i++) groundW.push(wi);
     };
+
+    // --- Щели между параллельными лентами (единый поперечник): узкие (до FILL_GAP_M) заполняются покрытием. Не
+    // заполняем, если в щели газон (landuse=grass, area:highway=verge) или вдоль неё ограждение. Между проезжей
+    // частью и тротуаром — бордюр: тротуар и заполнение выше дороги на его высоту (линия barrier=kerb в щели, иначе
+    // 0,15 м), у края проезжей части — вертикальная грань; узел kerb=lowered/flush рядом опускает бордюр (переход)
+    const kerbRaise = new Float64Array(n);
+    const fills: { e: number; f: number; side: number; ta: number; tb: number; kerb: number }[] = [];
+    {
+      const segs = (kind: string) => areas.filter((a) => a.kind === kind).flatMap((a) => {
+        const pts = a.polygons[0].outer.map(toLocal), h = kerbHeight(a.tags), out: number[][] = [];
+        for (let i = 1; i < pts.length; i++) out.push([pts[i - 1][0], pts[i - 1][1], pts[i][0], pts[i][1], h]);
+        return out;
+      });
+      const kerbSegs = segs('kerb'), dividerSegs = segs('divider');
+      const kerbPts = areas.filter((a) => a.kind === 'kerb_point').map((a) => { const [x, y] = toLocal(a.polygons[0].outer[0]); return [x, y, kerbHeight(a.tags)]; });
+      const verges = areas.filter((a) => a.kind === 'verge').flatMap((a) => a.polygons.map((p) => p.outer.map(toLocal) as [number, number][]));
+      const vergeBox = verges.map((r) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of r) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
+      const crosses = (p: [number, number], q: [number, number], list: number[][]) => list.find((sg) => segmentsCross(p, q, [sg[0], sg[1]], [sg[2], sg[3]]));
+      const inVerge = (p: [number, number]) => verges.some((r, i) => p[0] >= vergeBox[i][0] && p[0] <= vergeBox[i][2] && p[1] >= vergeBox[i][1] && p[1] <= vergeBox[i][3] && pointInRing(p, r));
+      const onRoad = new Uint8Array(n);
+      edges.forEach((e, ei) => { if (flat[ei] && !isPath(e.way)) { onRoad[e.a] = 1; onRoad[e.b] = 1; } });
+      for (const { ei, f: fj, side, ta, tb } of bandPairs) {
+        if (!flat[ei] || !flat[fj]) continue;
+        const e = edges[ei], f = edges[fj];
+        const pe = isPath(e.way), pf = isPath(f.way);
+        // Пара «дорога — тротуар» берётся со стороны дороги; одного вида — от меньшего номера (без двойной заливки)
+        if (pe && !pf) continue;
+        if (pe === pf && ei > fj) continue;
+        const at = (tt: number): [number, number] => [xs[f.a] + (xs[f.b] - xs[f.a]) * tt, ys[f.a] + (ys[f.b] - ys[f.a]) * tt];
+        const PA = at(ta), PB = at(tb), A: [number, number] = [xs[e.a], ys[e.a]], B: [number, number] = [xs[e.b], ys[e.b]];
+        const half = (widths[e.way] + widths[f.way]) / 2;
+        const gA = Math.hypot(PA[0] - A[0], PA[1] - A[1]) - half, gB = Math.hypot(PB[0] - B[0], PB[1] - B[1]) - half;
+        if (Math.max(gA, gB) > FILL_GAP_M) continue;
+        const mE: [number, number] = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2], mF: [number, number] = [(PA[0] + PB[0]) / 2, (PA[1] + PB[1]) / 2];
+        if (crosses(mE, mF, dividerSegs) || crosses(A, PA, dividerSegs) || crosses(B, PB, dividerSegs)) continue;
+        if (inVerge([(mE[0] + mF[0]) / 2, (mE[1] + mF[1]) / 2])) continue;
+        let kerb = 0;
+        if (!pe && pf) {
+          const k = crosses(mE, mF, kerbSegs) ?? crosses(A, PA, kerbSegs) ?? crosses(B, PB, kerbSegs);
+          kerb = k ? k[4] : DEFAULT_KERB_M;
+          for (const v of [f.a, f.b]) kerbRaise[v] = Math.max(kerbRaise[v], kerb);
+        }
+        if (Math.min(gA, gB) > 0.05) fills.push({ e: ei, f: fj, side, ta, tb, kerb });
+      }
+      // Переход: вершина тротуара на проезжей части — без подъёма; узел kerb=lowered/flush рядом — его высота
+      for (let v = 0; v < n; v++) {
+        if (!kerbRaise[v]) continue;
+        if (onRoad[v]) { kerbRaise[v] = 0; continue; }
+        for (const [x, y, h] of kerbPts) if (Math.hypot(x - xs[v], y - ys[v]) < KERB_NODE_REACH_M) kerbRaise[v] = Math.min(kerbRaise[v], h);
+      }
+    }
     /** Смещение к левому краю (как leftAt, но по сети дорог на земле и со своей шириной пути). */
     const flatLeft = (ei: number, v: number): [number, number] => {
       const e = edges[ei], half = widths[e.way] / 2, l = len(e) || 1;
@@ -1294,7 +1351,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     edges.forEach((e, ei) => {
       if (!flat[ei]) return;
-      const z = zOf(e.way), za = base[e.a] + z, zb = base[e.b] + z, [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
+      const z = zOf(e.way), za = base[e.a] + z + kerbRaise[e.a], zb = base[e.b] + z + kerbRaise[e.b], [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
       const p0 = onGround(xs[e.a] + lax, ys[e.a] + lay, za), p1 = onGround(xs[e.b] + lbx, ys[e.b] + lby, zb);
       const p2 = onGround(xs[e.b] - lbx, ys[e.b] - lby, zb), p3 = onGround(xs[e.a] - lax, ys[e.a] - lay, za);
       // Против часовой сверху: нормаль вверх
@@ -1308,11 +1365,28 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (fs.length === 1 && !drawnAdj[v].length) continue;
       let wi = edges[fs[0]].way;
       for (const ei of fs) if (zOf(edges[ei].way) > zOf(wi) || (zOf(edges[ei].way) === zOf(wi) && widths[edges[ei].way] > widths[wi])) wi = edges[ei].way;
-      const r = widths[wi] / 2, z = base[v] + zOf(wi) + 0.01;
+      const r = widths[wi] / 2, z = base[v] + zOf(wi) + kerbRaise[v] + 0.01;
       for (let i = 0; i < JUNCTION_SIDES; i++) {
         const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI, a1 = ((i + 1) / JUNCTION_SIDES) * 2 * Math.PI;
         push(wi, colOf(wi), ...onGround(xs[v], ys[v], z), ...onGround(xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0), z), ...onGround(xs[v] + r * Math.cos(a1), ys[v] + r * Math.sin(a1), z));
       }
+    }
+    // Заливка щелей: от края ленты e до края ленты f (по стороне side), на отметках их покрытий; у дороги с тротуаром —
+    // покрытие тротуара на его высоте и грань бордюра по краю дороги
+    for (const { e: ei, f: fj, side, ta, tb, kerb } of fills) {
+      const e = edges[ei], f = edges[fj], l = len(e) || 1;
+      const sgn = side === 0 ? 1 : -1, nx = (-(ys[e.b] - ys[e.a]) / l) * sgn, ny = ((xs[e.b] - xs[e.a]) / l) * sgn;
+      const he = widths[e.way] / 2, hf = widths[f.way] / 2;
+      const at = (tt: number) => [xs[f.a] + (xs[f.b] - xs[f.a]) * tt, ys[f.a] + (ys[f.b] - ys[f.a]) * tt, base[f.a] + kerbRaise[f.a] + (base[f.b] + kerbRaise[f.b] - base[f.a] - kerbRaise[f.a]) * tt];
+      const PA = at(ta), PB = at(tb);
+      const zE = (v: number) => base[v] + zOf(e.way) + kerbRaise[v];
+      const zFill = (P: number[], v: number) => (kerb > 0 ? P[2] + zOf(f.way) : (zE(v) + P[2] + zOf(f.way)) / 2);
+      const ea = [xs[e.a] + nx * he, ys[e.a] + ny * he], eb = [xs[e.b] + nx * he, ys[e.b] + ny * he];
+      const fa = [PA[0] - nx * hf, PA[1] - ny * hf], fb = [PB[0] - nx * hf, PB[1] - ny * hf];
+      const za = zFill(PA, e.a), zb = zFill(PB, e.b);
+      const c = kerb > 0 || isPath(e.way) ? colOf(f.way) : colOf(e.way);
+      push(e.way, c, ea[0], ea[1], za, eb[0], eb[1], zb, fb[0], fb[1], zb, ea[0], ea[1], za, fb[0], fb[1], zb, fa[0], fa[1], za);
+      if (kerb > 0) push(e.way, KERB, ea[0], ea[1], zE(e.a), eb[0], eb[1], zE(e.b), eb[0], eb[1], zb, ea[0], ea[1], zE(e.a), eb[0], eb[1], zb, ea[0], ea[1], za);
     }
   }
 
@@ -1351,10 +1425,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return best <= AREA_SNAP_M ? z : terrain ? terrainAt(terrain, x, y) : 0;
     };
     areas.forEach((a, ai) => {
-      if (a.kind === 'island') return;
+      if (!SURFACE_KINDS.has(a.kind)) return;
       // Треугольники площади помечены -(номер + 1): клик выбирает площадь, а не путь
       const tag = -(ai + 1);
-      const st = AREA_STYLE[a.kind];
+      const st = AREA_STYLE[a.kind as keyof typeof AREA_STYLE];
       const c = hex(st.colour), side = hex(PLATFORM_SIDE);
       for (const poly of a.polygons) {
         let shape: ClipPolygon[] = [[toRing(poly.outer), ...poly.inners.map(toRing)]];

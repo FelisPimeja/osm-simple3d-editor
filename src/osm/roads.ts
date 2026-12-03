@@ -242,12 +242,32 @@ export function passageHeight(tags: Record<string, string>): number | undefined 
  */
 export interface RoadArea {
   id: number;
-  type: 'way' | 'relation';
+  type: 'node' | 'way' | 'relation';
   tags: Record<string, string>;
   kind: RoadAreaKind;
+  /** Для линий (бордюр, ограждение) и точек (узел с kerb=*) — одно «кольцо» с их координатами, без замыкания. */
   polygons: { outer: LonLat[]; inners: LonLat[][] }[];
 }
-export type RoadAreaKind = 'carriageway' | 'pedestrian' | 'parking' | 'platform' | 'aeroway' | 'island';
+/**
+ * Покрытия рисуются; остальное — разделители для заполнения щелей между лентами: verge — газон (не заполнять), kerb —
+ * линия бордюра, divider — ограждение (не заполнять), kerb_point — узел с kerb=* (высота бордюра на переходе).
+ */
+export type RoadAreaKind = 'carriageway' | 'pedestrian' | 'parking' | 'platform' | 'aeroway' | 'island' | 'verge' | 'kerb' | 'divider' | 'kerb_point';
+/** Виды, которые рисуются как покрытие. */
+export const SURFACE_KINDS = new Set<RoadAreaKind>(['carriageway', 'pedestrian', 'parking', 'platform', 'aeroway']);
+
+/** Высота бордюра, м: kerb:height, иначе по kerb=* (raised — у остановок, regular, rolled, lowered, flush). */
+export function kerbHeight(tags: Record<string, string>): number {
+  const h = parseLength(tags['kerb:height']);
+  if (h !== undefined && h >= 0 && h < 1) return h;
+  switch (tags.kerb) {
+    case 'raised': return 0.2;
+    case 'rolled': return 0.1;
+    case 'lowered': return 0.03;
+    case 'flush': case 'no': return 0;
+    default: return 0.15;
+  }
+}
 
 const AREA_HIGHWAY_PATHS = new Set(['footway', 'pedestrian', 'cycleway', 'path', 'steps', 'bridleway', 'footway;cycleway']);
 const PARKING_SMALL = new Set(['parking_space', 'bicycle_parking', 'motorcycle_parking']);
@@ -262,6 +282,7 @@ export function roadAreaKind(tags: Record<string, string> | undefined, closed = 
   if (tags.building || (tags.indoor && tags.indoor !== 'no') || tags.location === 'underground' || tags.location === 'rooftop') return;
   if (isBridge(tags) || isTunnel(tags) || (Number.parseFloat(tags.layer ?? '0') || 0) !== 0) return;
   const ah = tags['area:highway'];
+  if (ah === 'verge' || tags.landuse === 'grass') return 'verge';
   if (ah) return ah === 'traffic_island' ? 'island' : AREA_HIGHWAY_PATHS.has(ah) ? 'pedestrian' : 'carriageway';
   const h = tags.highway;
   if (h === 'platform') return 'platform';
@@ -291,6 +312,16 @@ export function parseRoadAreas(elements: OsmElement[]): RoadArea[] {
     const outer = ring(w.nodes);
     if (outer) out.push({ id: w.id, type: 'way', tags: w.tags!, kind, polygons: [{ outer, inners: [] }] });
   }
+  // Разделители: бордюры и ограждения (линии), узлы с kerb=* (переходы)
+  for (const w of ways.values()) {
+    const b = w.tags?.barrier;
+    const kind = b === 'kerb' ? 'kerb' : b === 'guard_rail' || b === 'jersey_barrier' ? 'divider' : undefined;
+    if (!kind) continue;
+    const pts: LonLat[] = [];
+    for (const id of w.nodes) { const n = nodes.get(id); if (n) pts.push([n.lon, n.lat]); }
+    if (pts.length >= 2) out.push({ id: w.id, type: 'way', tags: w.tags!, kind, polygons: [{ outer: pts, inners: [] }] });
+  }
+  for (const n of nodes.values()) if (n.tags?.kerb) out.push({ id: n.id, type: 'node', tags: n.tags, kind: 'kerb_point', polygons: [{ outer: [[n.lon, n.lat]], inners: [] }] });
   for (const r of elements) {
     if (r.type !== 'relation' || r.tags?.type !== 'multipolygon') continue;
     const kind = roadAreaKind(r.tags);

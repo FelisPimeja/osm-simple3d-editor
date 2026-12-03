@@ -97,7 +97,7 @@ const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: t
 const DECK_CAST_LIFT = 1;
 
 /** Выбираемое в слое дорог: путь (мост, тоннель, подход, дорога) или площадь покрытия. key — «way/1», «relation/2». */
-export interface RoadPick { key: string; type: 'way' | 'relation'; id: number; tags: Record<string, string>; way?: RoadWay; area?: RoadArea }
+export interface RoadPick { key: string; type: 'node' | 'way' | 'relation'; id: number; tags: Record<string, string>; way?: RoadWay; area?: RoadArea }
 const pickOfWay = (w: RoadWay): RoadPick => ({ key: `way/${w.id}`, type: 'way', id: w.id, tags: w.tags, way: w });
 const pickOfArea = (a: RoadArea): RoadPick => ({ key: `${a.type}/${a.id}`, type: a.type, id: a.id, tags: a.tags, area: a });
 

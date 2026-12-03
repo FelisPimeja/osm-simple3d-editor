@@ -29,7 +29,9 @@ export async function fetchOverpassTile([w, s, e, n]: Bbox, signal: AbortSignal,
     // Площади покрытия (слой дорог): контуры проезжей части, площади, платформы, наземные парковки, аэродромы
     + `\n  way["area:highway"](${b}); relation["area:highway"](${b}); relation["highway"]["type"="multipolygon"](${b});`
     + ` way["place"="square"](${b}); relation["place"="square"](${b}); way["public_transport"="platform"](${b}); relation["public_transport"="platform"](${b}); way["railway"="platform"](${b});`
-    + ` way["amenity"~"^(parking|parking_space|bicycle_parking|motorcycle_parking)$"](${b}); relation["amenity"="parking"](${b}); way["aeroway"~"^(apron|runway|taxiway)$"](${b}); relation["aeroway"="apron"](${b});` : '';
+    + ` way["amenity"~"^(parking|parking_space|bicycle_parking|motorcycle_parking)$"](${b}); relation["amenity"="parking"](${b}); way["aeroway"~"^(apron|runway|taxiway)$"](${b}); relation["aeroway"="apron"](${b});`
+    // Разделители для заполнения щелей между лентами: газоны, бордюры, ограждения, узлы бордюров на переходах
+    + ` way["landuse"="grass"](${b}); way["barrier"~"^(kerb|guard_rail|jersey_barrier)$"](${b}); node["kerb"](${b});` : '';
   const query = `[out:json][timeout:25];
 (
   way["building"](${b}); way["building:part"](${b});

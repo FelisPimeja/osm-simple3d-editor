@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { lit, toneMapping } from './look';
 import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MlMap } from 'maplibre-gl';
 import type { LonLat } from '../osm/model';
-import { isBridge, isTunnel, roadLevel, type RoadWay } from '../osm/roads';
+import { isBridge, isTunnel, nearElevated, roadLevel, type RoadWay } from '../osm/roads';
 import { timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
@@ -45,6 +45,8 @@ function deckEdges(p: ArrayLike<number>): THREE.BufferGeometry {
   return g;
 }
 
+/** Дороги на земле: ниже по глубине, чем полотно мостов, без теней и рёбер. */
+const GROUND = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
 const GLASS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false });
 /** Цвета как у зданий: выделенное, монохром непрозрачного и стекла. */
 const HIGHLIGHT = new THREE.Color('#97beff');
@@ -74,11 +76,11 @@ let nextJob = 1;
 const jobs = new Map<number, (data: RoadMeshData) => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
-function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number): Promise<RoadMeshData> {
+function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean): Promise<RoadMeshData> {
   const local = () => buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
-  }, obstacles);
+  }, obstacles, ground);
   if (typeof Worker === 'undefined') return Promise.resolve(local());
   if (!worker) {
     worker = new Worker(new URL('./road-geometry-worker.ts', import.meta.url), { type: 'module' });
@@ -96,7 +98,7 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
   const id = nextJob++;
   return new Promise((resolve) => {
     jobs.set(id, resolve);
-    worker!.postMessage({ id, ways, obstacles, ox, oy, m });
+    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground });
   });
 }
 
@@ -133,6 +135,8 @@ export class RoadsLayer implements CustomLayerInterface {
   private enabled = false;
   private bridges = true;
   private tunnels = true;
+  /** Слой дорог: все дороги, на земле — плоскими лентами. */
+  private ground = false;
   private monochrome = false;
   /** id выделенных путей (клик, Shift+клик) — подсвечены, как выделенное здание. */
   private selectedIds = new Set<number>();
@@ -269,7 +273,7 @@ export class RoadsLayer implements CustomLayerInterface {
       const attr = this.meshes.find((m) => m.userData.part === pi)?.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
       if (!attr) return;
       const out = attr.array as Float32Array;
-      const mono = pi === 0 ? MONO : GLASS_MONO;
+      const mono = pi === 1 ? GLASS_MONO : MONO;
       for (let t = 0; t < part.ways.length; t++) {
         const c = sel.has(part.ways[t]) ? HIGHLIGHT : this.monochrome ? mono : undefined;
         for (let k = t * 9; k < t * 9 + 9; k += 3) {
@@ -282,11 +286,15 @@ export class RoadsLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
-  /** Что показывать: мосты (и пути выше земли), тоннели (и пути ниже). Меняется — пересоберём при следующем setRoads. */
-  setKinds(bridges: boolean, tunnels: boolean) {
-    if (bridges === this.bridges && tunnels === this.tunnels) return;
+  /**
+   * Что показывать: мосты (и пути выше земли), тоннели (и пути ниже), дороги на земле. Меняется — пересоберём при
+   * следующем setRoads.
+   */
+  setKinds(bridges: boolean, tunnels: boolean, ground = false) {
+    if (bridges === this.bridges && tunnels === this.tunnels && ground === this.ground) return;
     this.bridges = bridges;
     this.tunnels = tunnels;
+    this.ground = ground;
     this.signature = '';
   }
 
@@ -301,9 +309,10 @@ export class RoadsLayer implements CustomLayerInterface {
       if (!this.tunnels && (isTunnel(w.tags) || level < 0)) continue;
       byId.set(String(w.id), w);
     }
-    const keys = [...byId.keys()].sort();
-    const signature = `${+this.bridges}${+this.tunnels}:${obstacles.length}:` + keys.join(',');
-    const ways = [...byId.values()];
+    // Без слоя дорог — только неплоские пути и подходы к ним
+    const ways = this.ground ? [...byId.values()] : nearElevated([...byId.values()]);
+    const keys = ways.map((w) => w.id).sort((a, b) => a - b);
+    const signature = `${+this.bridges}${+this.tunnels}${+this.ground}:${obstacles.length}:` + keys.join(',');
     if (signature === this.signature) return;
     this.signature = signature;
     if (!ways.length) { this.clearMeshes(); this.onBuilt?.(); return; }
@@ -313,7 +322,7 @@ export class RoadsLayer implements CustomLayerInterface {
     const m = origin.meterInMercatorCoordinateUnits();
     const started = performance.now();
     // Сборка — в воркере; старые мосты остаются на экране, пока не придут новые
-    void buildAsync(ways, obstacles, origin.x, origin.y, m).then((data) => {
+    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground).then((data) => {
       if (this.signature !== signature || !this.enabled) return; // за это время набор путей сменился
       timed('дороги: сборка (воркер)', () => this.install(ways, data, origin, m), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
     });
@@ -329,8 +338,8 @@ export class RoadsLayer implements CustomLayerInterface {
     this.drawnWays = data.ways;
     this.treeCuts = Float64Array.from(data.cuts, (v, i) => (i % 5 === 0 || i % 5 === 2 ? origin.x + v * m : i % 5 === 1 || i % 5 === 3 ? origin.y - v * m : v * m));
     this.ways = ways;
-    this.parts = [data.solid, data.glass];
-    for (const [part, material, order] of [[data.solid, SOLID, 0], [data.glass, GLASS, 1]] as const) {
+    this.parts = [data.solid, data.glass, data.ground];
+    for (const [part, material, order] of [[data.solid, SOLID, 0], [data.glass, GLASS, 1], [data.ground, GROUND, 2]] as const) {
       if (!part.positions.length) continue;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
@@ -338,7 +347,8 @@ export class RoadsLayer implements CustomLayerInterface {
       g.setAttribute('color', new THREE.BufferAttribute(part.colors.slice(), 3));
       g.computeVertexNormals();
       const mesh = new THREE.Mesh(g, material);
-      mesh.renderOrder = order;
+      // Дороги на земле — первыми: полупрозрачные тоннели ложатся поверх
+      mesh.renderOrder = order === 2 ? -1 : order;
       mesh.userData.part = order;
       mesh.frustumCulled = false;
       this.meshes.push(mesh);

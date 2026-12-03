@@ -211,6 +211,8 @@ export interface RoadMeshData {
   solid: RoadPart;
   /** Полупрозрачное (тоннели, выемки). */
   glass: RoadPart;
+  /** Дороги на земле (слой дорог): плоские ленты, без теней и рёбер. */
+  ground: RoadPart;
   /** Сколько путей нарисовано. */
   ways: number;
   /** Полосы поднятого полотна для вырубки деревьев: по 5 чисел — ax, ay, bx, by (локальные м), полуширина. */
@@ -259,8 +261,17 @@ interface Edge { a: number; b: number; way: number }
 /** Здание под возможным мостом: внешние кольца следа и высоты (низ, верх), м. */
 export interface Obstacle { rings: LonLat[][]; min: number; top: number }
 
-/** obstacles — здания: мост над зданием поднимается выше его крыши. */
-export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = []): RoadMeshData {
+/** Дорога на земле чуть над ней, м: пешеходные ниже проезжих — на пересечении сверху проезжая часть. */
+const GROUND_ROAD_Z = 0.08;
+const GROUND_PATH_Z = 0.05;
+/** Сторон многоугольника заплатки на перекрёстке. */
+const JUNCTION_SIDES = 12;
+
+/**
+ * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
+ * плоские ленты по ширине (width → lanes → класс), стыки в узлах — miter, на перекрёстках — заплатка.
+ */
+export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false): RoadMeshData {
   // --- Граф: узлы OSM общие для путей, промежуточные точки сгущения — свои у каждого отрезка
   const xs: number[] = [], ys: number[] = [];
   const vertexOf = new Map<number, number>();
@@ -1057,9 +1068,64 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
   }
 
+  // --- Дороги на земле: всё, что не нарисовано объёмом (кроме рельсов)
+  const groundP: number[] = [], groundC: number[] = [], groundW: number[] = [];
+  if (ground) {
+    const flat = edges.map((e, ei) => !drawn[ei] && !isRailTags(ways[e.way].tags));
+    const fAdj: number[][] = Array.from({ length: n }, () => []);
+    edges.forEach((e, i) => { if (flat[i]) { fAdj[e.a].push(i); fAdj[e.b].push(i); } });
+    const isPath = (wi: number) => PATHS.has(ways[wi].tags.highway);
+    const zOf = (wi: number) => (isPath(wi) ? GROUND_PATH_Z : GROUND_ROAD_Z);
+    const colOf = (wi: number) => (isPath(wi) ? PATH_TOP : ASPHALT);
+    const push = (wi: number, c: Rgb, ...p: number[]) => {
+      groundP.push(...p);
+      for (let i = 0; i < p.length / 3; i++) groundC.push(...c);
+      for (let i = 0; i < p.length / 9; i++) groundW.push(wi);
+    };
+    /** Смещение к левому краю (как leftAt, но по сети дорог на земле и со своей шириной пути). */
+    const flatLeft = (ei: number, v: number): [number, number] => {
+      const e = edges[ei], half = widths[e.way] / 2, l = len(e) || 1;
+      const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l;
+      const ds = fAdj[v];
+      if (ds.length !== 2) return [nx * half, ny * half];
+      const o = edges[ds[0] === ei ? ds[1] : ds[0]], far = other(o, v), ol = len(o) || 1;
+      let ox = (xs[far] - xs[v]) / ol, oy = (ys[far] - ys[v]) / ol;
+      if (v === e.a) { ox = -ox; oy = -oy; }
+      let mx = nx - oy, my = ny + ox;
+      const ml = Math.hypot(mx, my);
+      if (ml < 1e-3) return [nx * half, ny * half];
+      mx /= ml; my /= ml;
+      const k = half / Math.max(mx * nx + my * ny, 0.3);
+      return [mx * k, my * k];
+    };
+    edges.forEach((e, ei) => {
+      if (!flat[ei]) return;
+      const z = zOf(e.way), [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
+      const p0 = [xs[e.a] + lax, ys[e.a] + lay, z], p1 = [xs[e.b] + lbx, ys[e.b] + lby, z];
+      const p2 = [xs[e.b] - lbx, ys[e.b] - lby, z], p3 = [xs[e.a] - lax, ys[e.a] - lay, z];
+      // Против часовой сверху: нормаль вверх
+      push(e.way, colOf(e.way), ...p3, ...p2, ...p1, ...p3, ...p1, ...p0);
+    });
+    // Перекрёсток (три и больше лент) и стык с объёмной частью — многоугольник по самой широкой ленте:
+    // без него у прямоугольных концов лент на углах дыры
+    for (let v = 0; v < n; v++) {
+      const fs = fAdj[v];
+      if (!fs.length || (fs.length === 2 && !drawnAdj[v].length)) continue;
+      if (fs.length === 1 && !drawnAdj[v].length) continue;
+      let wi = edges[fs[0]].way;
+      for (const ei of fs) if (zOf(edges[ei].way) > zOf(wi) || (zOf(edges[ei].way) === zOf(wi) && widths[edges[ei].way] > widths[wi])) wi = edges[ei].way;
+      const r = widths[wi] / 2, z = zOf(wi) + 0.01;
+      for (let i = 0; i < JUNCTION_SIDES; i++) {
+        const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI, a1 = ((i + 1) / JUNCTION_SIDES) * 2 * Math.PI;
+        push(wi, colOf(wi), xs[v], ys[v], z, xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0), z, xs[v] + r * Math.cos(a1), ys[v] + r * Math.sin(a1), z);
+      }
+    }
+  }
+
   return {
     solid: { positions: new Float32Array(solid), colors: new Float32Array(solidC), ways: new Int32Array(solidW) },
     glass: { positions: new Float32Array(glass), colors: new Float32Array(glassC), ways: new Int32Array(glassW) },
+    ground: { positions: new Float32Array(groundP), colors: new Float32Array(groundC), ways: new Int32Array(groundW) },
     ways: usedWays.size,
     cuts,
   };

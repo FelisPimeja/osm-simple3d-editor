@@ -164,14 +164,14 @@ let replacedIds: number[] = [];
  */
 const userHidden = new Set<string>();
 
-/** tileBorders — отладка: границы тайлов данных; bridges3d, tunnels3d — объёмные мосты и тоннели (эксперимент). */
-interface GraphicsSettings extends GraphicsOptions { antialias: boolean; monochrome: boolean; tileBorders: boolean; bridges3d: boolean; tunnels3d: boolean; barriers: boolean; models3dmr: boolean; terrain: boolean; contoursRaster: boolean; labelOcclusion: boolean; windowTuner: boolean; showKeys: boolean }
+/** tileBorders — отладка: границы тайлов данных; bridges3d, tunnels3d — объёмные мосты и тоннели, roads3d — все дороги (эксперимент). */
+interface GraphicsSettings extends GraphicsOptions { antialias: boolean; monochrome: boolean; tileBorders: boolean; bridges3d: boolean; tunnels3d: boolean; roads3d: boolean; barriers: boolean; models3dmr: boolean; terrain: boolean; contoursRaster: boolean; labelOcclusion: boolean; windowTuner: boolean; showKeys: boolean }
 const GFX_KEY = 'osm3d.graphics';
 /** Телефон или планшет: по умолчанию графика полегче (деревья и тени выключены, режим здания без окружения). */
 const touchDevice = matchMedia('(pointer: coarse)').matches;
 /** Радиус попадания по входу пальцем, px экрана. */
 const ENTRANCE_TOUCH_PX = 24;
-const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: !touchDevice, buildingShadows: !touchDevice, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: false, tunnels3d: false, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, ...loadGraphics() };
+const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: !touchDevice, buildingShadows: !touchDevice, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: false, tunnels3d: false, roads3d: false, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, ...loadGraphics() };
 
 function loadGraphics(): Partial<GraphicsSettings> {
   try {
@@ -1950,8 +1950,8 @@ function applyGraphics() {
   if (barriersLayer.isEnabled !== gfx.barriers) { barriersLayer.setEnabled(gfx.barriers); scheduleBarriers(); }
   if (modelsLayer.isEnabled !== gfx.models3dmr) { modelsLayer.setEnabled(gfx.models3dmr); scheduleModels(); }
   modelPins.setShown(gfx.models3dmr);
-  const roadsOn = gfx.bridges3d || gfx.tunnels3d;
-  roadsLayer.setKinds(gfx.bridges3d, gfx.tunnels3d);
+  const roadsOn = gfx.bridges3d || gfx.tunnels3d || gfx.roads3d;
+  roadsLayer.setKinds(gfx.bridges3d, gfx.tunnels3d, gfx.roads3d);
   scheduleRoads();
   if (roadsLayer.isEnabled !== roadsOn) {
     roadsLayer.setEnabled(roadsOn);

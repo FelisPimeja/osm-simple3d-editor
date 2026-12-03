@@ -27,7 +27,8 @@ const STORE = 'overpass-tiles';
 // 21 — в modelNodes и пути/отношения с 3dmr, не здания (крепость, мост); записи 20 обновляются в фоне
 // 26 — арки без highway (tunnel=building_passage, как их создаёт редактор); записи 25 показываются и обновляются в фоне
 // 27 — у деревьев подъём min_height (lift); записи 26 показываются и обновляются в фоне
-const FORMAT = 27;
+// 28 — все дороги (слой дорог), а не только мосты, тоннели и подходы; записи 27 показываются и обновляются в фоне
+const FORMAT = 28;
 /** Роль члена, которая неизвестна (кеш старого формата): при отправке сверяемся с сервером только по type/ref. */
 export const UNKNOWN_ROLE = '?';
 /** Сколько тайлов хранить; при превышении удаляются самые старые. */
@@ -75,7 +76,7 @@ export class TileStore {
   async get(key: string): Promise<StoredTile | undefined> {
     const rec = await this.request<TileRecord | undefined>('readonly', (s) => s.get(key), 'тайлы: запрос к IndexedDB');
     if (rec?.format === FORMAT) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: rec.fetchedAt, via: rec.via, wire: rec.wire };
-    if (rec?.format === 26 || rec?.format === 25 || rec?.format === 24 || rec?.format === 23 || rec?.format === 22 || rec?.format === 21 || rec?.format === 20) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: 0, via: rec.via };
+    if (rec?.format === 27 || rec?.format === 26 || rec?.format === 25 || rec?.format === 24 || rec?.format === 23 || rec?.format === 22 || rec?.format === 21 || rec?.format === 20) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: 0, via: rec.via };
     if (rec?.format === 19) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, fetchedAt: 0, via: rec.via };
     if (rec?.format === 18) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, fetchedAt: 0, via: rec.via };
     if (rec?.format === 17) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, fetchedAt: 0, via: rec.via };

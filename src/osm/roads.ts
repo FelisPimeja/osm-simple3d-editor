@@ -3,8 +3,9 @@ import type { LonLat } from './model';
 import { parseLength } from './heights';
 
 /**
- * Дороги и железные дороги для объёмных мостов, тоннелей и развязок (эксперимент). Рисуем не все дороги, а только «неплоские»:
- * мосты, тоннели, пути с layer ≠ 0 — и их подходы (пандусы), по которым высота спускается к земле.
+ * Дороги и железные дороги: объёмные мосты, тоннели и развязки, а со слоем дорог — и все дороги на земле (эксперимент).
+ * Без слоя дорог рисуем только «неплоские»: мосты, тоннели, пути с layer ≠ 0 — и их подходы (пандусы), по которым
+ * высота спускается к земле (nearElevated).
  */
 export interface RoadWay {
   id: number;
@@ -59,41 +60,50 @@ export function isElevated(tags: Record<string, string>): boolean {
   return roadLevel(tags) !== 0 || isBridge(tags) || isTunnel(tags);
 }
 
-/**
- * Из ответа /map — неплоские дороги и всё, что связано с ними по сети не дальше ROAD_REACH_M
- * (остальные дороги не нужны: на них высота уже 0).
- */
+/** Из ответа /map — все дороги и рельсовые пути (какие из них рисовать, решает слой: см. nearElevated). */
 export function parseRoads(elements: OsmElement[]): RoadWay[] {
   const nodes = new Map<number, OsmNode>();
-  const ways: OsmWay[] = [];
+  const out: RoadWay[] = [];
+  for (const e of elements) if (e.type === 'node') nodes.set(e.id, e);
   for (const e of elements) {
-    if (e.type === 'node') nodes.set(e.id, e);
-    else if (e.type === 'way' && isRoadTags(e.tags)) ways.push(e);
+    if (e.type !== 'way' || !isRoadTags(e.tags)) continue;
+    const coords: LonLat[] = [], ids: number[] = [];
+    for (const n of e.nodes) { const p = nodes.get(n); if (p) { coords.push([p.lon, p.lat]); ids.push(n); } }
+    if (coords.length >= 2) out.push({ id: e.id, tags: e.tags!, nodes: ids, coords });
   }
+  return out;
+}
+
+/**
+ * Только неплоские пути и всё, что связано с ними по сети не дальше ROAD_REACH_M, и пути под мостами
+ * (остальные дороги лежат на земле — без слоя дорог их не рисуем).
+ */
+export function nearElevated(ways: RoadWay[]): RoadWay[] {
+  const pos = new Map<number, LonLat>();
+  for (const w of ways) w.nodes.forEach((n, k) => pos.set(n, w.coords[k]));
   // Сеть: узел → пути через него
   const byNode = new Map<number, number[]>();
   ways.forEach((w, i) => { for (const n of w.nodes) { const l = byNode.get(n); if (l) l.push(i); else byNode.set(n, [i]); } });
-  const pos = (id: number): LonLat | undefined => { const n = nodes.get(id); return n && [n.lon, n.lat]; };
 
   // Дейкстра от узлов неплоских путей по всей сети дорог, с отсечкой по расстоянию
   const dist = new Map<number, number>();
   const heap = new MinHeap();
   for (const w of ways) {
-    if (!isElevated(w.tags!)) continue;
-    for (const n of w.nodes) if (!dist.has(n) && nodes.has(n)) { dist.set(n, 0); heap.push(n, 0); }
+    if (!isElevated(w.tags)) continue;
+    for (const n of w.nodes) if (!dist.has(n)) { dist.set(n, 0); heap.push(n, 0); }
   }
   if (!dist.size) return [];
   while (heap.size) {
     const [n, d] = heap.pop();
     if (d > (dist.get(n) ?? Infinity)) continue;
-    const p = pos(n)!;
+    const p = pos.get(n)!;
     for (const wi of byNode.get(n) ?? []) {
       const ns = ways[wi].nodes;
       for (let k = 0; k < ns.length; k++) {
         if (ns[k] !== n) continue;
         for (const j of [k - 1, k + 1]) {
           const m = ns[j];
-          const q = m === undefined ? undefined : pos(m);
+          const q = m === undefined ? undefined : pos.get(m);
           if (!q) continue;
           const nd = d + metres(p, q);
           if (nd > ROAD_REACH_M || nd >= (dist.get(m) ?? Infinity)) continue;
@@ -105,25 +115,17 @@ export function parseRoads(elements: OsmElement[]): RoadWay[] {
   }
 
   // Пути под мостами (не связанные с ними по сети, например рельсы под путепроводом) — по пересечению габаритов
-  const bbox = (w: OsmWay) => {
+  const bbox = (w: RoadWay) => {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const n of w.nodes) { const p = pos(n); if (p) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); } }
+    for (const [x, y] of w.coords) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
     return [x0, y0, x1, y1];
   };
-  const raised = ways.filter((w) => isElevated(w.tags!) && roadLevel(w.tags!) >= 0).map(bbox);
-  const under = (w: OsmWay) => {
+  const raised = ways.filter((w) => isElevated(w.tags) && roadLevel(w.tags) >= 0).map(bbox);
+  const under = (w: RoadWay) => {
     const [a0, b0, a1, b1] = bbox(w);
     return raised.some(([c0, d0, c1, d1]) => a0 <= c1 && c0 <= a1 && b0 <= d1 && d0 <= b1);
   };
-
-  const out: RoadWay[] = [];
-  for (const w of ways) {
-    if (!w.nodes.some((n) => dist.has(n)) && !under(w)) continue;
-    const coords: LonLat[] = [], ids: number[] = [];
-    for (const n of w.nodes) { const p = pos(n); if (p) { coords.push(p); ids.push(n); } }
-    if (coords.length >= 2) out.push({ id: w.id, tags: w.tags!, nodes: ids, coords });
-  }
-  return out;
+  return ways.filter((w) => w.nodes.some((n) => dist.has(n)) || under(w));
 }
 
 /** Расстояние между точками, м (локально плоское приближение). */

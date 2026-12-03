@@ -339,6 +339,45 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
   });
   const n = xs.length;
+  const other0 = (e: Edge, v: number) => (e.a === v ? e.b : e.a);
+  const len0 = (e: Edge) => Math.hypot(xs[e.b] - xs[e.a], ys[e.b] - ys[e.a]);
+  // --- Профиль по рельефу (отметка «основания» в каждой вершине; height выше — над ним). Вершина тянется к рельефу
+  // под собой и к соседям (мембрана: на длине reach неровности сглаживаются), затем уклон отрезка ограничивается.
+  // Мосты и тоннели рельеф под собой не берут — пролёт между концами. Считается до высот мостов: просвет над нижним
+  // путём и над зданием — в отметках над морем (основание моста над долиной и дороги в ней разные)
+  const base = new Float64Array(n);
+  if (terrain) {
+    const t = new Float64Array(n);
+    for (let v = 0; v < n; v++) t[v] = terrainAt(terrain, xs[v], ys[v]);
+    const span = edges.map((e) => { const tg = ways[e.way].tags; return isBridge(tg) || isTunnel(tg); });
+    const prof = edges.map((e) => profileOf(ways[e.way].tags));
+    const wData = new Float64Array(n);
+    edges.forEach((e, ei) => { if (!span[ei]) { wData[e.a] = 1; wData[e.b] = 1; } });
+    const adjB: number[][] = Array.from({ length: n }, () => []);
+    edges.forEach((e, i) => { adjB[e.a].push(i); adjB[e.b].push(i); });
+    const lam = edges.map((e, ei) => { const l = Math.max(1, len0(e)); return (prof[ei].reach / l) ** 2; });
+    base.set(t);
+    // Гаусс — Зейдель по вершинам
+    for (let it = 0; it < PROFILE_ITERATIONS; it++) {
+      for (let v = 0; v < n; v++) {
+        let num = wData[v] * t[v], den = wData[v];
+        for (const ei of adjB[v]) { num += lam[ei] * base[other0(edges[ei], v)]; den += lam[ei]; }
+        if (den > 0) base[v] = num / den;
+      }
+    }
+    for (let it = 0; it < GRADE_PASSES; it++) {
+      let moved = false;
+      edges.forEach((e, ei) => {
+        const lim = prof[ei].grade * len0(e), d = base[e.b] - base[e.a];
+        if (!(Math.abs(d) > lim + 1e-3)) return;
+        const fix = (Math.abs(d) - lim) / 2 * Math.sign(d);
+        base[e.a] += fix; base[e.b] -= fix;
+        moved = true;
+      });
+      if (!moved) break;
+    }
+  }
+
 
   const other = (e: Edge, v: number) => (e.a === v ? e.b : e.a);
   const len = (e: Edge) => Math.hypot(xs[e.b] - xs[e.a], ys[e.b] - ys[e.a]);
@@ -359,6 +398,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   };
   edges.forEach((_, ei) => { for (const k of cells(ei)) { const l = grid.get(k); if (l) l.push(ei); else grid.set(k, [ei]); } });
   /** Отрезок моста над путём внизу → запас по сторонам, м, и нужная высота полотна там (низ + габарит + настил). */
+  /** Параметры точки пересечения на отрезках e и f (0…1). */
+  const crossParams = (e: Edge, f: Edge): [number, number] => {
+    const rx = xs[e.b] - xs[e.a], ry = ys[e.b] - ys[e.a], sx = xs[f.b] - xs[f.a], sy = ys[f.b] - ys[f.a];
+    const den = rx * sy - ry * sx;
+    if (Math.abs(den) < 1e-9) return [0.5, 0.5];
+    const qx = xs[f.a] - xs[e.a], qy = ys[f.a] - ys[e.a];
+    return [(qx * sy - qy * sx) / den, (qx * ry - qy * rx) / den];
+  };
+  /** Рельеф под серединой отрезка над его основанием, м (здание стоит на рельефе, а высоты пути — над основанием). */
+  const groundOverBase = (ei: number) => {
+    if (!terrain) return 0;
+    const e = edges[ei];
+    return terrainAt(terrain, (xs[e.a] + xs[e.b]) / 2, (ys[e.a] + ys[e.b]) / 2) - (base[e.a] + base[e.b]) / 2;
+  };
   const crossAt = new Map<number, { r: number; need: number }>();
   edges.forEach((e, ei) => {
     if (!raised(e.way)) return;
@@ -369,7 +422,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (!segmentsCross([xs[e.a], ys[e.a]], [xs[e.b], ys[e.b]], [xs[f.a], ys[f.a]], [xs[f.b], ys[f.b]])) continue;
       const c = crossAt.get(ei) ?? { r: 0, need: 0 };
       c.r = Math.max(c.r, roadWidth(ways[f.way].tags) / 2 + 2);
-      c.need = Math.max(c.need, (wayHeight[f.way] ?? 0) + clearance(ways[f.way].tags) + DECK_M);
+      // Высоты путей — над своими основаниями: нижний путь в долине ниже основания моста на разницу оснований
+      const [te, tf] = crossParams(e, f);
+      const dBase = (base[f.a] + (base[f.b] - base[f.a]) * tf) - (base[e.a] + (base[e.b] - base[e.a]) * te);
+      c.need = Math.max(c.need, (wayHeight[f.way] ?? 0) + clearance(ways[f.way].tags) + DECK_M + dBase);
       crossAt.set(ei, c);
     }
   });
@@ -441,7 +497,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const bt = bodyTop.get(e.way);
         const c = crossAt.get(ei) ?? { r: 0, need: 0 };
         c.r = Math.max(c.r, 2);
-        c.need = Math.max(c.need, bt !== undefined ? bt : o.top + OBSTACLE_CLEARANCE_M + DECK_M);
+        c.need = Math.max(c.need, (bt !== undefined ? bt : o.top + OBSTACLE_CLEARANCE_M + DECK_M) + groundOverBase(ei));
         crossAt.set(ei, c);
       }
     });
@@ -640,40 +696,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     height.set(tmp);
   }
 
-  // --- Профиль по рельефу (отметка «основания» в каждой вершине; height выше — над ним). Вершина тянется к рельефу
-  // под собой и к соседям (мембрана: на длине reach неровности сглаживаются), затем уклон отрезка ограничивается.
-  // Мосты и тоннели рельеф под собой не берут — пролёт между концами
-  const base = new Float64Array(n);
-  if (terrain) {
-    const t = new Float64Array(n);
-    for (let v = 0; v < n; v++) t[v] = terrainAt(terrain, xs[v], ys[v]);
-    const span = edges.map((e) => { const tg = ways[e.way].tags; return isBridge(tg) || isTunnel(tg); });
-    const prof = edges.map((e) => profileOf(ways[e.way].tags));
-    const wData = new Float64Array(n);
-    edges.forEach((e, ei) => { if (!span[ei]) { wData[e.a] = 1; wData[e.b] = 1; } });
-    const lam = edges.map((e, ei) => { const l = Math.max(1, len(e)); return (prof[ei].reach / l) ** 2; });
-    base.set(t);
-    // Гаусс — Зейдель по вершинам
-    for (let it = 0; it < PROFILE_ITERATIONS; it++) {
-      for (let v = 0; v < n; v++) {
-        let num = wData[v] * t[v], den = wData[v];
-        for (const ei of adj[v]) { num += lam[ei] * base[other(edges[ei], v)]; den += lam[ei]; }
-        if (den > 0) base[v] = num / den;
-      }
-    }
-    for (let it = 0; it < GRADE_PASSES; it++) {
-      let moved = false;
-      edges.forEach((e, ei) => {
-        const lim = prof[ei].grade * len(e), d = base[e.b] - base[e.a];
-        if (!(Math.abs(d) > lim + 1e-3)) return;
-        const fix = (Math.abs(d) - lim) / 2 * Math.sign(d);
-        base[e.a] += fix; base[e.b] -= fix;
-        moved = true;
-      });
-      if (!moved) break;
-    }
-  }
-
   // --- Какие отрезки рисуем: неплоские пути целиком, подходы — пока они над (под) землёй
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
@@ -736,13 +758,33 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     tri(out, col, c, ...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
   };
 
+  /** Основание пути wi у точки: по ближайшему его отрезку (объёмные части собраны над основанием). */
+  const byWay = new Map<number, number[]>();
+  edges.forEach((e, ei) => { const l = byWay.get(e.way); if (l) l.push(ei); else byWay.set(e.way, [ei]); });
+  const baseOnWay = (x: number, y: number, wi: number): number => {
+    if (!terrain) return 0;
+    const gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
+    let best = Infinity, off = NaN;
+    const tryEdge = (ei: number) => {
+      const e = edges[ei], dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
+      const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
+      const d = Math.hypot(x - xs[e.a] - tt * dx, y - ys[e.a] - tt * dy);
+      if (d < best) { best = d; off = base[e.a] + (base[e.b] - base[e.a]) * tt; }
+    };
+    for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) if (edges[ei].way === wi) tryEdge(ei);
+    if (Number.isNaN(off)) for (const ei of byWay.get(wi) ?? []) tryEdge(ei);
+    return Number.isNaN(off) ? terrainAt(terrain, x, y) : off;
+  };
+
   /** Опора-параллелепипед от земли до z: центр (cx, cy), (dx, dy) — единичное направление «вдоль моста». */
   const pierBox = (cx: number, cy: number, dx: number, dy: number, along: number, across: number, z: number) => {
+    // Низ — на рельефе (основание моста над долиной выше дна); z и низ — над основанием пути (см. подъём ниже)
+    const z0 = terrain && cur >= 0 ? terrainAt(terrain, cx, cy) - baseOnWay(cx, cy, cur) : 0;
     const tx = dx * along / 2, ty = dy * along / 2, nx = -dy * across / 2, ny = dx * across / 2;
     const corners = [[cx + tx + nx, cy + ty + ny], [cx - tx + nx, cy - ty + ny], [cx - tx - nx, cy - ty - ny], [cx + tx - nx, cy + ty - ny]];
     for (let i = 0; i < 4; i++) {
       const p = corners[i], q = corners[(i + 1) % 4];
-      quad(solid, solidC, CONCRETE, [p[0], p[1], 0], [q[0], q[1], 0], [q[0], q[1], z], [p[0], p[1], z]);
+      quad(solid, solidC, CONCRETE, [p[0], p[1], z0], [q[0], q[1], z0], [q[0], q[1], z], [p[0], p[1], z]);
     }
   };
 
@@ -1198,23 +1240,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   // Объёмные части собраны над нулём: поднять на профиль ближайшего отрезка своего пути (низ опор и стенок — на основание)
   if (terrain) {
-    const byWay = new Map<number, number[]>();
-    edges.forEach((e, ei) => { const l = byWay.get(e.way); if (l) l.push(ei); else byWay.set(e.way, [ei]); });
     const lift = (pos: number[], wOf: number[]) => {
-      for (let i = 0; i < pos.length; i += 3) {
-        const x = pos[i], y = pos[i + 1], gx = Math.floor(x / CELL), gy = Math.floor(y / CELL);
-        let best = Infinity, off = NaN;
-        const tryEdge = (ei: number) => {
-          const e = edges[ei], dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
-          const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
-          const d = Math.hypot(x - xs[e.a] - tt * dx, y - ys[e.a] - tt * dy);
-          if (d < best) { best = d; off = base[e.a] + (base[e.b] - base[e.a]) * tt; }
-        };
-        const wi = wOf[Math.floor(i / 9)];
-        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) if (edges[ei].way === wi) tryEdge(ei);
-        if (Number.isNaN(off)) for (const ei of byWay.get(wi) ?? []) tryEdge(ei);
-        pos[i + 2] += Number.isNaN(off) ? terrainAt(terrain, x, y) : off;
-      }
+      for (let i = 0; i < pos.length; i += 3) pos[i + 2] += baseOnWay(pos[i], pos[i + 1], wOf[Math.floor(i / 9)]);
     };
     lift(solid, solidW);
     lift(glass, glassW);

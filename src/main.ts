@@ -714,6 +714,22 @@ function syncBasemapLayers() {
   applyVectorStyle(id !== MAP_BASEMAP);
 }
 
+/**
+ * Линии дорог, мостов и тоннелей стиля карты (OpenFreeMap liberty: road_*, bridge_*, tunnel_* из transportation)
+ * прячем, когда их рисуют наши 3D-слои: road_* — при «Показывать дороги», bridge_* — при мостах, tunnel_* — при
+ * тоннелях. Рельсы на земле 3D-слой не рисует — road_*rail* остаются. Подписи, стрелки и пешеходные площади — тоже.
+ */
+function syncBasemapRoads() {
+  if (!mapLoaded) return;
+  for (const l of map.getStyle().layers) {
+    if (l.type !== 'line' || (l as { 'source-layer'?: string })['source-layer'] !== 'transportation') continue;
+    const kind = l.id.split('_')[0];
+    const ours = kind === 'road' ? gfx.roads3d && !l.id.includes('rail') : kind === 'bridge' ? gfx.bridges3d : kind === 'tunnel' ? gfx.tunnels3d : false;
+    const want = ours ? 'none' : 'visible';
+    if ((map.getLayoutProperty(l.id, 'visibility') ?? 'visible') !== want) map.setLayoutProperty(l.id, 'visibility', want);
+  }
+}
+
 /** Слои стиля карты (без фона и экструзий) и их прозрачность в стиле — запоминаются при загрузке. */
 let styleLayers: { id: string; opacity: Record<string, unknown> }[] = [];
 /** После смены прозрачности слоёв стиля: заслонение подписей оборачивает их заново (задаётся ниже, где оно создано). */
@@ -1626,6 +1642,7 @@ map.on('load', () => {
   mapLoaded = true;
   applyTileBuildingsView();
   syncBasemapLayers();
+  syncBasemapRoads();
   overpass.setSource(tileSource());
   applyDate();
   refreshOverpass();
@@ -1959,6 +1976,7 @@ function applyGraphics() {
   if (barriersLayer.isEnabled !== gfx.barriers) { barriersLayer.setEnabled(gfx.barriers); scheduleBarriers(); }
   if (modelsLayer.isEnabled !== gfx.models3dmr) { modelsLayer.setEnabled(gfx.models3dmr); scheduleModels(); }
   modelPins.setShown(gfx.models3dmr);
+  syncBasemapRoads();
   const roadsOn = gfx.bridges3d || gfx.tunnels3d || gfx.roads3d;
   roadsLayer.setKinds(gfx.bridges3d, gfx.tunnels3d, gfx.roads3d);
   scheduleRoads();

@@ -329,6 +329,8 @@ const GROUND_ROAD_Z = 0.08;
 const GROUND_PATH_Z = 0.05;
 /** Сторон многоугольника заплатки на перекрёстке. */
 const JUNCTION_SIDES = 12;
+/** Точек на дуге скругления угла перекрёстка (разбивка поверхности). */
+const JUNCTION_ARC_STEPS = 4;
 /** Щель между параллельными лентами шире этого, м, — не заливаем (газон, разделительная полоса). */
 const FILL_GAP_M = 3;
 /** Бордюр между дорогой и тротуаром без разметки, м, и радиус действия узла kerb=* на переходе, м. */
@@ -1389,6 +1391,50 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (partitionDebug) fps.push({ owner: e.way, prio: wayPrio(e.way), shape: [[p0, p1, p2, p3].map((q) => [q[0], q[1]] as [number, number])] });
       else push(e.way, colOf(e.way), ...p3, ...p2, ...p1, ...p3, ...p1, ...p0);
     });
+    /**
+     * Полигон перекрёстка (как в osm2streets): дороги узла по кругу; у соседних по кругу дорог — угол бордюров P,
+     * пересечение левого края одной и правого края следующей; угол скругляется: дуга (квадратичная кривая с вершиной в P)
+     * от точек на краях дальше P на радиус. Почти прямое продолжение или угол больше развёрнутого — края соединяются
+     * прямо на полуширине. Конец каждой дороги — от правого угла до левого.
+     */
+    const junctionRing = (v: number, es: number[]): [number, number][] | undefined => {
+      const roads = es.map((ei) => {
+        const e = edges[ei], far = other(e, v), l = Math.hypot(xs[far] - xs[v], ys[far] - ys[v]) || 1;
+        const dx = (xs[far] - xs[v]) / l, dy = (ys[far] - ys[v]) / l;
+        return { way: e.way, dx, dy, nx: -dy, ny: dx, h: widths[e.way] / 2, len: l, ang: Math.atan2(dy, dx) };
+      }).sort((a, b) => a.ang - b.ang);
+      const k = roads.length;
+      /** Точка на краю дороги i: side +1 — левый, −1 — правый, на расстоянии t от узла. */
+      const edgePt = (i: number, side: number, t: number): [number, number] => {
+        const q = roads[i];
+        return [xs[v] + q.dx * t + q.nx * q.h * side, ys[v] + q.dy * t + q.ny * q.h * side];
+      };
+      const out: [number, number][] = [];
+      for (let i = 0; i < k; i++) {
+        const a = roads[i], b = roads[(i + 1) % k];
+        // Левый край a: v + n_a h_a + d_a s; правый край b: v − n_b h_b + d_b u
+        const ox = -b.nx * b.h - a.nx * a.h, oy = -b.ny * b.h - a.ny * a.h;
+        const den = a.dx * -b.dy - a.dy * -b.dx;
+        let s = NaN, u = NaN;
+        if (Math.abs(den) > 0.05) { s = (ox * -b.dy - oy * -b.dx) / den; u = (a.dx * oy - a.dy * ox) / den; }
+        const limit = (q: typeof a) => Math.max(q.h, Math.min(q.len, 4 * q.h + 6));
+        const R = Math.min(cornerRadius(a.way), cornerRadius(b.way));
+        if (!(s > 0 && u > 0 && s <= limit(a) && u <= limit(b))) {
+          // Без угла: прямо от левого края a к правому краю b на полуширине
+          out.push(edgePt(i, 1, Math.min(a.h, a.len)), edgePt((i + 1) % k, -1, Math.min(b.h, b.len)));
+          continue;
+        }
+        const P: [number, number] = [xs[v] + a.nx * a.h + a.dx * s, ys[v] + a.ny * a.h + a.dy * s];
+        const T1 = edgePt(i, 1, Math.min(s + R, limit(a))), T2 = edgePt((i + 1) % k, -1, Math.min(u + R, limit(b)));
+        for (let j = 0; j <= JUNCTION_ARC_STEPS; j++) {
+          const t = j / JUNCTION_ARC_STEPS, w0 = (1 - t) * (1 - t), w1 = 2 * t * (1 - t), w2 = t * t;
+          out.push([w0 * T1[0] + w1 * P[0] + w2 * T2[0], w0 * T1[1] + w1 * P[1] + w2 * T2[1]]);
+        }
+      }
+      return out.length >= 3 ? out : undefined;
+    };
+    /** Радиус скругления угла перекрёстка по классу дороги, м. */
+    const cornerRadius = (wi: number) => { const h = (ways[wi].tags.highway ?? '').replace(/_link$/, ''); return PATHS.has(h) ? 1 : h === 'motorway' || h === 'trunk' || h === 'primary' ? 6 : h === 'secondary' || h === 'tertiary' ? 5 : h === 'service' ? 2 : 4; };
     // Перекрёсток (три и больше лент) и стык с объёмной частью — многоугольник по самой широкой ленте:
     // без него у прямоугольных концов лент на углах дыры
     for (let v = 0; v < n; v++) {
@@ -1399,10 +1445,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       for (const ei of fs) if (zOf(edges[ei].way) > zOf(wi) || (zOf(edges[ei].way) === zOf(wi) && widths[edges[ei].way] > widths[wi])) wi = edges[ei].way;
       const r = widths[wi] / 2, z = base[v] + zOf(wi) + kerbRaise[v] + 0.01;
       if (partitionDebug) {
-        // Пятно перекрёстка — у самой важной дороги узла, чуть важнее её лент
-        const ring: [number, number][] = [];
-        for (let i = 0; i < JUNCTION_SIDES; i++) { const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI; ring.push([xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0)]); }
-        fps.push({ owner: wi, prio: wayPrio(wi) - 0.001, shape: [ring] });
+        // Перекрёсток — у самой важной дороги узла (по классу), чуть важнее её лент
+        let main = edges[fs[0]].way;
+        for (const ei of fs) if (wayPrio(edges[ei].way) < wayPrio(main)) main = edges[ei].way;
+        const ring = fs.length >= 3 ? junctionRing(v, fs) : undefined;
+        if (!ring) {
+          const disc: [number, number][] = [];
+          for (let i = 0; i < JUNCTION_SIDES; i++) { const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI; disc.push([xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0)]); }
+          fps.push({ owner: main, prio: wayPrio(main) - 0.001, shape: [disc] });
+        } else fps.push({ owner: main, prio: wayPrio(main) - 0.001, shape: [ring] });
         continue;
       }
       for (let i = 0; i < JUNCTION_SIDES; i++) {

@@ -67,8 +67,11 @@ function deckEdges(p: ArrayLike<number>): THREE.BufferGeometry {
   return g;
 }
 
-/** Дороги на земле: ниже по глубине, чем полотно мостов, без теней и рёбер. */
-const GROUND = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 });
+/**
+ * Дороги на земле, без теней и рёбер. Сдвиг глубины — к камере: лента лежит над рельефом на десятки сантиметров, а
+ * издалека точности буфера глубины на это не хватает, и рельеф перекрывал ленту.
+ */
+const GROUND = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2 });
 const GLASS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false });
 /** Цвета как у зданий: выделенное, монохром непрозрачного и стекла. */
 const HIGHLIGHT = new THREE.Color('#97beff');

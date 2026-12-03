@@ -1976,6 +1976,8 @@ function applyGraphics() {
   if (barriersLayer.isEnabled !== gfx.barriers) { barriersLayer.setEnabled(gfx.barriers); scheduleBarriers(); }
   if (modelsLayer.isEnabled !== gfx.models3dmr) { modelsLayer.setEnabled(gfx.models3dmr); scheduleModels(); }
   modelPins.setShown(gfx.models3dmr);
+  // Источник рельефа — только при включённом 3D рельефе
+  demSelect.disabled = !gfx.terrain;
   syncBasemapRoads();
   const roadsOn = gfx.bridges3d || gfx.tunnels3d || gfx.roads3d;
   roadsLayer.setKinds(gfx.bridges3d, gfx.tunnels3d, gfx.roads3d);

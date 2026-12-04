@@ -1425,6 +1425,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           continue;
         }
         const P: [number, number] = [xs[v] + a.nx * a.h + a.dx * s, ys[v] + a.ny * a.h + a.dy * s];
+        // Дорожка у проезжей части — прямое примыкание: угол без скругления (дорожка доходит до края проезжей части,
+        // без выступа покрытия дороги на дорожку)
+        if (isPath(a.way) !== isPath(b.way)) { out.push(P); continue; }
         const T1 = edgePt(i, 1, Math.min(s + R, limit(a))), T2 = edgePt((i + 1) % k, -1, Math.min(u + R, limit(b)));
         for (let j = 0; j <= JUNCTION_ARC_STEPS; j++) {
           const t = j / JUNCTION_ARC_STEPS, w0 = (1 - t) * (1 - t), w1 = 2 * t * (1 - t), w2 = t * t;

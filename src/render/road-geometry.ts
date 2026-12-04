@@ -325,6 +325,9 @@ const GROUND_PATH_Z = 0.05;
 /** Сторон многоугольника заплатки на перекрёстке. */
 const JUNCTION_SIDES = 12;
 /** Точек на дуге скругления угла перекрёстка (разбивка поверхности). */
+/** Запас под скругление угла идёт вдоль дороги, пока она почти прямая (до излома больше ~4°: за ним бордюр уходит
+ * в сторону, касательная по прямой ложилась мимо него ступенькой; у излома — своё скругление). */
+const STRAIGHT_COS = Math.cos((4 * Math.PI) / 180);
 const JUNCTION_ARC_STEPS = 4;
 /** Щель между параллельными лентами шире этого, м, — не заливаем (газон, разделительная полоса). */
 const FILL_GAP_M = 3;
@@ -1404,6 +1407,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const kerbDemand = new Map<string, { v: number; T: number }[]>();
     let measuring = false;
     const kerbKey = (v: number, end: number, side: number) => (v < end ? `${v}:${end}:${side}` : `${end}:${v}:${-side}`);
+    /** Следующий отрезок улицы за узлом at (своим путём или продолжением улицы; узлы, где только дорожки, — насквозь). */
+    const nextOf = (cur: number, at: number, wi: number): number | undefined => {
+      const roadsHere = fAdj[at].filter((x) => x !== cur && !isPath(edges[x].way));
+      const t0 = ways[wi].tags, tn = roadsHere.length === 1 ? ways[edges[roadsHere[0]].way].tags : undefined;
+      return tn && (edges[roadsHere[0]].way === wi || (tn.highway === t0.highway && tn.name === t0.name)) ? roadsHere[0] : undefined;
+    };
     const junctionRing = (v: number, es: number[]): { ring: [number, number][]; arms: { way: number; ang: number; h: number }[]; corners: { pts: [number, number][]; mid: [number, number] }[] } | undefined => {
       const roads = es.map((ei) => {
         const e = edges[ei], far = other(e, v), l = Math.hypot(xs[far] - xs[v], ys[far] - ys[v]) || 1;
@@ -1414,15 +1423,35 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         while (reach < 40) {
           // Дальше по своему пути — и через узлы, где примыкают только дорожки (переходы в паре метров от перекрёстка)
           // или на продолжение улицы другим путём (тот же класс и имя)
-          const roadsHere = fAdj[at].filter((x) => x !== cur && !isPath(edges[x].way));
-          const t0 = ways[e.way].tags, tn = roadsHere.length === 1 ? ways[edges[roadsHere[0]].way].tags : undefined;
-          const next = tn && (edges[roadsHere[0]].way === e.way || (tn.highway === t0.highway && tn.name === t0.name)) ? roadsHere[0] : undefined;
+          const next = nextOf(cur, at, e.way);
           if (next === undefined) break;
           const nf = other(edges[next], at), nl = Math.hypot(xs[nf] - xs[at], ys[nf] - ys[at]);
-          if (((xs[nf] - xs[at]) * dx + (ys[nf] - ys[at]) * dy) / (nl || 1) < 0.97) break;
+          if (((xs[nf] - xs[at]) * dx + (ys[nf] - ys[at]) * dy) / (nl || 1) < STRAIGHT_COS) break;
           reach += nl; cur = next; at = nf;
         }
-        return { way: e.way, dx, dy, nx: -dy, ny: dx, h: widths[e.way] / 2, len: reach, end: at, ang: Math.atan2(dy, dx) };
+        // Дальше — следующие прямые участки за изломами (до двух): у короткого прямого участка скругление касается
+        // бордюра уже за изломом
+        const legs = [{ x: xs[v], y: ys[v], dx, dy, len: reach }];
+        let total = reach, lcur = cur, lat = at;
+        while (legs.length < 3 && total < 40) {
+          const nx0 = nextOf(lcur, lat, e.way);
+          if (nx0 === undefined) break;
+          let f = other(edges[nx0], lat), L0 = Math.hypot(xs[f] - xs[lat], ys[f] - ys[lat]) || 1;
+          const ldx = (xs[f] - xs[lat]) / L0, ldy = (ys[f] - ys[lat]) / L0, last = legs[legs.length - 1];
+          if (ldx * last.dx + ldy * last.dy < 0.5) break;
+          const leg = { x: xs[lat], y: ys[lat], dx: ldx, dy: ldy, len: L0 };
+          let c2 = nx0;
+          for (;;) {
+            const nn = nextOf(c2, f, e.way);
+            if (nn === undefined || leg.len + total >= 40) break;
+            const g = other(edges[nn], f), gl = Math.hypot(xs[g] - xs[f], ys[g] - ys[f]) || 1;
+            if (((xs[g] - xs[f]) * ldx + (ys[g] - ys[f]) * ldy) / gl < STRAIGHT_COS) break;
+            leg.len += gl; c2 = nn; f = g;
+          }
+          legs.push(leg);
+          total += leg.len; lcur = c2; lat = f;
+        }
+        return { way: e.way, dx, dy, nx: -dy, ny: dx, h: widths[e.way] / 2, len: reach, end: at, ang: Math.atan2(dy, dx), legs };
       }).sort((a, b) => a.ang - b.ang);
       const k = roads.length;
       /** Точка на краю дороги i: side +1 — левый, −1 — правый, на расстоянии t от узла. */
@@ -1462,34 +1491,93 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (isPath(a.way) !== isPath(b.way)) { corners.push({ pts: [P], mid: P, ta: s, tb: u }); continue; }
         // Дуга окружности радиуса R, касательная к обоим краям: касание на расстоянии R / tg(φ/2) от угла P (φ — угол
         // между краями); не хватает длины края — радиус меньше, чтобы дуга вписалась
-        const phi = Math.acos(Math.max(-1, Math.min(1, a.dx * b.dx + a.dy * b.dy)));
-        const tanHalf = Math.tan(phi / 2);
-        let L = R / Math.max(tanHalf, 1e-3);
-        L = Math.min(L, limit(a) - s, limit(b) - u);
-        const ka = kerbKey(v, a.end, 1), kb = kerbKey(v, b.end, -1);
-        if (measuring) {
-          for (const [key, T] of [[ka, s + L], [kb, u + L]] as const) { const l = kerbDemand.get(key); if (l) l.push({ v, T }); else kerbDemand.set(key, [{ v, T }]); }
-        } else for (const [key, t0, q] of [[ka, s, a], [kb, u, b]] as const) {
-          const o = kerbDemand.get(key)?.find((d) => d.v !== v);
-          const T = t0 + L;
-          if (o && T + o.T > q.len) L = Math.min(L, (q.len * T) / (T + o.T) - t0);
+        type Leg = { x: number; y: number; dx: number; dy: number; len: number };
+        /** Край участка: точка начала со смещением на полуширину (side +1 — левый) и направление. */
+        const kerbLine = (q: typeof a, g: Leg, side: number) => ({ x: g.x - g.dy * q.h * side, y: g.y + g.dx * q.h * side, dx: g.dx, dy: g.dy });
+        /** Пересечение линий p + d·t и q + e·w: [t, w]. */
+        const cross = (p: { x: number; y: number; dx: number; dy: number }, q: { x: number; y: number; dx: number; dy: number }): [number, number] | undefined => {
+          const dn = p.dx * -q.dy - p.dy * -q.dx;
+          if (Math.abs(dn) < 1e-6) return;
+          const ox2 = q.x - p.x, oy2 = q.y - p.y;
+          return [(ox2 * -q.dy - oy2 * -q.dx) / dn, (p.dx * oy2 - p.dy * ox2) / dn];
+        };
+        /** Вершины бордюра на изломах до участка m (side): [точки, параметр первой на крае первого участка]. */
+        const kerbWalk = (q: typeof a, m: number, side: number): { pts: [number, number][]; t0: number } => {
+          const pts: [number, number][] = [];
+          let t0 = NaN;
+          for (let g = 1; g <= m; g++) {
+            const l1 = kerbLine(q, q.legs[g - 1], side), l2 = kerbLine(q, q.legs[g], side), c = cross(l1, l2);
+            const t = c ? c[0] : q.legs[g - 1].len;
+            pts.push([l1.x + l1.dx * t, l1.y + l1.dy * t]);
+            if (g === 1) t0 = t;
+          }
+          return { pts, t0 };
+        };
+        /** Дуга радиуса R, касательная к краю участка ia дороги a и участка ib дороги b; касание вне участков — нет. */
+        const arcOn = (ia: number, ib: number, Lmax: number | undefined) => {
+          const la = kerbLine(a, a.legs[ia], 1), lb = kerbLine(b, b.legs[ib], -1), c = cross(la, lb);
+          if (!c) return;
+          const [s2, u2] = c;
+          const phi = Math.acos(Math.max(-1, Math.min(1, la.dx * lb.dx + la.dy * lb.dy)));
+          if (phi < 0.05) return;
+          const tanHalf = Math.tan(phi / 2);
+          let L = R / Math.max(tanHalf, 1e-3);
+          if (Lmax !== undefined) L = Math.min(L, Lmax);
+          // Касания — на своих участках (у первого — дальше угла бордюров)
+          const ta2 = s2 + L, tb2 = u2 + L;
+          if (Lmax === undefined && (ta2 > a.legs[ia].len || tb2 > b.legs[ib].len || ta2 < (ia ? 0 : s2) || tb2 < (ib ? 0 : u2))) return;
+          return { P: [la.x + la.dx * s2, la.y + la.dy * s2] as [number, number], la, lb, L, phi, s2, u2 };
+        };
+        // Полный радиус: по первым участкам, иначе — по краю за изломом (короткий прямой участок у перекрёстка);
+        // не вписывается нигде — по первым участкам, меньшим радиусом
+        let pick: { ia: number; ib: number; arc: NonNullable<ReturnType<typeof arcOn>> } | undefined;
+        const full0 = arcOn(0, 0, undefined);
+        if (full0 && full0.s2 + full0.L <= limit(a) && full0.u2 + full0.L <= limit(b)) pick = { ia: 0, ib: 0, arc: full0 };
+        for (let sum = 1; !pick && sum <= 4; sum++) for (let ia = 0; ia <= sum && !pick; ia++) {
+          const ib = sum - ia;
+          if (ia >= a.legs.length || ib >= b.legs.length) continue;
+          const arc = arcOn(ia, ib, undefined);
+          if (arc) pick = { ia, ib, arc };
         }
-        if (!(L > 0.05) || phi < 0.05) { corners.push({ pts: [P], mid: P, ta: s, tb: u }); continue; }
-        const r = L * tanHalf;
-        const T1: [number, number] = [P[0] + a.dx * L, P[1] + a.dy * L], T2: [number, number] = [P[0] + b.dx * L, P[1] + b.dy * L];
-        // Центр — на биссектрисе угла, на r / sin(φ/2) от P
-        const bx = a.dx + b.dx, by = a.dy + b.dy, bl = Math.hypot(bx, by) || 1, dc = r / Math.sin(phi / 2);
-        const C = [P[0] + (bx / bl) * dc, P[1] + (by / bl) * dc];
+        if (!pick) {
+          const phi0 = Math.acos(Math.max(-1, Math.min(1, a.dx * b.dx + a.dy * b.dy)));
+          let L = R / Math.max(Math.tan(phi0 / 2), 1e-3);
+          L = Math.min(L, limit(a) - s, limit(b) - u);
+          const ka = kerbKey(v, a.end, 1), kb = kerbKey(v, b.end, -1);
+          if (measuring) {
+            for (const [key, T] of [[ka, s + L], [kb, u + L]] as const) { const l = kerbDemand.get(key); if (l) l.push({ v, T }); else kerbDemand.set(key, [{ v, T }]); }
+          } else for (const [key, t0, q] of [[ka, s, a], [kb, u, b]] as const) {
+            const o = kerbDemand.get(key)?.find((d) => d.v !== v);
+            const T = t0 + L;
+            if (o && T + o.T > q.len) L = Math.min(L, (q.len * T) / (T + o.T) - t0);
+          }
+          const arc = L > 0.05 ? arcOn(0, 0, L) : undefined;
+          if (arc) pick = { ia: 0, ib: 0, arc };
+        } else if (measuring && pick.ia === 0 && pick.ib === 0) {
+          for (const [key, T] of [[kerbKey(v, a.end, 1), s + pick.arc.L], [kerbKey(v, b.end, -1), u + pick.arc.L]] as const) { const l = kerbDemand.get(key); if (l) l.push({ v, T }); else kerbDemand.set(key, [{ v, T }]); }
+        }
+        if (!pick) { corners.push({ pts: [P], mid: P, ta: s, tb: u }); continue; }
+        const { la, lb, L, phi, s2, u2 } = pick.arc, Pc = pick.arc.P;
+        const r = L * Math.tan(phi / 2);
+        const T1: [number, number] = [Pc[0] + la.dx * L, Pc[1] + la.dy * L], T2: [number, number] = [Pc[0] + lb.dx * L, Pc[1] + lb.dy * L];
+        // Центр — на биссектрисе угла, на r / sin(φ/2) от угла бордюров
+        const bx = la.dx + lb.dx, by = la.dy + lb.dy, bl = Math.hypot(bx, by) || 1, dc = r / Math.sin(phi / 2);
+        const C = [Pc[0] + (bx / bl) * dc, Pc[1] + (by / bl) * dc];
         const a1 = Math.atan2(T1[1] - C[1], T1[0] - C[0]);
         let a2 = Math.atan2(T2[1] - C[1], T2[0] - C[0]);
         // Короткой дугой (меньше π)
         while (a2 - a1 > Math.PI) a2 -= 2 * Math.PI;
         while (a2 - a1 < -Math.PI) a2 += 2 * Math.PI;
         const steps = Math.max(2, Math.min(16, Math.ceil(Math.abs(a2 - a1) * r / 0.5)));
-        const pts: [number, number][] = [];
-        for (let j = 0; j <= steps; j++) { const t = a1 + ((a2 - a1) * j) / steps; pts.push([C[0] + Math.cos(t) * r, C[1] + Math.sin(t) * r]); }
+        const arcPts: [number, number][] = [];
+        for (let j = 0; j <= steps; j++) { const t = a1 + ((a2 - a1) * j) / steps; arcPts.push([C[0] + Math.cos(t) * r, C[1] + Math.sin(t) * r]); }
         const am = (a1 + a2) / 2;
-        corners.push({ pts, mid: [C[0] + Math.cos(am) * r, C[1] + Math.sin(am) * r], ta: s + L, tb: u + L });
+        // Касание за изломом: контур идёт по бордюру через вершины изломов (от первого участка до дуги и обратно)
+        const wa = kerbWalk(a, pick.ia, 1), wb = kerbWalk(b, pick.ib, -1);
+        corners.push({
+          pts: [...wa.pts, ...arcPts, ...wb.pts.reverse()], mid: [C[0] + Math.cos(am) * r, C[1] + Math.sin(am) * r],
+          ta: pick.ia ? wa.t0 : s2 + L, tb: pick.ib ? wb.t0 : u2 + L,
+        });
       }
       // Между углами — конец дороги: по её краям до общего сечения (дальний из двух углов), а не наискось от угла к
       // углу — диагональ срезала край ленты клиньями, когда с одной стороны скругление, а с другой остриё за узлом

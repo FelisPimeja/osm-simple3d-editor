@@ -1460,6 +1460,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }));
       return best;
     };
+    /** Многоугольник по одну сторону прямой через (px, py) с нормалью (nx, ny): где (q − p)·n ≥ 0 (Сазерленд — Ходжман). */
+    const clipHalf = (ring: [number, number][], px: number, py: number, nx: number, ny: number): [number, number][] => {
+      const out: [number, number][] = [], d = (q: [number, number]) => (q[0] - px) * nx + (q[1] - py) * ny;
+      ring.forEach((a, i) => {
+        const b = ring[(i + 1) % ring.length], da = d(a), db = d(b);
+        if (da >= 0) out.push(a);
+        if ((da >= 0) !== (db >= 0)) { const t = da / (da - db); out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]); }
+      });
+      return out;
+    };
     /** Радиус скругления угла перекрёстка по классу дороги, м. */
     const cornerRadius = (wi: number) => { const h = (ways[wi].tags.highway ?? '').replace(/_link$/, ''); return PATHS.has(h) ? 1 : h === 'motorway' || h === 'trunk' || h === 'primary' ? 6 : h === 'secondary' || h === 'tertiary' ? 5 : h === 'service' ? 2 : 4; };
     // Перекрёсток (три и больше лент) и стык с объёмной частью — многоугольник по самой широкой ленте:
@@ -1479,12 +1489,24 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const ring = jr?.ring;
         const pair = jr && throughPair(jr.arms);
         if (jr && pair) {
-          // Сквозная улица (один путь или два): её ленты, важнее, сами вырезают свою полосу до узла; многоугольник
-          // перекрёстка — боковой дороге (конец со скруглениями до края улицы), чуть ниже улицы по важности
-          let side: number | undefined;
-          jr.arms.forEach((q, i) => { if (i !== pair[0] && i !== pair[1] && (side === undefined || wayPrio(q.way) < wayPrio(side))) side = q.way; });
-          const street = Math.min(wayPrio(jr.arms[pair[0]].way), wayPrio(jr.arms[pair[1]].way));
-          fps.push({ owner: side ?? jr.arms[pair[0]].way, prio: side === undefined ? street - 0.001 : street + 0.0005, shape: [jr.ring] });
+          // Сквозная дорога (один путь или два, классом выше — из пар на одной прямой): её ленты, важнее, проходят
+          // перекрёсток своей полосой; части многоугольника за краями полосы — примыкающей дороге со своей стороны
+          // (самой важной там; нет — сквозной), чуть ниже сквозной по важности
+          const A = jr.arms[pair[0]], dx = Math.cos(A.ang), dy = Math.sin(A.ang), nx = -dy, ny = dx;
+          const h = Math.max(A.h, jr.arms[pair[1]].h), street = Math.min(wayPrio(A.way), wayPrio(jr.arms[pair[1]].way));
+          for (const sgn of [1, -1]) {
+            const part = clipHalf(jr.ring, xs[v] + nx * h * sgn, ys[v] + ny * h * sgn, nx * sgn, ny * sgn);
+            if (part.length < 3) continue;
+            let side: number | undefined;
+            jr.arms.forEach((q, i) => {
+              if (i === pair[0] || i === pair[1] || (Math.cos(q.ang) * nx + Math.sin(q.ang) * ny) * sgn <= 0.2) return;
+              if (side === undefined || wayPrio(q.way) < wayPrio(side)) side = q.way;
+            });
+            fps.push({ owner: side ?? A.way, prio: side === undefined ? street - 0.001 : street + 0.0005, shape: [part] });
+          }
+          // Сама полоса у узла — сквозной (её ленты кончаются в узле поперёк, у излома полосы — щель)
+          const strip = clipHalf(clipHalf(jr.ring, xs[v] + nx * h, ys[v] + ny * h, -nx, -ny), xs[v] - nx * h, ys[v] - ny * h, nx, ny);
+          if (strip.length >= 3) fps.push({ owner: A.way, prio: street + 0.0005, shape: [strip] });
         } else if (jr && !pair) {
           // Сквозного пути нет (пути поворачивают в узле): перекрёсток — по секторам плеч, граница сектора — от узла
           // через середину угла; сектор — пути своего плеча (соседние сектора одного пути сливаются заливкой)

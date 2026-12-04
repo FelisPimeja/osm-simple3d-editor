@@ -1443,12 +1443,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     /**
      * Сквозная дорога через узел: два плеча почти на одной прямой (расхождение меньше 35°) — одного пути или двух
-     * (улица, разбитая в узле); из таких пар — самая важная. Нет — undefined.
+     * (улица, разбитая в узле: оба пути здесь кончаются, класс и имя те же); из таких пар — самая важная. Нет — undefined.
      */
     const throughPair = (arms: { way: number; ang: number }[]) => {
       let best: [number, number] | undefined, bestPrio = Infinity;
       arms.forEach((a, i) => arms.forEach((b, j) => {
         if (j <= i || Math.abs(Math.abs(Math.atan2(Math.sin(a.ang - b.ang), Math.cos(a.ang - b.ang))) - Math.PI) >= (35 * Math.PI) / 180) return;
+        // Два разных пути — одна улица, разбитая в узле: оба здесь кончаются (у каждого одно плечо), тот же класс и имя;
+        // иначе это разные дороги (два проезда, поворачивающих в узле, лежат на одной прямой случайно)
+        if (a.way !== b.way) {
+          const ta = ways[a.way].tags, tb = ways[b.way].tags, ones = (w: number) => arms.filter((q) => q.way === w).length === 1;
+          if (!ones(a.way) || !ones(b.way) || ta.highway !== tb.highway || ta.name !== tb.name) return;
+        }
         const p = Math.min(wayPrio(a.way), wayPrio(b.way));
         if (p < bestPrio) { bestPrio = p; best = [i, j]; }
       }));

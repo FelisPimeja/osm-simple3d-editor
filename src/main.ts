@@ -471,22 +471,32 @@ basemapCtrl?.addOverlay('contours', tr('Горизонтали'), tr('Линии
   showContours();
 });
 if (contours) showContours();
-// Отладка (только локально): подписи и значки векторной подложки (OpenFreeMap) — прозрачностью, не видимостью
-// (видимость symbol-слоёв переключает подземный этаж)
+// Отладка (только локально): подписи и значки векторной подложки (OpenFreeMap). Прячем пустыми text-field и icon-image:
+// прозрачность переписывает заслонение подписей, видимость слоёв — подземный этаж. Выбор — в localStorage
 if (import.meta.env.DEV && basemapCtrl) {
+  const SYMBOLS_KEY = 'osm3d.mapSymbols';
   const mapSymbols = { text: true, icon: true };
+  try { Object.assign(mapSymbols, JSON.parse(localStorage.getItem(SYMBOLS_KEY) ?? '{}')); } catch { /* нет хранилища */ }
   const saved = new Map<string, unknown>();
   const applyMapSymbols = () => {
-    if (!map.isStyleLoaded()) { map.once('load', applyMapSymbols); return; }
+    if (!map.isStyleLoaded()) return;
     for (const l of map.getStyle().layers) {
       if (l.type !== 'symbol' || !('source' in l) || map.getSource(l.source)?.type !== 'vector') continue;
-      for (const kind of ['text', 'icon'] as const) {
-        const prop = `${kind}-opacity` as const, key = `${l.id}|${prop}`;
-        if (!saved.has(key)) saved.set(key, map.getPaintProperty(l.id, prop));
-        map.setPaintProperty(l.id, prop, mapSymbols[kind] ? saved.get(key) as number | undefined : 0);
+      for (const [kind, prop] of [['text', 'text-field'], ['icon', 'icon-image']] as const) {
+        const key = `${l.id}|${prop}`;
+        if (!saved.has(key)) saved.set(key, map.getLayoutProperty(l.id, prop));
+        const orig = saved.get(key);
+        if (orig === undefined) continue;
+        const want = mapSymbols[kind] ? orig : '';
+        if (JSON.stringify(map.getLayoutProperty(l.id, prop) ?? null) !== JSON.stringify(want)) map.setLayoutProperty(l.id, prop, want as string);
       }
     }
   };
+  // Стиль догружается и меняется (подложка, слои) — применять после каждого изменения, пока что-то выключено
+  // (на первых styledata стиль ещё не загружен — поэтому и idle)
+  const reapply = () => { if (!mapSymbols.text || !mapSymbols.icon) applyMapSymbols(); };
+  map.on('styledata', reapply);
+  map.on('idle', reapply);
   const el = document.createElement('div');
   el.className = 'basemap-imagery';
   el.addEventListener('click', (e) => e.stopPropagation());
@@ -494,8 +504,12 @@ if (import.meta.env.DEV && basemapCtrl) {
     const row = document.createElement('label');
     const input = document.createElement('input');
     input.type = 'checkbox';
-    input.checked = true;
-    input.addEventListener('change', () => { mapSymbols[kind] = input.checked; applyMapSymbols(); });
+    input.checked = mapSymbols[kind];
+    input.addEventListener('change', () => {
+      mapSymbols[kind] = input.checked;
+      try { localStorage.setItem(SYMBOLS_KEY, JSON.stringify(mapSymbols)); } catch { /* до перезагрузки */ }
+      applyMapSymbols();
+    });
     row.append(input, ` ${label}`);
     el.append(row);
   }

@@ -102,6 +102,8 @@ const pickOfArea = (a: RoadArea): RoadPick => ({ key: `${a.type}/${a.id}`, type:
 let worker: Worker | undefined;
 let nextJob = 1;
 const jobs = new Map<number, (data: RoadMeshData) => void>();
+/** Как пересобрать задание без разбиения поверхности (если воркер завис). */
+const retries = new Map<number, () => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
 function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number): Promise<RoadMeshData> {
@@ -120,15 +122,35 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
       console.warn('дороги: ошибка воркера — сборка в главном потоке:', e.message);
       worker?.terminate();
       worker = undefined;
+      // Задания этого воркера — заново (без разбиения): иначе их ответ не придёт и индикатор сборки не погаснет
+      const stuck = [...retries.values()];
       jobs.clear();
+      retries.clear();
+      for (const r of stuck) r();
     };
   }
   const id = nextJob++;
   return new Promise((resolve) => {
-    jobs.set(id, resolve);
+    // Страховка: разбиение поверхности (Clipper2) на редких сочетаниях краёв зацикливается — воркер не отвечает.
+    // Через BUILD_TIMEOUT_MS он останавливается, это и стоявшие за ним задания — заново без разбиения (ленты внахлёст)
+    const retry = () => { void buildAsync(ways, obstacles, ox, oy, m, ground, terrain, areas, 0).then(resolve); };
+    const timer = partitionDebug ? setTimeout(() => {
+      if (!jobs.has(id)) return;
+      console.warn(`дороги: сборка с разбиением поверхности не уложилась в ${BUILD_TIMEOUT_MS / 1000} с — воркер перезапущен, поверхность без разбиения`);
+      worker?.terminate();
+      worker = undefined;
+      const stuck = [...retries.values()];
+      jobs.clear();
+      retries.clear();
+      for (const r of stuck) r();
+    }, BUILD_TIMEOUT_MS) : undefined;
+    retries.set(id, retry);
+    jobs.set(id, (data) => { clearTimeout(timer); retries.delete(id); resolve(data); });
     worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug });
   });
 }
+/** Сколько ждать воркер с разбиением поверхности, мс (обычная сборка — около секунды). */
+const BUILD_TIMEOUT_MS = 15_000;
 
 /**
  * Custom layer MapLibre: мосты, тоннели и развязки из дорог загруженных тайлов (эксперимент).

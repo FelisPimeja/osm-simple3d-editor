@@ -54,7 +54,11 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
   const paths: Paths64[] = fps.map((fp) => {
     const rings = fp.shape.map((ring, i) => ({ p: dedupe(toPath(ring, i === 0)), outer: i === 0 }))
       .filter((r) => r.p.length >= 3 && Clipper.area(r.p) !== 0);
-    return (rings[0]?.outer ? rings.map((r) => r.p) : []) as Paths64;
+    if (!rings[0]?.outer) return new Paths64();
+    // Зубцы мельче 1 см (углы перекрёстков у почти совпадающих краёв) и самопересечения — тоже петля Clipper2:
+    // упростить и нормализовать объединением (внешние кольца положительные, дыры — отрицательные)
+    const simple = Clipper.simplifyPaths(rings.map((r) => r.p) as Paths64, 10, true);
+    return Clipper.Union(simple, undefined, FillRule.NonZero);
   });
   fps.forEach((fp, i) => {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -102,7 +106,11 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
       // Вычитаем только занятое, что задевает группу по габаритам
       const [gx0, gy0, gx1, gy1] = boxOf(clipped);
       let clips = 0;
-      for (const t of taken) if (t.box[0] <= gx1 && t.box[2] >= gx0 && t.box[1] <= gy1 && t.box[3] >= gy0) { for (const p of t.ps) c.addPath(p, PathType.Clip); clips++; }
+      const clipSet = new Paths64();
+      for (const t of taken) if (t.box[0] <= gx1 && t.box[2] >= gx0 && t.box[1] <= gy1 && t.box[3] >= gy0) { for (const p of t.ps) clipSet.push(p); clips++; }
+      // Занятое — сначала одним контуром (объединение, без зубцов мельче 1 см): вычитание многих кусков с почти
+      // совпадающими краями зацикливало Clipper2
+      if (clips) for (const p of Clipper.simplifyPaths(Clipper.Union(clipSet, undefined, FillRule.NonZero), 10, true)) c.addPath(p, PathType.Clip);
       // executePolyTree в clipper2-js 1.2.4 не работает (false на любом входе) — плоский результат и иерархия сами:
       // у Clipper2 внешние кольца положительные, дыры — отрицательные
       const flat = new Paths64();

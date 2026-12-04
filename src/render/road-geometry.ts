@@ -1495,13 +1495,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // Перекрёсток — у самой важной дороги узла (по классу), чуть важнее её лент
         let main = edges[fs[0]].way;
         for (const ei of fs) if (wayPrio(edges[ei].way) < wayPrio(main)) main = edges[ei].way;
-        const jr = fs.length >= 3 ? junctionRing(v, fs) : undefined;
+        // Дорожки через перекрёсток проезжих (диагональные переходы) его контур не задают: их угол с дорогой — точка
+        // пересечения краёв глубоко внутри, контур самопересекался клиньями; их ленты обрежет перекрёсток
+        const roadEs = fs.filter((ei) => !isPath(edges[ei].way));
+        const ringEs = roadEs.length >= 2 && roadEs.length < fs.length ? roadEs : fs;
+        const jr = ringEs.length >= 3 || (ringEs !== fs && ringEs.length >= 2) ? junctionRing(v, ringEs) : undefined;
         const ring = jr?.ring;
         const pair = jr && throughPair(jr.arms);
         if (jr && pair) {
           // Сквозная дорога (один путь или два, классом выше — из пар на одной прямой): её ленты, важнее, проходят
           // перекрёсток своей полосой; части многоугольника за краями полосы — примыкающей дороге со своей стороны
-          // (самой важной там; нет — сквозной), чуть ниже сквозной по важности
+          // (самой важной там; нет — сквозной)
           const A = jr.arms[pair[0]], dx = Math.cos(A.ang), dy = Math.sin(A.ang), nx = -dy, ny = dx;
           const h = Math.max(A.h, jr.arms[pair[1]].h), street = Math.min(wayPrio(A.way), wayPrio(jr.arms[pair[1]].way));
           for (const sgn of [1, -1]) {
@@ -1512,11 +1516,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
               if (i === pair[0] || i === pair[1] || (Math.cos(q.ang) * nx + Math.sin(q.ang) * ny) * sgn <= 0.2) return;
               if (side === undefined || wayPrio(q.way) < wayPrio(side)) side = q.way;
             });
-            fps.push({ owner: side ?? A.way, prio: side === undefined ? street - 0.001 : street + 0.0005, shape: [part] });
+            fps.push({ owner: side ?? A.way, prio: street - 0.001, shape: [part] });
           }
-          // Сама полоса у узла — сквозной (её ленты кончаются в узле поперёк, у излома полосы — щель)
+          // Полоса сквозной дороги через перекрёсток — ей, важнее всех лент (лента примыкающей того же класса иначе
+          // залезала в неё), пополам поперёк через узел между её двумя плечами
           const strip = clipHalf(clipHalf(jr.ring, xs[v] + nx * h, ys[v] + ny * h, -nx, -ny), xs[v] - nx * h, ys[v] - ny * h, nx, ny);
-          if (strip.length >= 3) fps.push({ owner: A.way, prio: street + 0.0005, shape: [strip] });
+          const sA = clipHalf(strip, xs[v], ys[v], dx, dy), sB = clipHalf(strip, xs[v], ys[v], -dx, -dy);
+          if (sA.length >= 3) fps.push({ owner: A.way, prio: street - 0.001, shape: [sA] });
+          if (sB.length >= 3) fps.push({ owner: jr.arms[pair[1]].way, prio: street - 0.001, shape: [sB] });
         } else if (jr && !pair && contiguousArms(jr.arms)) {
           // Сквозного пути нет (пути поворачивают в узле): перекрёсток — по секторам плеч, граница сектора — от узла
           // через середину угла; сектор — пути своего плеча (соседние сектора одного пути сливаются заливкой)

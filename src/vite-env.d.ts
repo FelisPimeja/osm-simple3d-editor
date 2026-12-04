@@ -16,3 +16,9 @@ interface ImportMetaEnv {
   readonly VITE_REPORT_REPO?: string;
   readonly VITE_GIT_SHA?: string;
 }
+
+/** clipper2-wasm: фабрика модуля (типы — свои, в poly-ops-wasm.ts). */
+declare module 'clipper2-wasm/dist/es/clipper2z.js' {
+  const factory: (options?: object) => Promise<unknown>;
+  export default factory;
+}

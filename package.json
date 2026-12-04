@@ -20,6 +20,7 @@
     "@maplibre/maplibre-gl-style-spec": "^26.4.4",
     "@rapideditor/temaki": "^5.13.0",
     "clipper2-js": "^1.2.4",
+    "clipper2-wasm": "^0.4.0",
     "lerc": "^4.0.4",
     "maplibre-contour": "^0.1.1",
     "maplibre-gl": "^6.12.0",

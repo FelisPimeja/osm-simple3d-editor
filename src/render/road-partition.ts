@@ -1,12 +1,13 @@
-import { Clipper, Clipper64, ClipType, FillRule, Path64, Paths64, PathType, type IPoint64 } from 'clipper2-js';
+import { Clipper, FillRule, Paths64, type Path64 as JsPath64 } from 'clipper2-js';
 
 /**
  * Разбивка поверхности дорог на куски встык: каждый кусок принадлежит ровно одному объекту, перекрытий нет —
  * без z-fighting, и клик выбирает то, что видно.
  *
  * Объект задаёт контур (footprint) и приоритет; меньший prio — важнее. Кусок объекта = его контур минус всё, что уже
- * забрали объекты важнее. Считается по ячейкам сетки (в ячейке — только задевающие её контуры) на Clipper2 в целых
- * миллиметрах: polygon-clipping на городе считал секундами.
+ * забрали объекты важнее. Считается по ячейкам сетки (в ячейке — только задевающие её контуры) в целых миллиметрах
+ * операциями Clipper2 (PolyOps): wasm-сборкой оригинального Clipper2, если она загружена (setPolyOps), иначе
+ * JS-портом clipper2-js.
  */
 export interface Footprint {
   /** Владелец: номер пути (≥ 0) или метка площади −(i + 1) — как в RoadPart.ways. */
@@ -19,23 +20,59 @@ export interface Footprint {
 /** Кусок владельца: многоугольники с дырами (кольца — в метрах, без повтора первой точки). */
 export interface OwnedPiece { owner: number; polygons: { outer: [number, number][]; holes: [number, number][][] }[] }
 
+/** Точка и контур в целых мм. */
+export interface IPt { x: number; y: number }
+export type IPath = IPt[];
+
+/**
+ * Операции над многоугольниками (заливка NonZero; внешние кольца результата положительные, дыры — отрицательные).
+ * Входы не меняются и не запоминаются: результат — новые массивы.
+ */
+export interface PolyOps {
+  union(subject: IPath[]): IPath[];
+  intersect(subject: IPath[], clip: IPath[]): IPath[];
+  difference(subject: IPath[], clip: IPath[]): IPath[];
+  /** Упрощение: убрать вершины ближе epsilon (мм) к прямой соседей. */
+  simplify(paths: IPath[], epsilon: number): IPath[];
+}
+
+/**
+ * JS-порт (clipper2-js 1.2.4). Он держит ссылки на точки входа и портит их — поэтому на вход всегда копии (один контур
+ * у нас идёт в несколько вызовов; испорченные точки зацикливали следующий). Но и на чистых данных он изредка
+ * зацикливается в объединении (почти совпадающие вершины) — wasm-сборка оригинала на тех же данных считает.
+ */
+const jsPaths = (ps: IPath[]): Paths64 => { const out = new Paths64(); for (const p of ps) out.push(p.map((q) => ({ x: q.x, y: q.y })) as JsPath64); return out; };
+const jsOut = (ps: Paths64): IPath[] => ps.map((p) => p.map((q) => ({ x: q.x, y: q.y })));
+export const jsPolyOps: PolyOps = {
+  union: (s) => jsOut(Clipper.Union(jsPaths(s), undefined, FillRule.NonZero)),
+  intersect: (s, c) => jsOut(Clipper.Intersect(jsPaths(s), jsPaths(c), FillRule.NonZero)),
+  difference: (s, c) => jsOut(Clipper.Difference(jsPaths(s), jsPaths(c), FillRule.NonZero)),
+  simplify: (ps, eps) => jsOut(Clipper.simplifyPaths(jsPaths(ps), eps, true)),
+};
+
+let ops: PolyOps = jsPolyOps;
+/** Чем считать разбивку (воркер дорог ставит wasm, когда он загрузился). */
+export function setPolyOps(o: PolyOps) { ops = o; }
+export const polyOpsName = () => (ops === jsPolyOps ? 'clipper2-js' : 'clipper2-wasm');
+
 /** Сторона ячейки, м, и масштаб целых координат (мм). */
 const CELL_M = 64;
 const SCALE = 1000;
 /** Привязка координат: шагов на метр (1 см). */
 const SNAP = 100;
 
-const toPath = (ring: [number, number][], positive: boolean): Path64 => {
-  // Сетка 1 см: почти совпадающие края (лента и перекрёсток, расходятся на доли мм) совпадают точно — иначе Clipper2
-  // на таких щелях зацикливался
-  const p = ring.map(([x, y]) => ({ x: Math.round(x * SNAP) * (SCALE / SNAP), y: Math.round(y * SNAP) * (SCALE / SNAP) })) as Path64;
-  if (Clipper.isPositive(p) !== positive) p.reverse();
+/** Удвоенная площадь со знаком (положительная — против часовой при y вверх). */
+const area = (p: IPath) => { let a = 0; for (let i = 0, j = p.length - 1; i < p.length; j = i++) a += (p[j].x + p[i].x) * (p[j].y - p[i].y); return -a / 2; };
+const toPath = (ring: [number, number][], positive: boolean): IPath => {
+  // Сетка 1 см: почти совпадающие края (лента и перекрёсток, расходятся на доли мм) совпадают точно
+  const p = ring.map(([x, y]) => ({ x: Math.round(x * SNAP) * (SCALE / SNAP), y: Math.round(y * SNAP) * (SCALE / SNAP) }));
+  if (area(p) > 0 !== positive) p.reverse();
   return p;
 };
-/** Без повторов подряд идущих точек (Clipper их оставляет). */
-const dedupe = (p: Path64): Path64 => p.filter((q, i) => { const r = p[(i + p.length - 1) % p.length]; return i === 0 ? !(q.x === p[p.length - 1].x && q.y === p[p.length - 1].y) || p.length === 1 : !(q.x === r.x && q.y === r.y); }) as Path64;
+/** Без повторов подряд идущих точек. */
+const dedupe = (p: IPath): IPath => p.filter((q, i) => { const r = p[(i + p.length - 1) % p.length]; return i === 0 ? !(q.x === p[p.length - 1].x && q.y === p[p.length - 1].y) || p.length === 1 : !(q.x === r.x && q.y === r.y); });
 /** Точка внутри кольца (чёт-нечет). */
-function inRing(pt: IPoint64, ring: Path64): boolean {
+function inRing(pt: IPt, ring: IPath): boolean {
   let inside = false;
   for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const a = ring[i], b = ring[j];
@@ -43,22 +80,19 @@ function inRing(pt: IPoint64, ring: Path64): boolean {
   }
   return inside;
 }
-const fromPath = (p: Path64): [number, number][] => p.map((q) => [q.x / SCALE, q.y / SCALE] as [number, number]);
+const fromPath = (p: IPath): [number, number][] => p.map((q) => [q.x / SCALE, q.y / SCALE] as [number, number]);
 
 export function partition(fps: Footprint[]): OwnedPiece[] {
   const cells = new Map<number, number[]>();
   const key = (gx: number, gy: number) => gx * 1_000_003 + gy;
-  // Контур в целых координатах: внешнее кольцо положительное, дыры — отрицательные (заливка NonZero)
-  // Вырожденные кольца (повторы точек, нулевая площадь — у кусков перекрёстков бывают) Clipper2 зацикливают: в мм
-  // без повторов подряд, без площади — долой; внешнее кольцо выродилось — у объекта нет контура
-  const paths: Paths64[] = fps.map((fp) => {
+  // Контур в целых координатах: внешнее кольцо положительное, дыры — отрицательные (заливка NonZero). Вырожденные
+  // кольца (повторы точек, нулевая площадь — у кусков перекрёстков бывают) — долой; внешнее выродилось — контура нет.
+  // Зубцы мельче 1 см и самопересечения — упростить и нормализовать объединением
+  const paths: IPath[][] = fps.map((fp) => {
     const rings = fp.shape.map((ring, i) => ({ p: dedupe(toPath(ring, i === 0)), outer: i === 0 }))
-      .filter((r) => r.p.length >= 3 && Clipper.area(r.p) !== 0);
-    if (!rings[0]?.outer) return new Paths64();
-    // Зубцы мельче 1 см (углы перекрёстков у почти совпадающих краёв) и самопересечения — тоже петля Clipper2:
-    // упростить и нормализовать объединением (внешние кольца положительные, дыры — отрицательные)
-    const simple = Clipper.simplifyPaths(rings.map((r) => r.p) as Paths64, 10, true);
-    return Clipper.Union(simple, undefined, FillRule.NonZero);
+      .filter((r) => r.p.length >= 3 && area(r.p) !== 0);
+    if (!rings[0]?.outer) return [];
+    return ops.union(ops.simplify(rings.map((r) => r.p), 10));
   });
   fps.forEach((fp, i) => {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
@@ -72,10 +106,8 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
   const out: OwnedPiece[] = [];
   for (const [k, list] of cells) {
     const gx = Math.round(k / 1_000_003), gy = k - gx * 1_000_003;
-    // Ячейка — обычным контуром: RectClip64 в clipper2-js 1.2.4 падает на некоторых путях (getIntersection)
     const a0 = gx * CELL_M * SCALE, b0 = gy * CELL_M * SCALE, a1 = a0 + CELL_M * SCALE, b1 = b0 + CELL_M * SCALE;
-    const cellPaths = new Paths64();
-    cellPaths.push([{ x: a0, y: b0 }, { x: a1, y: b0 }, { x: a1, y: b1 }, { x: a0, y: b1 }] as Path64);
+    const cellPath: IPath[] = [[{ x: a0, y: b0 }, { x: a1, y: b0 }, { x: a1, y: b1 }, { x: a0, y: b1 }]];
     // Контуры одного владельца с одним приоритетом (ленты из многих участков) — вместе: заливка NonZero их объединит
     const groups = new Map<string, { owner: number; prio: number; idx: number[] }>();
     for (const i of list) {
@@ -84,45 +116,36 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
       if (e) e.idx.push(i); else groups.set(g, { owner: fps[i].owner, prio: fps[i].prio, idx: [i] });
     }
     const ordered = [...groups.values()].sort((a, b) => a.prio - b.prio || a.owner - b.owner);
-    /** Уже занятое в ячейке (пересечения не важны: заливка NonZero). */
     /** Занятое: многоугольник (внешнее кольцо и его дыры — вместе, иначе одинокая дыра считалась бы занятой). */
-    const taken: { ps: Path64[]; box: number[] }[] = [];
-    const boxOf = (ps: Path64[]) => {
+    const taken: { ps: IPath[]; box: number[] }[] = [];
+    const boxOf = (ps: IPath[]) => {
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (const p of ps) for (const q of p) { x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
       return [x0, y0, x1, y1];
     };
     for (const g of ordered) {
-      const subject = new Paths64();
+      const subject: IPath[] = [];
       for (const i of g.idx) for (const p of paths[i]) subject.push(p);
       if (!subject.length) continue;
       // Группа целиком в ячейке — без отсечения (заливка NonZero объединит её контуры при вычитании)
       const sb = boxOf(subject);
       const inside = sb[0] >= a0 && sb[2] <= a1 && sb[1] >= b0 && sb[3] <= b1;
-      const clipped = inside ? subject : Clipper.Intersect(subject, cellPaths, FillRule.NonZero);
+      const clipped = inside ? subject : ops.intersect(subject, cellPath);
       if (!clipped.length) continue;
-      const c = new Clipper64();
-      for (const p of clipped) c.addPath(p, PathType.Subject);
       // Вычитаем только занятое, что задевает группу по габаритам
       const [gx0, gy0, gx1, gy1] = boxOf(clipped);
-      let clips = 0;
-      const clipSet = new Paths64();
-      for (const t of taken) if (t.box[0] <= gx1 && t.box[2] >= gx0 && t.box[1] <= gy1 && t.box[3] >= gy0) { for (const p of t.ps) clipSet.push(p); clips++; }
-      // Занятое — сначала одним контуром (объединение, без зубцов мельче 1 см): вычитание многих кусков с почти
-      // совпадающими краями зацикливало Clipper2
-      if (clips) for (const p of Clipper.simplifyPaths(Clipper.Union(clipSet, undefined, FillRule.NonZero), 10, true)) c.addPath(p, PathType.Clip);
-      // executePolyTree в clipper2-js 1.2.4 не работает (false на любом входе) — плоский результат и иерархия сами:
-      // у Clipper2 внешние кольца положительные, дыры — отрицательные
-      const flat = new Paths64();
-      if (!c.execute(clips ? ClipType.Difference : ClipType.Union, FillRule.NonZero, flat)) continue;
+      const clipSet: IPath[] = [];
+      for (const t of taken) if (t.box[0] <= gx1 && t.box[2] >= gx0 && t.box[1] <= gy1 && t.box[3] >= gy0) clipSet.push(...t.ps);
+      // Плоский результат и иерархия сами: внешние кольца положительные, дыры — отрицательные
+      const flat = clipSet.length ? ops.difference(clipped, clipSet) : ops.union(clipped);
       const rings = flat.map(dedupe).filter((p) => p.length >= 3);
-      const outers = rings.filter((p) => Clipper.area(p) > 0), holes = rings.filter((p) => Clipper.area(p) < 0);
+      const outers = rings.filter((p) => area(p) > 0), holes = rings.filter((p) => area(p) < 0);
       const polygons: OwnedPiece['polygons'] = outers.map((o) => ({ outer: fromPath(o), holes: [] }));
-      const groupsOut: Path64[][] = outers.map((o) => [o]);
+      const groupsOut: IPath[][] = outers.map((o) => [o]);
       for (const h of holes) {
         // Дыра — в наименьшем внешнем кольце, которое содержит её точку
         let best = -1, bestArea = Infinity;
-        outers.forEach((o, i) => { const a = Clipper.area(o); if (a < bestArea && inRing(h[0], o)) { best = i; bestArea = a; } });
+        outers.forEach((o, i) => { const a = area(o); if (a < bestArea && inRing(h[0], o)) { best = i; bestArea = a; } });
         if (best >= 0) { polygons[best].holes.push(fromPath(h)); groupsOut[best].push(h); }
       }
       if (!polygons.length) continue;

@@ -183,7 +183,10 @@ export class OsmWire {
     if (!hits.length) return false;
     // Точка важнее линии, из точек — с тегами
     const pick = hits.find((h) => h.layer.id === L_NODE && h.properties.tagged) ?? hits.find((h) => h.layer.id === L_NODE) ?? hits[0];
-    this.onPick?.(String(pick.properties.key));
+    const key = String(pick.properties.key);
+    // Повторный клик по выбранному — снять выбор
+    if (key === this.picked) { this.select([]); this.onUpdate?.(); return true; }
+    this.onPick?.(key);
     return true;
   }
 

@@ -3190,6 +3190,8 @@ map.on('click', (e) => {
   if (offsetTool.active) { offsetTool.click([e.point.x, e.point.y], e.originalEvent.shiftKey); return; }
   // Отладочный каркас OSM — раньше зданий и дорог: он поверх всего
   if (osmWire?.pickAt(e.point.x, e.point.y)) return;
+  // Клик мимо каркаса снимает его выбор (и идёт дальше — редактору)
+  if (osmWire?.picked) { osmWire.select([]); showWireInfo(); }
   if (paintTool.active) {
     paintTool.click([e.point.x, e.point.y], false);
     return;

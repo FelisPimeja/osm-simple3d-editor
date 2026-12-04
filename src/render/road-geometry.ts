@@ -1502,7 +1502,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const jr = ringEs.length >= 3 || (ringEs !== fs && ringEs.length >= 2) ? junctionRing(v, ringEs) : undefined;
         const ring = jr?.ring;
         const pair = jr && throughPair(jr.arms);
-        if (jr && pair) {
+        if (jr && pair && jr.arms.length === 2) {
+          // Из проезжих — только сквозная улица (а остальное — дорожки: переход): её ленты стыкуются скосом без щелей,
+          // многоугольник не нужен — он залезал на соседний перекрёсток в паре метров (та же важность, выигрывал случайно)
+        } else if (jr && pair) {
           // Сквозная дорога (один путь или два, классом выше — из пар на одной прямой): её ленты, важнее, проходят
           // перекрёсток своей полосой; части многоугольника за краями полосы — примыкающей дороге со своей стороны
           // (самой важной там; нет — сквозной)
@@ -1516,7 +1519,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
               if (i === pair[0] || i === pair[1] || (Math.cos(q.ang) * nx + Math.sin(q.ang) * ny) * sgn <= 0.2) return;
               if (side === undefined || wayPrio(q.way) < wayPrio(side)) side = q.way;
             });
-            fps.push({ owner: side ?? A.way, prio: street - 0.001, shape: [part] });
+            // Ниже лент сквозной: у излома в узле её лента со скосом шире полосы — эту часть берёт она
+            fps.push({ owner: side ?? A.way, prio: street + 0.0005, shape: [part] });
           }
           // Полоса сквозной дороги через перекрёсток — ей, важнее всех лент (лента примыкающей того же класса иначе
           // залезала в неё), пополам поперёк через узел между её двумя плечами

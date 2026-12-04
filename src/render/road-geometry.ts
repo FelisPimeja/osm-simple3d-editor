@@ -1423,7 +1423,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         return [xs[v] + q.dx * t + q.nx * q.h * side, ys[v] + q.dy * t + q.ny * q.h * side];
       };
       /** Угол i — между дорогой i и следующей: его точки и середина (по ней граница секторов дорог). */
-      const corners: { pts: [number, number][]; mid: [number, number] }[] = [];
+      /** Угол: точки, середина; ta — где он начинается на левом краю дороги i, tb — где кончается на правом краю следующей. */
+      const corners: { pts: [number, number][]; mid: [number, number]; ta: number; tb: number }[] = [];
       for (let i = 0; i < k; i++) {
         const a = roads[i], b = roads[(i + 1) % k];
         // Левый край a: v + n_a h_a + d_a s; правый край b: v − n_b h_b + d_b u
@@ -1433,23 +1434,31 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (Math.abs(den) > 0.05) { s = (ox * -b.dy - oy * -b.dx) / den; u = (a.dx * oy - a.dy * ox) / den; }
         const limit = (q: typeof a) => Math.max(q.h, Math.min(q.len, 4 * q.h + 6));
         const R = Math.min(cornerRadius(a.way), cornerRadius(b.way));
+        if (s < 0 && u < 0 && -s <= 2 * Math.max(a.h, b.h) && -u <= 2 * Math.max(a.h, b.h)) {
+          // Внешний угол поворота (больше развёрнутого): края сходятся за узлом — остриё, как у ленты со скосом (хорда на
+          // полуширине оставляла выемку снаружи поворота)
+          const P: [number, number] = [xs[v] + a.nx * a.h + a.dx * s, ys[v] + a.ny * a.h + a.dy * s];
+          corners.push({ pts: [P], mid: P, ta: s, tb: u });
+          continue;
+        }
         if (!(s > 0 && u > 0 && s <= limit(a) && u <= limit(b))) {
-          // Без угла: прямо от левого края a к правому краю b на полуширине
-          const p1 = edgePt(i, 1, Math.min(a.h, a.len)), p2 = edgePt((i + 1) % k, -1, Math.min(b.h, b.len));
-          corners.push({ pts: [p1, p2], mid: [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2] });
+          // Без угла: прямо от левого края a к правому краю b
+          // У самого узла — там кончаются ленты (на полуширине дальше по краю оставалась выемка между концами лент)
+          const p1 = edgePt(i, 1, 0), p2 = edgePt((i + 1) % k, -1, 0);
+          corners.push({ pts: [p1, p2], mid: [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2], ta: 0, tb: 0 });
           continue;
         }
         const P: [number, number] = [xs[v] + a.nx * a.h + a.dx * s, ys[v] + a.ny * a.h + a.dy * s];
         // Дорожка у проезжей части — прямое примыкание: угол без скругления (дорожка доходит до края проезжей части,
         // без выступа покрытия дороги на дорожку)
-        if (isPath(a.way) !== isPath(b.way)) { corners.push({ pts: [P], mid: P }); continue; }
+        if (isPath(a.way) !== isPath(b.way)) { corners.push({ pts: [P], mid: P, ta: s, tb: u }); continue; }
         // Дуга окружности радиуса R, касательная к обоим краям: касание на расстоянии R / tg(φ/2) от угла P (φ — угол
         // между краями); не хватает длины края — радиус меньше, чтобы дуга вписалась
         const phi = Math.acos(Math.max(-1, Math.min(1, a.dx * b.dx + a.dy * b.dy)));
         const tanHalf = Math.tan(phi / 2);
         let L = R / Math.max(tanHalf, 1e-3);
         L = Math.min(L, limit(a) - s, limit(b) - u);
-        if (!(L > 0.05) || phi < 0.05) { corners.push({ pts: [P], mid: P }); continue; }
+        if (!(L > 0.05) || phi < 0.05) { corners.push({ pts: [P], mid: P, ta: s, tb: u }); continue; }
         const r = L * tanHalf;
         const T1: [number, number] = [P[0] + a.dx * L, P[1] + a.dy * L], T2: [number, number] = [P[0] + b.dx * L, P[1] + b.dy * L];
         // Центр — на биссектрисе угла, на r / sin(φ/2) от P
@@ -1464,9 +1473,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const pts: [number, number][] = [];
         for (let j = 0; j <= steps; j++) { const t = a1 + ((a2 - a1) * j) / steps; pts.push([C[0] + Math.cos(t) * r, C[1] + Math.sin(t) * r]); }
         const am = (a1 + a2) / 2;
-        corners.push({ pts, mid: [C[0] + Math.cos(am) * r, C[1] + Math.sin(am) * r] });
+        corners.push({ pts, mid: [C[0] + Math.cos(am) * r, C[1] + Math.sin(am) * r], ta: s + L, tb: u + L });
       }
-      const ring = corners.flatMap((c) => c.pts);
+      // Между углами — конец дороги: по её краям до общего сечения (дальний из двух углов), а не наискось от угла к
+      // углу — диагональ срезала край ленты клиньями, когда с одной стороны скругление, а с другой остриё за узлом
+      const ring: [number, number][] = [];
+      corners.forEach((c, i) => {
+        ring.push(...c.pts);
+        const j = (i + 1) % k, next = corners[j], T = Math.max(c.tb, next.ta, 0);
+        if (T > c.tb + 0.01) ring.push(edgePt(j, -1, T));
+        if (T > next.ta + 0.01) ring.push(edgePt(j, 1, T));
+      });
       return ring.length >= 3 ? { ring, arms: roads.map((q) => ({ way: q.way, ang: q.ang, h: q.h })), corners } : undefined;
     };
     /** Радиус скругления угла перекрёстка по классу дороги, м. */
@@ -1488,7 +1505,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     // без него у прямоугольных концов лент на углах дыры
     for (let v = 0; v < n; v++) {
       const fs = fAdj[v];
-      if (!fs.length || (fs.length === 2 && !drawnAdj[v].length)) continue;
+      if (!fs.length) continue;
+      if (fs.length === 2 && !drawnAdj[v].length) {
+        // Излом пути (две ленты): с разбивкой — заплатка со скруглением внутреннего угла, если излом заметный
+        if (!partitionDebug) continue;
+        const [e1, e2] = fs.map((ei) => edges[ei]), f1 = other(e1, v), f2 = other(e2, v);
+        const ax = xs[f1] - xs[v], ay = ys[f1] - ys[v], bx = xs[f2] - xs[v], by = ys[f2] - ys[v];
+        const cos = (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by) || 1);
+        if (cos < -Math.cos((10 * Math.PI) / 180)) continue;
+      }
       if (fs.length === 1 && !drawnAdj[v].length) continue;
       let wi = edges[fs[0]].way;
       for (const ei of fs) if (zOf(edges[ei].way) > zOf(wi) || (zOf(edges[ei].way) === zOf(wi) && widths[edges[ei].way] > widths[wi])) wi = edges[ei].way;

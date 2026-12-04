@@ -328,6 +328,8 @@ const JUNCTION_SIDES = 12;
 /** Запас под скругление угла идёт вдоль дороги, пока она почти прямая (до излома больше ~4°: за ним бордюр уходит
  * в сторону, касательная по прямой ложилась мимо него ступенькой; у излома — своё скругление). */
 const STRAIGHT_COS = Math.cos((4 * Math.PI) / 180);
+/** …и пока узлы не отходят от прямой участка дальше этого, м: малый излом на десятке метров — уже ступенька бордюра. */
+const STRAIGHT_OFF_M = 0.1;
 const JUNCTION_ARC_STEPS = 4;
 /** Щель между параллельными лентами шире этого, м, — не заливаем (газон, разделительная полоса). */
 const FILL_GAP_M = 3;
@@ -1426,7 +1428,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           const next = nextOf(cur, at, e.way);
           if (next === undefined) break;
           const nf = other(edges[next], at), nl = Math.hypot(xs[nf] - xs[at], ys[nf] - ys[at]);
-          if (((xs[nf] - xs[at]) * dx + (ys[nf] - ys[at]) * dy) / (nl || 1) < STRAIGHT_COS) break;
+          if (((xs[nf] - xs[at]) * dx + (ys[nf] - ys[at]) * dy) / (nl || 1) < STRAIGHT_COS || Math.abs((xs[nf] - xs[v]) * -dy + (ys[nf] - ys[v]) * dx) > STRAIGHT_OFF_M) break;
           reach += nl; cur = next; at = nf;
         }
         // Дальше — следующие прямые участки за изломами (до двух): у короткого прямого участка скругление касается
@@ -1445,7 +1447,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
             const nn = nextOf(c2, f, e.way);
             if (nn === undefined || leg.len + total >= 40) break;
             const g = other(edges[nn], f), gl = Math.hypot(xs[g] - xs[f], ys[g] - ys[f]) || 1;
-            if (((xs[g] - xs[f]) * ldx + (ys[g] - ys[f]) * ldy) / gl < STRAIGHT_COS) break;
+            if (((xs[g] - xs[f]) * ldx + (ys[g] - ys[f]) * ldy) / gl < STRAIGHT_COS || Math.abs((xs[g] - leg.x) * -ldy + (ys[g] - leg.y) * ldx) > STRAIGHT_OFF_M) break;
             leg.len += gl; c2 = nn; f = g;
           }
           legs.push(leg);

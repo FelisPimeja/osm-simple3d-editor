@@ -146,6 +146,8 @@ const DIVIDER_H_M = 0.8;
 const RAMP_JOIN_DH_M = 1;
 /** Ленты, разошедшиеся по высоте, с зазором меньше этого сходятся встык по шву со стенкой, м. */
 const STEP_SEAM_GAP_M = 3;
+/** Наибольший зазор, который шов закрывает, если в нём проезжая часть (area:highway), м. */
+const STEP_SEAM_AREA_GAP_M = 8;
 /** Наибольшая разница высот, на которую подход подтягивается к параллельному соседу (общий профиль насыпи), м. */
 const RAMP_MATCH_DH_M = 3;
 /** Зазор над крышей здания под мостом, м. */
@@ -969,6 +971,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (const [x, y] of ring) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
     return { ring, box: [x0, y0, x1, y1] };
   }));
+  const segsOfWay = new Map<number, number[]>();
+  edges.forEach((g, gi) => { const l = segsOfWay.get(g.way); if (l) l.push(gi); else segsOfWay.set(g.way, [gi]); });
+  /** Расстояние от вершины v до оси пути wi (ближайший его отрезок). */
+  const distToWay = (v: number, wi: number) => {
+    let best = Infinity;
+    for (const fj of segsOfWay.get(wi) ?? []) { const f = edges[fj]; best = Math.min(best, segDist([xs[v], ys[v]], [xs[f.a], ys[f.a]], [xs[f.b], ys[f.b]])); }
+    return best;
+  };
   /** Высота отрезка fj в проекции точки (x, y) на его ось. */
   const heightOnEdge = (fj: number, x: number, y: number) => {
     const f = edges[fj], ex = xs[f.b] - xs[f.a], ey = ys[f.b] - ys[f.a], l2 = ex * ex + ey * ey || 1e-12;
@@ -1009,7 +1019,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const px = xs[f.a] + vx * t, py = ys[f.a] + vy * t;
       const step = !(bridge && fBridge) && Math.abs((height[f.a] + (height[f.b] - height[f.a]) * (t / lf)) - (height[e.a] + height[e.b]) / 2) > RAMP_JOIN_DH_M;
       const sOff = (px - mx) * -uy + (py - my) * ux;
-      const tol = (widths[e.way] + widths[f.way]) / 2 + SIDE_BY_SIDE_TOL_M;
+      const tol = (widths[e.way] + widths[f.way]) / 2 + (step ? STEP_SEAM_AREA_GAP_M : SIDE_BY_SIDE_TOL_M);
       if (Math.abs(sOff) > tol) continue;
       if (step) {
         // Разошлись по высоте (съезд вниз рядом с подъёмом к мосту): общего полотна нет, но вплотную стоящие ленты
@@ -1041,8 +1051,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const gp: [number, number] = [(mx + xs[f.a] + vx * t) / 2, (my + ys[f.a] + vy * t) / 2];
         if (!roadAreaRings.some((r) => gp[0] >= r.box[0] && gp[0] <= r.box[2] && gp[1] >= r.box[1] && gp[1] <= r.box[3] && pointInRing(gp, r.ring))) continue;
       }
-      const face = Math.abs(b.s) * we / (we + wf);
-      for (const v of [e.a, e.b]) faceHalf[k][v] = Number.isNaN(faceHalf[k][v]) ? face : Math.min(faceHalf[k][v], face);
+      // Шов — в каждой вершине по её расстоянию до оси соседа: ленты расходятся клином, и ширина по середине
+      // отрезка у широкого конца не доходит до соседа (щель)
+      for (const v of [e.a, e.b]) {
+        const face = distToWay(v, edges[b.fj].way) * vertexWidth[v] / (vertexWidth[v] + wf);
+        faceHalf[k][v] = Number.isNaN(faceHalf[k][v]) ? face : Math.max(faceHalf[k][v], face);
+      }
       best[k] = undefined;
     }
     for (const k of [0, 1]) {

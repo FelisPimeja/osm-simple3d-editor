@@ -471,6 +471,36 @@ basemapCtrl?.addOverlay('contours', tr('Горизонтали'), tr('Линии
   showContours();
 });
 if (contours) showContours();
+// Отладка (только локально): подписи и значки векторной подложки (OpenFreeMap) — прозрачностью, не видимостью
+// (видимость symbol-слоёв переключает подземный этаж)
+if (import.meta.env.DEV && basemapCtrl) {
+  const mapSymbols = { text: true, icon: true };
+  const saved = new Map<string, unknown>();
+  const applyMapSymbols = () => {
+    if (!map.isStyleLoaded()) { map.once('load', applyMapSymbols); return; }
+    for (const l of map.getStyle().layers) {
+      if (l.type !== 'symbol' || !('source' in l) || map.getSource(l.source)?.type !== 'vector') continue;
+      for (const kind of ['text', 'icon'] as const) {
+        const prop = `${kind}-opacity` as const, key = `${l.id}|${prop}`;
+        if (!saved.has(key)) saved.set(key, map.getPaintProperty(l.id, prop));
+        map.setPaintProperty(l.id, prop, mapSymbols[kind] ? saved.get(key) as number | undefined : 0);
+      }
+    }
+  };
+  const el = document.createElement('div');
+  el.className = 'basemap-imagery';
+  el.addEventListener('click', (e) => e.stopPropagation());
+  for (const [kind, label] of [['text', tr('Подписи')], ['icon', tr('Значки')]] as const) {
+    const row = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = true;
+    input.addEventListener('change', () => { mapSymbols[kind] = input.checked; applyMapSymbols(); });
+    row.append(input, ` ${label}`);
+    el.append(row);
+  }
+  basemapCtrl.mapSettings(el, tr('Настройки карты (отладка): подписи и значки'));
+}
 const photoGroup = basemapCtrl?.addOverlayGroup(tr('Фото и панорамы'), tr('Уличные фото и панорамы 360°, разрешённые для OSM'), {
   title: tr('Фильтр снимков: тип и даты съёмки'),
   filtered: () => isPhotoFiltered(photoFilter),

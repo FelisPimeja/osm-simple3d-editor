@@ -720,6 +720,14 @@ export class BasemapButton {
     this.sync();
   }
 
+  /** Настройки слоя «Карта» — секция под его строкой, открывается шестерёнкой. */
+  mapSettings(el: HTMLElement, title: string) {
+    const [row] = this.imageryEls.get(MAP_BASEMAP) ?? [];
+    if (!row) return;
+    row.append(this.gear({ el, title }));
+    row.after(el);
+  }
+
   /** Закрыть меню (открыли инструмент из него); в панели — остаётся. */
   closeMenu() { if (!this.dockShow) this.toggleMenu(false); }
 

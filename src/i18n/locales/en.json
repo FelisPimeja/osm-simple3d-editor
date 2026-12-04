@@ -1874,5 +1874,8 @@
   "удалён в сессии": "deleted in session",
   "задет правкой соседа: сдвинуты общие узлы": "touched by a neighbour edit: shared nodes moved",
   "каркас OSM · только просмотр": "OSM wireframe · view only",
-  "Состоит в отношениях": "Member of relations"
+  "Состоит в отношениях": "Member of relations",
+  "Подписи": "Labels",
+  "Значки": "Icons",
+  "Настройки карты (отладка): подписи и значки": "Map settings (debug): labels and icons"
 }

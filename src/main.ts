@@ -717,14 +717,14 @@ function syncBasemapLayers() {
 /**
  * Линии дорог, мостов и тоннелей стиля карты (OpenFreeMap liberty: road_*, bridge_*, tunnel_* из transportation)
  * прячем, когда их рисуют наши 3D-слои: road_* — при «Показывать дороги», bridge_* — при мостах, tunnel_* — при
- * тоннелях. Рельсы на земле 3D-слой не рисует — road_*rail* остаются. Подписи, стрелки и пешеходные площади — тоже.
+ * тоннелях (рельсы на земле — тоже road_*). Подписи, стрелки и пешеходные площади — тоже.
  */
 function syncBasemapRoads() {
   if (!mapLoaded) return;
   for (const l of map.getStyle().layers) {
     if (l.type !== 'line' || (l as { 'source-layer'?: string })['source-layer'] !== 'transportation') continue;
     const kind = l.id.split('_')[0];
-    const ours = kind === 'road' ? gfx.roads3d && !l.id.includes('rail') : kind === 'bridge' ? gfx.bridges3d : kind === 'tunnel' ? gfx.tunnels3d : false;
+    const ours = kind === 'road' ? gfx.roads3d : kind === 'bridge' ? gfx.bridges3d : kind === 'tunnel' ? gfx.tunnels3d : false;
     const want = ours ? 'none' : 'visible';
     if ((map.getLayoutProperty(l.id, 'visibility') ?? 'visible') !== want) map.setLayoutProperty(l.id, 'visibility', want);
   }
@@ -13760,7 +13760,7 @@ function selectRoad(w: RoadPick, add = false) {
   roadsLayer.select(roadSelection.map((r) => r.key));
   if (!roadSelection.length) { infoEl.innerHTML = ''; return; }
   if (roadSelection.length === 1) {
-    const kind = w.area ? roadAreaLabel(w.area.kind) : isBridge(w.tags) ? tr('Мост') : isTunnel(w.tags) ? tr('Тоннель') : gfx.roads3d ? tr('Дорога') : tr('Подход');
+    const kind = w.area ? roadAreaLabel(w.area.kind) : isBridge(w.tags) ? tr('Мост') : isTunnel(w.tags) ? tr('Тоннель') : isRailTags(w.tags) ? tr('Железная дорога') : gfx.roads3d ? tr('Дорога') : tr('Подход');
     infoEl.innerHTML = objectHeading(`${esc(kind)}${w.tags.name ? ' ' + tr('«{name}»', { name: esc(w.tags.name) }) : w.tags.ref ? ` ${esc(w.tags.ref)}` : ''}`, `${server().web}/${w.key}`, w.key)
       + `<p class="hint">${w.area ? tr('только просмотр') : tr('layer {layer} · только просмотр', { layer: roadLevel(w.tags) })}</p>`
       + `<details class="all-tags" open><summary>${tr('Все теги')}</summary>${tagTable(w.tags)}</details>`;

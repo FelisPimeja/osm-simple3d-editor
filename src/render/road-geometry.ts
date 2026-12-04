@@ -244,6 +244,8 @@ const BALLAST = hex(0x8c8378);
 /** Рельсы. */
 const RAIL = hex(0x4a4642);
 const RAIL_H_M = 0.15;
+/** Высота балластной призмы рельсового пути на земле, м (откосы — SLOPE_RUN). */
+const RAIL_BALLAST_H_M = 0.35;
 const PATH_TOP = hex(0xb9a98f);
 const CONCRETE = hex(0xcfcac0);
 const PARAPET = hex(0xe4e0d8);
@@ -1684,6 +1686,55 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       push(e.way, c, ea[0], ea[1], za, eb[0], eb[1], zb, fb[0], fb[1], zb, ea[0], ea[1], za, fb[0], fb[1], zb, fa[0], fa[1], za);
       if (kerb > 0) push(e.way, KERB, ea[0], ea[1], zE(e.a), eb[0], eb[1], zE(e.b), eb[0], eb[1], zb, ea[0], ea[1], zE(e.a), eb[0], eb[1], zb, ea[0], ea[1], za);
     }
+  }
+
+  // --- Рельсы на земле (слой дорог): балластная призма и два рельса, как на мосту, — объёмом в solid (выбираются по пути)
+  if (ground) {
+    const railE = edges.map((e, ei) => !drawn[ei] && isRailTags(ways[e.way].tags));
+    const rAdj: number[][] = Array.from({ length: n }, () => []);
+    edges.forEach((e, i) => { if (railE[i]) { rAdj[e.a].push(i); rAdj[e.b].push(i); } });
+    /** Единичная нормаль влево по a→b и множитель стыка в вершине v (два рельсовых отрезка — по биссектрисе). */
+    const normAt = (ei: number, v: number): [number, number] => {
+      const e = edges[ei], l = len(e) || 1;
+      const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l;
+      const ds = rAdj[v];
+      if (ds.length !== 2) return [nx, ny];
+      const o = edges[ds[0] === ei ? ds[1] : ds[0]], ol = len(o) || 1;
+      // Нормаль соседа, направленного в ту же сторону, что a→b
+      const s = (o.a === v) === (e.b === v) ? 1 : -1;
+      const ox = -(ys[o.b] - ys[o.a]) / ol * s, oy = (xs[o.b] - xs[o.a]) / ol * s;
+      let mx = nx + ox, my = ny + oy;
+      const ml = Math.hypot(mx, my);
+      if (ml < 1e-3) return [nx, ny];
+      mx /= ml; my /= ml;
+      const k = 1 / Math.max(mx * nx + my * ny, 0.3);
+      return [mx * k, my * k];
+    };
+    edges.forEach((e, ei) => {
+      if (!railE[ei]) return;
+      cur = e.way;
+      usedWays.add(e.way);
+      const tags = ways[e.way].tags;
+      const half = widths[e.way] / 2, topHalf = Math.max(half - RAIL_BALLAST_H_M * SLOPE_RUN, half * 0.5);
+      const g = tags.railway === 'narrow_gauge' ? 0.375 : 0.76;
+      const na = normAt(ei, e.a), nb = normAt(ei, e.b);
+      const P = (v: number, nrm: [number, number], off: number, z: number) => [xs[v] + nrm[0] * off, ys[v] + nrm[1] * off, z];
+      const Z = RAIL_BALLAST_H_M;
+      // Верх призмы и откосы
+      quad(solid, solidC, BALLAST, P(e.a, na, topHalf, Z), P(e.a, na, -topHalf, Z), P(e.b, nb, -topHalf, Z), P(e.b, nb, topHalf, Z));
+      quad(solid, solidC, BALLAST, P(e.a, na, half, 0), P(e.a, na, topHalf, Z), P(e.b, nb, topHalf, Z), P(e.b, nb, half, 0));
+      quad(solid, solidC, BALLAST, P(e.a, na, -topHalf, Z), P(e.a, na, -half, 0), P(e.b, nb, -half, 0), P(e.b, nb, -topHalf, Z));
+      // Торец призмы, где путь кончается
+      for (const [v, nrm] of [[e.a, na], [e.b, nb]] as const) {
+        if (rAdj[v].length === 1) quad(solid, solidC, BALLAST, P(v, nrm, half, 0), P(v, nrm, -half, 0), P(v, nrm, -topHalf, Z), P(v, nrm, topHalf, Z));
+      }
+      for (const off of [g, -g]) {
+        const [o1, o2] = [off + 0.05, off - 0.05];
+        quad(solid, solidC, RAIL, P(e.a, na, o1, Z + RAIL_H_M), P(e.b, nb, o1, Z + RAIL_H_M), P(e.b, nb, o2, Z + RAIL_H_M), P(e.a, na, o2, Z + RAIL_H_M));
+        quad(solid, solidC, RAIL, P(e.a, na, o1, Z), P(e.b, nb, o1, Z), P(e.b, nb, o1, Z + RAIL_H_M), P(e.a, na, o1, Z + RAIL_H_M));
+        quad(solid, solidC, RAIL, P(e.a, na, o2, Z), P(e.b, nb, o2, Z), P(e.b, nb, o2, Z + RAIL_H_M), P(e.a, na, o2, Z + RAIL_H_M));
+      }
+    });
   }
 
   // Объёмные части собраны над нулём: поднять на профиль ближайшего отрезка своего пути (низ опор и стенок — на основание)

@@ -835,6 +835,7 @@
   "Эксперимент: тоннели по тегам tunnel и layer; подходы к ним плавно опускаются (уклон дорог 8 %, шаг уровня 6 м)": "Experimental: tunnels from the tunnel and layer tags; their approaches descend smoothly (8% road grade, 6 m per layer)",
   "Мост": "Bridge",
   "Тоннель": "Tunnel",
+  "Железная дорога": "Railway",
   "Подход": "Approach",
   "layer {layer} · только просмотр": "layer {layer} · view only",
   "разные значения": "different values",

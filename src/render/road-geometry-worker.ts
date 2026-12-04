@@ -5,8 +5,6 @@ import type { LonLat } from '../osm/model';
 import type { RoadArea, RoadWay } from '../osm/roads';
 import { setPolyOps } from './road-partition';
 import { wasmPolyOps, type Clipper2Wasm } from './poly-ops-wasm';
-import clipper2Factory from 'clipper2-wasm/dist/es/clipper2z.js';
-import clipper2Wasm from 'clipper2-wasm/dist/es/clipper2z.wasm?url';
 
 /** ox, oy — начало локальной системы в координатах Меркатора, m — метр в них. */
 interface Job { id: number; ways: RoadWay[]; obstacles: Obstacle[]; ox: number; oy: number; m: number; ground: boolean; terrain?: TerrainGrid; areas: RoadArea[]; partitionDebug: number }
@@ -15,7 +13,10 @@ interface Job { id: number; ways: RoadWay[]; obstacles: Obstacle[]; ox: number; 
  * Разбивка поверхности — на wasm-сборке оригинального Clipper2: JS-порт (clipper2-js) изредка зацикливался, и сборка
  * дорог висла. Задания ждут загрузки модуля; не загрузился — считают на JS-порте.
  */
-const ready: Promise<unknown> = (clipper2Factory as (o: object) => Promise<Clipper2Wasm>)({ locateFile: () => clipper2Wasm })
+// Модуль — динамическим импортом: не загрузился (например, dev-сервер со старым кешем зависимостей отвечает 504) —
+// воркер не падает целиком, а считает на JS-порте
+const ready: Promise<unknown> = Promise.all([import('clipper2-wasm/dist/es/clipper2z.js'), import('clipper2-wasm/dist/es/clipper2z.wasm?url')])
+  .then(([f, url]) => (f.default as (o: object) => Promise<Clipper2Wasm>)({ locateFile: () => url.default }))
   .then((C) => { setPolyOps(wasmPolyOps(C)); console.info('дороги: разбивка поверхности на clipper2-wasm'); })
   .catch((err) => console.warn('дороги: clipper2-wasm не загрузился — разбивка на clipper2-js:', err));
 /** Задания — по очереди (каждое ждёт предыдущее и загрузку wasm). */

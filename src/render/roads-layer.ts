@@ -100,6 +100,8 @@ const pickOfWay = (w: RoadWay): RoadPick => ({ key: `way/${w.id}`, type: 'way', 
 const pickOfArea = (a: RoadArea): RoadPick => ({ key: `${a.type}/${a.id}`, type: a.type, id: a.id, tags: a.tags, area: a });
 
 let worker: Worker | undefined;
+/** Воркер упал (не загрузился его модуль и т. п.) — больше его не создаём. */
+let workerFailed = false;
 let nextJob = 1;
 const jobs = new Map<number, (data: RoadMeshData) => void>();
 /** Как пересобрать задание без разбиения поверхности (если воркер завис). */
@@ -111,7 +113,8 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
   }, obstacles, ground, terrain, areas, partitionDebug);
-  if (typeof Worker === 'undefined') return Promise.resolve(local());
+  // Без воркера или после его ошибки — в главном потоке (новый воркер после ошибки падал бы так же — по кругу)
+  if (typeof Worker === 'undefined' || workerFailed) return Promise.resolve(local());
   if (!worker) {
     worker = new Worker(new URL('./road-geometry-worker.ts', import.meta.url), { type: 'module' });
     worker.onmessage = (e: MessageEvent<{ id: number; data: RoadMeshData }>) => {
@@ -119,9 +122,10 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
       jobs.delete(e.data.id);
     };
     worker.onerror = (e) => {
-      console.warn('дороги: ошибка воркера — сборка в главном потоке:', e.message);
+      console.warn('дороги: ошибка воркера — дальше сборка в главном потоке:', e.message);
       worker?.terminate();
       worker = undefined;
+      workerFailed = true;
       // Задания этого воркера — заново (без разбиения): иначе их ответ не придёт и индикатор сборки не погаснет
       const stuck = [...retries.values()];
       jobs.clear();

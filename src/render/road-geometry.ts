@@ -1719,14 +1719,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const g = tags.railway === 'narrow_gauge' ? 0.375 : 0.76;
       const na = normAt(ei, e.a), nb = normAt(ei, e.b);
       const P = (v: number, nrm: [number, number], off: number, z: number) => [xs[v] + nrm[0] * off, ys[v] + nrm[1] * off, z];
-      const Z = RAIL_BALLAST_H_M;
-      // Верх призмы и откосы
-      quad(solid, solidC, BALLAST, P(e.a, na, topHalf, Z), P(e.a, na, -topHalf, Z), P(e.b, nb, -topHalf, Z), P(e.b, nb, topHalf, Z));
-      quad(solid, solidC, BALLAST, P(e.a, na, half, 0), P(e.a, na, topHalf, Z), P(e.b, nb, topHalf, Z), P(e.b, nb, half, 0));
-      quad(solid, solidC, BALLAST, P(e.a, na, -topHalf, Z), P(e.a, na, -half, 0), P(e.b, nb, -half, 0), P(e.b, nb, -topHalf, Z));
-      // Торец призмы, где путь кончается
-      for (const [v, nrm] of [[e.a, na], [e.b, nb]] as const) {
-        if (rAdj[v].length === 1) quad(solid, solidC, BALLAST, P(v, nrm, half, 0), P(v, nrm, -half, 0), P(v, nrm, -topHalf, Z), P(v, nrm, topHalf, Z));
+      // Трамвай — без призмы: рельсы заподлицо с покрытием улицы
+      const tram = tags.railway === 'tram';
+      const Z = tram ? GROUND_ROAD_Z + 0.02 - RAIL_H_M : RAIL_BALLAST_H_M;
+      if (!tram) {
+        // Верх призмы и откосы
+        quad(solid, solidC, BALLAST, P(e.a, na, topHalf, Z), P(e.a, na, -topHalf, Z), P(e.b, nb, -topHalf, Z), P(e.b, nb, topHalf, Z));
+        quad(solid, solidC, BALLAST, P(e.a, na, half, 0), P(e.a, na, topHalf, Z), P(e.b, nb, topHalf, Z), P(e.b, nb, half, 0));
+        quad(solid, solidC, BALLAST, P(e.a, na, -topHalf, Z), P(e.a, na, -half, 0), P(e.b, nb, -half, 0), P(e.b, nb, -topHalf, Z));
+        // Торец призмы, где путь кончается
+        for (const [v, nrm] of [[e.a, na], [e.b, nb]] as const) {
+          if (rAdj[v].length === 1) quad(solid, solidC, BALLAST, P(v, nrm, half, 0), P(v, nrm, -half, 0), P(v, nrm, -topHalf, Z), P(v, nrm, topHalf, Z));
+        }
       }
       for (const off of [g, -g]) {
         const [o1, o2] = [off + 0.05, off - 0.05];

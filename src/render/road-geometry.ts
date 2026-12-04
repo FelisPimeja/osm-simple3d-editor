@@ -144,6 +144,8 @@ const DIVIDER_W_M = 0.6;
 const DIVIDER_H_M = 0.8;
 /** Подходы рядом сливаются в одно полотно, если их высоты различаются не больше, м. */
 const RAMP_JOIN_DH_M = 1;
+/** Ленты, разошедшиеся по высоте, с зазором меньше этого сходятся встык по шву со стенкой, м. */
+const STEP_SEAM_GAP_M = 3;
 /** Наибольшая разница высот, на которую подход подтягивается к параллельному соседу (общий профиль насыпи), м. */
 const RAMP_MATCH_DH_M = 3;
 /** Зазор над крышей здания под мостом, м. */
@@ -960,6 +962,19 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
    */
   const faceHalf = [new Float64Array(n).fill(NaN), new Float64Array(n).fill(NaN)];
   const edgeWidth = (ei: number) => (vertexWidth[edges[ei].a] + vertexWidth[edges[ei].b]) / 2;
+  /** Контуры площадей проезжей части (area:highway) в локальных координатах — где между лентами дорога, а не газон. */
+  const roadAreaRings = areas.filter((a) => a.tags['area:highway']).flatMap((a) => a.polygons.map((p) => {
+    const ring = p.outer.map(toLocal);
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const [x, y] of ring) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    return { ring, box: [x0, y0, x1, y1] };
+  }));
+  /** Высота отрезка fj в проекции точки (x, y) на его ось. */
+  const heightOnEdge = (fj: number, x: number, y: number) => {
+    const f = edges[fj], ex = xs[f.b] - xs[f.a], ey = ys[f.b] - ys[f.a], l2 = ex * ex + ey * ey || 1e-12;
+    const u = Math.max(0, Math.min(1, ((x - xs[f.a]) * ex + (y - ys[f.a]) * ey) / l2));
+    return height[f.a] + (height[f.b] - height[f.a]) * u;
+  };
   const fillers: { ei: number; fj: number; s: number }[] = [];
   /** Отрезок лежит почти поверх соседнего пути: сторона (0 — левая, 1 — правая), которую лента соседа перекрывает, — без парапета и боковины. */
   const onTop = [new Uint8Array(edges.length), new Uint8Array(edges.length)];
@@ -974,6 +989,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const mx = (xs[e.a] + xs[e.b]) / 2, my = (ys[e.a] + ys[e.b]) / 2;
     const maxTol = widths[e.way] / 2 + 15 + SIDE_BY_SIDE_TOL_M;
     const best: ({ fj: number; s: number } | undefined)[] = [undefined, undefined];
+    const stepBest: ({ fj: number; s: number } | undefined)[] = [undefined, undefined];
     const gx0 = Math.floor((mx - maxTol) / CELL), gx1 = Math.floor((mx + maxTol) / CELL);
     const gy0 = Math.floor((my - maxTol) / CELL), gy1 = Math.floor((my + maxTol) / CELL);
     const seen = new Set<number>();
@@ -991,10 +1007,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const t = (mx - xs[f.a]) * vx + (my - ys[f.a]) * vy;
       if (t < 0 || t > lf) continue;
       const px = xs[f.a] + vx * t, py = ys[f.a] + vy * t;
-      if (!(bridge && fBridge) && Math.abs((height[f.a] + (height[f.b] - height[f.a]) * (t / lf)) - (height[e.a] + height[e.b]) / 2) > RAMP_JOIN_DH_M) continue;
+      const step = !(bridge && fBridge) && Math.abs((height[f.a] + (height[f.b] - height[f.a]) * (t / lf)) - (height[e.a] + height[e.b]) / 2) > RAMP_JOIN_DH_M;
       const sOff = (px - mx) * -uy + (py - my) * ux;
       const tol = (widths[e.way] + widths[f.way]) / 2 + SIDE_BY_SIDE_TOL_M;
       if (Math.abs(sOff) > tol) continue;
+      if (step) {
+        // Разошлись по высоте (съезд вниз рядом с подъёмом к мосту): общего полотна нет, но вплотную стоящие ленты
+        // сходятся встык по шву — без щели и нахлёста; по шву — стенка каждой ленты (видна только у верхней)
+        const k = sOff > 0 ? 0 : 1;
+        if (!stepBest[k] || Math.abs(sOff) < Math.abs(stepBest[k]!.s)) stepBest[k] = { fj, s: sOff };
+        continue;
+      }
       // Путь почти поверх соседа (у развилки ветки накрывают друг друга) — парапеты с обеих сторон не нужны
       if (Math.abs(sOff) < (widths[e.way] + widths[f.way]) / 4) {
         // Край соседа по каждую сторону дальше (или почти вровень) своего края — эта сторона внутри общего полотна
@@ -1005,6 +1028,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       const k = sOff > 0 ? 0 : 1;
       if (!best[k] || Math.abs(sOff) < Math.abs(best[k]!.s)) best[k] = { fj, s: sOff };
+    }
+    for (const k of [0, 1]) {
+      const b = stepBest[k];
+      // Сосед по общему полотну с этой стороны ближе — шов по нему
+      if (!b || (best[k] && Math.abs(best[k]!.s) <= Math.abs(b.s))) continue;
+      const we = edgeWidth(ei), wf = edgeWidth(b.fj);
+      // Зазор шире — шов, только если в нём проезжая часть (area:highway), а не газон между разными дорогами
+      if (Math.abs(b.s) - (we + wf) / 2 >= STEP_SEAM_GAP_M) {
+        const f = edges[b.fj], lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
+        const t = Math.max(0, Math.min(lf, (mx - xs[f.a]) * vx + (my - ys[f.a]) * vy));
+        const gp: [number, number] = [(mx + xs[f.a] + vx * t) / 2, (my + ys[f.a] + vy * t) / 2];
+        if (!roadAreaRings.some((r) => gp[0] >= r.box[0] && gp[0] <= r.box[2] && gp[1] >= r.box[1] && gp[1] <= r.box[3] && pointInRing(gp, r.ring))) continue;
+      }
+      const face = Math.abs(b.s) * we / (we + wf);
+      for (const v of [e.a, e.b]) faceHalf[k][v] = Number.isNaN(faceHalf[k][v]) ? face : Math.min(faceHalf[k][v], face);
+      best[k] = undefined;
     }
     for (const k of [0, 1]) {
       const b = best[k];
@@ -1134,7 +1173,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         }
       }
       for (const [k, A, B, sign] of [[0, La, Lb, 1], [1, Ra, Rb, -1]] as const) {
-        if (onTop[k][ei] || joined[k][ei]) continue;
+        if (onTop[k][ei]) continue;
+        if (joined[k][ei]) {
+          // Общее полотно с соседом пониже (до RAMP_JOIN_DH_M): стенка по краю — на разницу высот, чтобы при
+          // расхождении уровней она росла от нуля, а не появлялась сразу на пороге
+          const fj = neighbour[k][ei];
+          if (fj < 0) continue;
+          const na = heightOnEdge(fj, A[0], A[1]), nb = heightOnEdge(fj, B[0], B[1]);
+          if (ha - na > 0.02 || hb - nb > 0.02) quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, Math.min(hb, Math.max(nb, 0))), at(A, Math.min(ha, Math.max(na, 0))));
+          continue;
+        }
         if (!rail) { quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, 0), at(A, 0)); continue; }
         const l = len(e) || 1, nx = -(by - ay) / l * sign, ny = (bx - ax) / l * sign;
         const foot = (p: number[], h: number) => {

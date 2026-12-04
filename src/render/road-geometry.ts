@@ -1396,6 +1396,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
      * от точек на краях дальше P на радиус. Почти прямое продолжение или угол больше развёрнутого — края соединяются
      * прямо на полуширине. Конец каждой дороги — от правого угла до левого.
      */
+    /**
+     * Скругления на одном бордюре между двумя соседними перекрёстками (нос островка между параллельными проездами):
+     * сколько касательная каждого угла хочет занять от своего узла. Не помещаются обе — укорачиваются пропорционально
+     * и сходятся касательно: один плавный нос вместо двух дуг встык остриём. Ключ — бордюр: пара узлов и сторона.
+     */
+    const kerbDemand = new Map<string, { v: number; T: number }[]>();
+    let measuring = false;
+    const kerbKey = (v: number, end: number, side: number) => (v < end ? `${v}:${end}:${side}` : `${end}:${v}:${-side}`);
     const junctionRing = (v: number, es: number[]): { ring: [number, number][]; arms: { way: number; ang: number; h: number }[]; corners: { pts: [number, number][]; mid: [number, number] }[] } | undefined => {
       const roads = es.map((ei) => {
         const e = edges[ei], far = other(e, v), l = Math.hypot(xs[far] - xs[v], ys[far] - ys[v]) || 1;
@@ -1414,7 +1422,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           if (((xs[nf] - xs[at]) * dx + (ys[nf] - ys[at]) * dy) / (nl || 1) < 0.97) break;
           reach += nl; cur = next; at = nf;
         }
-        return { way: e.way, dx, dy, nx: -dy, ny: dx, h: widths[e.way] / 2, len: reach, ang: Math.atan2(dy, dx) };
+        return { way: e.way, dx, dy, nx: -dy, ny: dx, h: widths[e.way] / 2, len: reach, end: at, ang: Math.atan2(dy, dx) };
       }).sort((a, b) => a.ang - b.ang);
       const k = roads.length;
       /** Точка на краю дороги i: side +1 — левый, −1 — правый, на расстоянии t от узла. */
@@ -1458,6 +1466,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const tanHalf = Math.tan(phi / 2);
         let L = R / Math.max(tanHalf, 1e-3);
         L = Math.min(L, limit(a) - s, limit(b) - u);
+        const ka = kerbKey(v, a.end, 1), kb = kerbKey(v, b.end, -1);
+        if (measuring) {
+          for (const [key, T] of [[ka, s + L], [kb, u + L]] as const) { const l = kerbDemand.get(key); if (l) l.push({ v, T }); else kerbDemand.set(key, [{ v, T }]); }
+        } else for (const [key, t0, q] of [[ka, s, a], [kb, u, b]] as const) {
+          const o = kerbDemand.get(key)?.find((d) => d.v !== v);
+          const T = t0 + L;
+          if (o && T + o.T > q.len) L = Math.min(L, (q.len * T) / (T + o.T) - t0);
+        }
         if (!(L > 0.05) || phi < 0.05) { corners.push({ pts: [P], mid: P, ta: s, tb: u }); continue; }
         const r = L * tanHalf;
         const T1: [number, number] = [P[0] + a.dx * L, P[1] + a.dy * L], T2: [number, number] = [P[0] + b.dx * L, P[1] + b.dy * L];
@@ -1501,6 +1517,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (h === 'service') return t.service === 'parking_aisle' || t.service === 'driveway' ? 2 : 3;
       return 5;
     };
+    /** Ленты, задающие контур перекрёстка в узле (без диагональных переходов, если проезжих две и больше). */
+    const ringOf = (v: number) => {
+      const fs = fAdj[v], roadEs = fs.filter((ei) => !isPath(edges[ei].way));
+      return roadEs.length >= 2 && roadEs.length < fs.length ? roadEs : fs;
+    };
+    // Сначала — сколько бордюра хотят скругления каждого узла (общие бордюры соседних перекрёстков делятся)
+    if (partitionDebug) {
+      measuring = true;
+      for (let v = 0; v < n; v++) { const es = ringOf(v); if (es.length >= 2) junctionRing(v, es); }
+      measuring = false;
+    }
     // Перекрёсток (три и больше лент) и стык с объёмной частью — многоугольник по самой широкой ленте:
     // без него у прямоугольных концов лент на углах дыры
     for (let v = 0; v < n; v++) {
@@ -1524,8 +1551,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const mat = fs.some((ei) => !isPath(edges[ei].way)) ? MAT_ROAD : MAT_PATH;
         // Дорожки через перекрёсток проезжих (диагональные переходы) его контур не задают: их угол с дорогой — точка
         // пересечения краёв глубоко внутри, контур самопересекался клиньями; их ленты обрежет перекрёсток
-        const roadEs = fs.filter((ei) => !isPath(edges[ei].way));
-        const ringEs = roadEs.length >= 2 && roadEs.length < fs.length ? roadEs : fs;
+        const ringEs = ringOf(v);
         const jr = ringEs.length >= 2 ? junctionRing(v, ringEs) : undefined;
         if (jr) fps.push({ owner: mat, prio: matPrio(mat), shape: [jr.ring] });
         else {

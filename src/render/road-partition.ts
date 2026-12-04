@@ -22,9 +22,13 @@ export interface OwnedPiece { owner: number; polygons: { outer: [number, number]
 /** Сторона ячейки, м, и масштаб целых координат (мм). */
 const CELL_M = 64;
 const SCALE = 1000;
+/** Привязка координат: шагов на метр (1 см). */
+const SNAP = 100;
 
 const toPath = (ring: [number, number][], positive: boolean): Path64 => {
-  const p = ring.map(([x, y]) => ({ x: Math.round(x * SCALE), y: Math.round(y * SCALE) })) as Path64;
+  // Сетка 1 см: почти совпадающие края (лента и перекрёсток, расходятся на доли мм) совпадают точно — иначе Clipper2
+  // на таких щелях зацикливался
+  const p = ring.map(([x, y]) => ({ x: Math.round(x * SNAP) * (SCALE / SNAP), y: Math.round(y * SNAP) * (SCALE / SNAP) })) as Path64;
   if (Clipper.isPositive(p) !== positive) p.reverse();
   return p;
 };
@@ -45,7 +49,13 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
   const cells = new Map<number, number[]>();
   const key = (gx: number, gy: number) => gx * 1_000_003 + gy;
   // Контур в целых координатах: внешнее кольцо положительное, дыры — отрицательные (заливка NonZero)
-  const paths: Paths64[] = fps.map((fp) => fp.shape.filter((ring) => ring.length >= 3).map((ring, i) => toPath(ring, i === 0)) as Paths64);
+  // Вырожденные кольца (повторы точек, нулевая площадь — у кусков перекрёстков бывают) Clipper2 зацикливают: в мм
+  // без повторов подряд, без площади — долой; внешнее кольцо выродилось — у объекта нет контура
+  const paths: Paths64[] = fps.map((fp) => {
+    const rings = fp.shape.map((ring, i) => ({ p: dedupe(toPath(ring, i === 0)), outer: i === 0 }))
+      .filter((r) => r.p.length >= 3 && Clipper.area(r.p) !== 0);
+    return (rings[0]?.outer ? rings.map((r) => r.p) : []) as Paths64;
+  });
   fps.forEach((fp, i) => {
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const [x, y] of fp.shape[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }

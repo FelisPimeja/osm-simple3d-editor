@@ -1534,8 +1534,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // не вписывается нигде — по первым участкам, меньшим радиусом
         let pick: { ia: number; ib: number; arc: NonNullable<ReturnType<typeof arcOn>> } | undefined;
         const full0 = arcOn(0, 0, undefined);
-        if (full0 && full0.s2 + full0.L <= limit(a) && full0.u2 + full0.L <= limit(b)) pick = { ia: 0, ib: 0, arc: full0 };
-        for (let sum = 1; !pick && sum <= 4; sum++) for (let ia = 0; ia <= sum && !pick; ia++) {
+        // Бордюр общий с соседним перекрёстком и полные касательные на нём не помещаются вдвоём — делить (ниже)
+        const shared = !measuring && !!full0 && ([[kerbKey(v, a.end, 1), s, a], [kerbKey(v, b.end, -1), u, b]] as const).some(([key, t0, q]) => {
+          const o = kerbDemand.get(key)?.find((d) => d.v !== v);
+          return !!o && t0 + full0.L + o.T > q.len;
+        });
+        if (full0 && !shared && full0.s2 + full0.L <= limit(a) && full0.u2 + full0.L <= limit(b)) pick = { ia: 0, ib: 0, arc: full0 };
+        for (let sum = 1; !pick && !shared && sum <= 4; sum++) for (let ia = 0; ia <= sum && !pick; ia++) {
           const ib = sum - ia;
           if (ia >= a.legs.length || ib >= b.legs.length) continue;
           const arc = arcOn(ia, ib, undefined);

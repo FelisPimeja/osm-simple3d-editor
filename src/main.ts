@@ -2838,6 +2838,16 @@ function scheduleBarriers() {
 
 /** Мосты и развязки — по дорогам показанных тайлов; пересборка не чаще раза в 300 мс. */
 let roadsTimer: ReturnType<typeof setTimeout> | undefined;
+// Отладка (только локально): куски поверхности дорог цветом по владельцу (localStorage osm3d.roadPartition = 'owners')
+if (import.meta.env.DEV) {
+  const row = document.getElementById('road-owners-row')!, box = document.getElementById('road-owners') as HTMLInputElement;
+  row.hidden = false;
+  try { box.checked = localStorage.getItem('osm3d.roadPartition') === 'owners'; } catch { /* нет хранилища */ }
+  box.addEventListener('change', () => {
+    try { if (box.checked) localStorage.setItem('osm3d.roadPartition', 'owners'); else localStorage.removeItem('osm3d.roadPartition'); } catch { /* нет хранилища */ }
+    scheduleRoads(); // режим входит в подпись сборки — дороги пересоберутся
+  });
+}
 function scheduleRoads() {
   if (!roadsLayer.isEnabled || roadsTimer) return;
   roadsTimer = setTimeout(() => {

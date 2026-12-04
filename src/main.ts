@@ -172,7 +172,7 @@ const GFX_KEY = 'osm3d.graphics';
 const touchDevice = matchMedia('(pointer: coarse)').matches;
 /** Радиус попадания по входу пальцем, px экрана. */
 const ENTRANCE_TOUCH_PX = 24;
-const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: !touchDevice, buildingShadows: !touchDevice, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: false, tunnels3d: false, roads3d: false, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, ...loadGraphics() };
+const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: !touchDevice, buildingShadows: !touchDevice, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: true, tunnels3d: true, roads3d: true, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, ...loadGraphics() };
 
 function loadGraphics(): Partial<GraphicsSettings> {
   try {
@@ -3454,7 +3454,8 @@ map.on('click', (e) => {
     selectIndoor(flora, e.originalEvent.shiftKey); return;
   }
   // Мост или тоннель под курсором ближе здания — его теги (только просмотр)
-  const road = addingTo ? undefined : roadsLayer.pick(e.point.x, e.point.y);
+  // Выбор дорог — пока только в отладочной сборке; в проде дороги лишь рисуются
+  const road = addingTo || !import.meta.env.DEV ? undefined : roadsLayer.pick(e.point.x, e.point.y);
   if (road) {
     const hit = key ? overpassLayer.pickHit(e.point) : undefined;
     if (!hit || road.depth < roadsLayer.depthOf(hit.lngLat, hit.altitude)) {

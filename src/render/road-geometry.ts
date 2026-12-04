@@ -144,6 +144,8 @@ const DIVIDER_W_M = 0.6;
 const DIVIDER_H_M = 0.8;
 /** Подходы рядом сливаются в одно полотно, если их высоты различаются не больше, м. */
 const RAMP_JOIN_DH_M = 1;
+/** Наибольшая разница высот, на которую подход подтягивается к параллельному соседу (общий профиль насыпи), м. */
+const RAMP_MATCH_DH_M = 3;
 /** Зазор над крышей здания под мостом, м. */
 /** Доля длины моста внутри здания, с которой здание — тело моста, а не препятствие под ним. */
 const BODY_SHARE = 0.6;
@@ -806,6 +808,55 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     height.set(tmp);
   }
 
+  // --- Общий профиль параллельных подходов: встречные проезжие части и тротуары одной насыпи поднимаются каждая к
+  // своему мосту, а их мосты начинаются не напротив — профили расходятся на метр-полтора, ленты не стыкуются (щель
+  // и боковые стенки посреди насыпи). Вершина подхода поднимается до соседней параллельной ленты рядом (не выше
+  // RAMP_MATCH_DH_M разницы); вершины на земле не трогаем (подножие остаётся на месте), кроме тротуаров
+  {
+    const wOf = ways.map((w) => roadWidth(w.tags));
+    const dirAt = (v: number): [number, number] | undefined => {
+      let dx = 0, dy = 0;
+      for (const ei of adj[v]) {
+        const e = edges[ei], s = e.a === v ? 1 : -1, l = len(e) || 1;
+        const tx = (xs[e.b] - xs[e.a]) / l * s, ty = (ys[e.b] - ys[e.a]) / l * s;
+        // Направления «наружу» из v: второй отрезок разворачиваем, чтобы складывались, а не гасили друг друга
+        if (dx * tx + dy * ty < 0) { dx -= tx; dy -= ty; } else { dx += tx; dy += ty; }
+      }
+      const l = Math.hypot(dx, dy);
+      return l ? [dx / l, dy / l] : undefined;
+    };
+    const target = new Float64Array(n);
+    for (let round = 0; round < 2; round++) {
+      target.set(height);
+      for (let v = 0; v < n; v++) {
+        if (pinned[v] || !adj[v].length) continue;
+        const wv = edges[adj[v][0]].way;
+        // На земле поднимается только тротуар вдоль проезжей части: его отдельный путь не связан с подходом по сети
+        if (height[v] <= GROUND_EPS && ways[wv].tags.footway !== 'sidewalk') continue;
+        const d = dirAt(v);
+        if (!d) continue;
+        const gx = Math.floor(xs[v] / CELL), gy = Math.floor(ys[v] / CELL);
+        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of grid.get(`${gx + ax},${gy + ay}`) ?? []) {
+          const f = edges[fj];
+          if (adj[v].some((ei) => edges[ei].way === f.way)) continue;
+          const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
+          if (Math.abs(d[0] * vx + d[1] * vy) < SIDE_BY_SIDE_COS) continue;
+          const t = (xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy;
+          if (t < 0 || t > lf) continue;
+          const off = Math.abs((xs[v] - xs[f.a]) * -vy + (ys[v] - ys[f.a]) * vx);
+          if (off > (wOf[wv] + wOf[f.way]) / 2 + SIDE_BY_SIDE_TOL_M) continue;
+          const hf = height[f.a] + (height[f.b] - height[f.a]) * (t / lf);
+          if (hf > height[v] && hf - height[v] <= RAMP_MATCH_DH_M) target[v] = Math.max(target[v], hf);
+        }
+      }
+      height.set(target);
+    }
+    for (let it = 0; it < SMOOTH_ITERATIONS / 2; it++) {
+      for (let v = 0; v < n; v++) { const p = nb[v]; tmp[v] = p ? height[v] * 0.5 + (height[p[0]] + height[p[1]]) * 0.25 : height[v]; }
+      height.set(tmp);
+    }
+  }
+
   // --- Какие отрезки рисуем: неплоские пути целиком, подходы — пока они над (под) землёй
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
@@ -967,7 +1018,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (gap < 1) {
         const face = Math.abs(b.s) * we / (we + wf);
         for (const v of [e.a, e.b]) faceHalf[k][v] = Number.isNaN(faceHalf[k][v]) ? face : Math.min(faceHalf[k][v], face);
-      } else if (e.way < edges[b.fj].way) fillers.push({ ei, fj: b.fj, s: b.s });
+      } else fillers.push({ ei, fj: b.fj, s: b.s });
     }
   });
 
@@ -1130,7 +1181,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const [lax, lay] = leftAt(ei, e.a), [lbx, lby] = leftAt(ei, e.b);
     const pa = [xs[e.a] + sign * lax, ys[e.a] + sign * lay, height[e.a]];
     const pb = [xs[e.b] + sign * lbx, ys[e.b] + sign * lby, height[e.b]];
-    const qa = facing(e.a, f.way), qb = facing(e.b, f.way);
+    // Каждая лента закрывает свою половину зазора — до середины между краями (сосед закроет другую): пара находится
+    // проекцией середины отрезка, и не всегда с обеих сторон
+    const half = (p: number[], q: number[]) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2];
+    const fa = facing(e.a, f.way), fb = facing(e.b, f.way);
+    const mutual = neighbour[0][fj] >= 0 && edges[neighbour[0][fj]].way === e.way || neighbour[1][fj] >= 0 && edges[neighbour[1][fj]].way === e.way;
+    const qa = mutual ? half(pa, fa) : fa, qb = mutual ? half(pb, fb) : fb;
     const te = ways[e.way].tags, tf = ways[f.way].tags;
     // Между путями — балласт, между тротуарами — их покрытие, иначе асфальт
     const top = isRailTags(te) && isRailTags(tf) ? BALLAST : PATHS.has(te.highway) && PATHS.has(tf.highway) ? PATH_TOP : ASPHALT;

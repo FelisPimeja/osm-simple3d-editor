@@ -246,6 +246,8 @@ const RAIL = hex(0x4a4642);
 const RAIL_H_M = 0.15;
 /** Высота балластной призмы рельсового пути на земле, м (откосы — SLOPE_RUN). */
 const RAIL_BALLAST_H_M = 0.35;
+/** Запас вокруг объёмного полотна, на который из площадей покрытия вырезается след, м. */
+const AREA_CUT_MARGIN_M = 0.3;
 const PATH_TOP = hex(0xb9a98f);
 const CONCRETE = hex(0xcfcac0);
 const PARAPET = hex(0xe4e0d8);
@@ -1760,6 +1762,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const islands = areas.filter((a) => a.kind === 'island').flatMap((a) => a.polygons.map((p) => [toRing(p.outer), ...p.inners.map(toRing)] as ClipPolygon));
     const islandBox = islands.map((pol) => { let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity; for (const [x, y] of pol[0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); } return [x0, y0, x1, y1]; });
     areaZAt = (x: number, y: number) => zAt(x, y);
+    /** Следы объёмных отрезков: прямоугольник по оси с запасом на стык (см. вырезы площадей ниже). */
+    const raisedQuads: { poly: ClipPolygon; box: number[] }[] = [];
+    edges.forEach((e, ei) => {
+      if (!drawn[ei]) return;
+      const l = len(e) || 1, tx = (xs[e.b] - xs[e.a]) / l, ty = (ys[e.b] - ys[e.a]) / l;
+      // На изломе полотна — вылет на полуширину (закрыть клин между отрезками), на конце — только запас
+      const h = edgeWidth(ei) / 2 + AREA_CUT_MARGIN_M;
+      const ea = drawnAdj[e.a].length > 1 ? h : AREA_CUT_MARGIN_M, eb = drawnAdj[e.b].length > 1 ? h : AREA_CUT_MARGIN_M;
+      const ax = xs[e.a] - tx * ea, ay = ys[e.a] - ty * ea, bx = xs[e.b] + tx * eb, by = ys[e.b] + ty * eb;
+      const ring: [number, number][] = [[ax - ty * h, ay + tx * h], [bx - ty * h, by + tx * h], [bx + ty * h, by - tx * h], [ax + ty * h, ay - tx * h]];
+      raisedQuads.push({ poly: [ring], box: [Math.min(ax, bx) - h, Math.min(ay, by) - h, Math.max(ax, bx) + h, Math.max(ay, by) + h] });
+    });
     const heightAny = height.some((h) => Math.abs(h) > GROUND_EPS);
     const zAt = (x: number, y: number): number => {
       if (!terrain && !heightAny) return 0;
@@ -1767,7 +1781,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       let best = Infinity, z = NaN;
       for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const ei of grid.get(`${gx + ax},${gy + ay}`) ?? []) {
         const e = edges[ei], tg = ways[e.way].tags;
-        if (isBridge(tg) || isTunnel(tg) || isRailTags(tg)) continue;
+        if (isBridge(tg) || isTunnel(tg) || isRailTags(tg) || drawn[ei]) continue;
         const dx = xs[e.b] - xs[e.a], dy = ys[e.b] - ys[e.a], l2 = dx * dx + dy * dy;
         const tt = l2 ? Math.max(0, Math.min(1, ((x - xs[e.a]) * dx + (y - ys[e.a]) * dy) / l2)) : 0;
         const d = Math.hypot(x - xs[e.a] - tt * dx, y - ys[e.a] - tt * dy) - widths[e.way] / 2;
@@ -1787,6 +1801,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const [x, y] of shape[0][0]) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
         const cut = islands.filter((_, i) => islandBox[i][0] <= x1 && islandBox[i][2] >= x0 && islandBox[i][1] <= y1 && islandBox[i][3] >= y0);
+        // Полотно над или под землёй (мост, насыпь, выемка) рисуется объёмом: площадь под ним и на нём вырезается,
+        // иначе её вершины берут высоту пандуса и треугольники косо прорезают настил
+        for (const q of raisedQuads) if (q.box[0] <= x1 && q.box[2] >= x0 && q.box[1] <= y1 && q.box[3] >= y0) cut.push(q.poly);
         if (cut.length) { try { shape = polygonClipping.difference(shape, ...cut); } catch { /* самопересечение — без вырезов */ } }
         if (partitionDebug) {
           // Площадные покрытия важнее линейных: лента там, где уже есть площадь, не строится. Внутри — area:highway

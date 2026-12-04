@@ -75,8 +75,6 @@ const GROUND = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.D
 const GLASS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false });
 /** Цвета как у зданий: выделенное, монохром непрозрачного и стекла. */
 const HIGHLIGHT = new THREE.Color('#97beff');
-const MONO = new THREE.Color('#ffffff');
-const GLASS_MONO = new THREE.Color('#bfe3e6');
 
 /**
  * Высота для градиента тени мостов, м: огромная — градиента нет, тень полной силы, как у основания здания (у здания тень
@@ -289,7 +287,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   get isEnabled() { return this.enabled; }
 
-  /** «Убрать цвета»: всё непрозрачное белое, тоннели — светлое стекло (как у зданий). */
+  /** «Убрать цвета» перекрашивает только цвета из тегов — у дорог их нет, цвета остаются. */
   setMonochrome(on: boolean) {
     this.monochrome = on;
     this.paint();
@@ -312,9 +310,9 @@ export class RoadsLayer implements CustomLayerInterface {
       const attr = this.meshes.find((m) => m.userData.part === pi)?.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
       if (!attr) return;
       const out = attr.array as Float32Array;
-      const mono = pi === 1 ? GLASS_MONO : MONO;
       for (let t = 0; t < part.ways.length; t++) {
-        const c = sel.has(part.ways[t]) ? HIGHLIGHT : this.monochrome ? mono : undefined;
+        // Монохром дорог не касается: цвета дорог — по умолчанию, не из тегов
+        const c = sel.has(part.ways[t]) ? HIGHLIGHT : undefined;
         for (let k = t * 9; k < t * 9 + 9; k += 3) {
           if (c) { out[k] = c.r; out[k + 1] = c.g; out[k + 2] = c.b; }
           else { out[k] = part.colors[k]; out[k + 1] = part.colors[k + 1]; out[k + 2] = part.colors[k + 2]; }

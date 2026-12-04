@@ -53,7 +53,6 @@ const DEFAULT_ROOF = '#ffffff';
 /** Подсветка поверх всего (выбор контура) — яркий оранжевый, чтобы отличалась от выделения. */
 const OVERLAY_COLOUR = new THREE.Color('#ff6a00');
 const HIGHLIGHT = new THREE.Color('#97beff'); // #2f7cff, смешанный с белым пополам
-const MONOCHROME = new THREE.Color('#ffffff');
 
 /** Indoor-объект выбранного этажа: контуры (lon/lat) и высота пола, м. */
 export interface IndoorItem { key: string; kind: IndoorKind; polygons: Polygon[]; line?: boolean; z: number; /** Платформа вокзала: снаружи здания её пол вырезает землю вокруг. */ platform?: boolean; /** Путь: ширина колеи, м (рельсы — двумя линиями). */ gauge?: number; /** Путь: ось целиком (геометрия объекта; рельсы — по кускам в здании). */ axis?: Polygon[]; /** Только явные indoor=area могут иметь объёмный свободный край. */ areaLedge?: boolean; /** Заливка по назначению (иначе — по виду). */ colour?: number; /** Свой цвет стены или колонны (colour=*), обе грани. */ paint?: string; /** Ширина дверей в стенах этого помещения, м (туалеты — уже обычных). */ doorWidth?: number;
@@ -735,6 +734,9 @@ interface Item {
   genPaneLineFloats?: number;
   wall: THREE.Color;
   roof: THREE.Color;
+  /** Цвета в монохроме: заданные тегами — белые, по умолчанию — как есть. */
+  monoWall: THREE.Color;
+  monoRoof: THREE.Color;
   top: number;
   box: THREE.Box3;
   /** Первая вершина в общей геометрии группы. */
@@ -7843,7 +7845,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const out: number[] = [], colours: number[] = [], floor = this.level!.floor;
     for (const it of g.items) {
       // Цвет — как у крыши части (ступени серые, а не белая плита)
-      const c = this.monochrome ? MONOCHROME : it.roof;
+      const c = this.monochrome ? it.monoRoof : it.roof;
       const h = computeHeights(it.tags);
       // Часть выше среза (ступени у цоколя: верх 0,71 м при срезе 0,7) — её грани ниже среза тоже нужны
       if (g.hidden.has(it.feature.key) || strokeOnly(g, it) || h.top <= floor + 0.05 || h.min >= top || (this.planCovers(it) && !planDetail(g, it, h))) continue;
@@ -8685,7 +8687,9 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (ao && panesFrom < n) for (let v = 0; v < it.wallVertices; v++) { const z = it.positions[v * 3 + 2]; wz0 = Math.min(wz0, z); wz1 = Math.max(wz1, z); }
     const k0 = aoAt(wz0), k1 = aoAt(wz1);
     for (let v = 0; v < n; v++) {
-      const base = selected ? HIGHLIGHT : v >= n - (it.paneVertices ?? 0) ? (this.graphics.windowFill === false ? (this.monochrome ? MONOCHROME : it.wall) : this.monochrome ? WINDOW_PANE_MONO : WINDOW_PANE) : this.monochrome ? MONOCHROME : v < it.wallVertices ? it.wall : v >= n - (it.paneVertices ?? 0) ? WINDOW_PANE : v >= n - it.floorVertices ? FLOOR_SLAB : it.roof;
+      // Монохром — только цвета из тегов (monoWall/monoRoof); окна и плиты пола — свои цвета по умолчанию
+      const wallC = this.monochrome ? it.monoWall : it.wall, roofC = this.monochrome ? it.monoRoof : it.roof;
+      const base = selected ? HIGHLIGHT : v >= n - (it.paneVertices ?? 0) ? (this.graphics.windowFill === false ? wallC : WINDOW_PANE) : v < it.wallVertices ? wallC : v >= n - it.floorVertices ? FLOOR_SLAB : roofC;
       let k = 1;
       if (ao) {
         const z = it.positions[v * 3 + 2];
@@ -8704,7 +8708,8 @@ export class BuildingsLayer implements CustomLayerInterface {
     glassRanges(it).forEach(([a], i) => {
       const src = glassParts(it)[i];
       const tint = a === 0 ? it.glassWallColour : it.glassRoofColour;
-      const c = selected ? HIGHLIGHT : this.monochrome ? GLASS_MONO : tint ?? GLASS;
+      // Цвет стекла из тегов в монохроме — светлое стекло; стекло по умолчанию — как есть
+      const c = selected ? HIGHLIGHT : tint ? (this.monochrome ? GLASS_MONO : tint) : GLASS;
       for (let v = 0; v < src.length; v += 3, o += 3) { gc[o] = c.r; gc[o + 1] = c.g; gc[o + 2] = c.b; }
     });
   }
@@ -9854,7 +9859,7 @@ const GLASS_MATERIAL = new THREE.MeshLambertMaterial({ vertexColors: true, trans
 /** Цвет перекрытий (срезов этажей) внутри здания. */
 const FLOOR_SLAB = new THREE.Color(0xffffff);
 /** Стекло окна в нише: тёмное, с холодным оттенком; на монохромной карте — серое. */
-const WINDOW_PANE = new THREE.Color(0x9ca4ab), WINDOW_PANE_MONO = new THREE.Color(0xc4c7c9);
+const WINDOW_PANE = new THREE.Color(0x9ca4ab);
 
 /** Отступ плиты от низа и верха стен, м: у самого края плита совпала бы с дном или крышей. */
 const SLAB_MARGIN = 0.3;
@@ -10776,7 +10781,11 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
   positions.set(floors, tri.walls.length + tri.roof.length);
   const wall = tags['building:colour'] ?? tags.colour ?? DEFAULT_WALL;
   // У части-кровли без этажей стен нет — плоская крыша не берёт их цвет
-  const roof = tags['roof:colour'] ?? ((tags['roof:shape'] && tags['roof:shape'] !== 'flat') || roofOnlyPart(tags) ? DEFAULT_ROOF : wall);
+  const ownRoof = (tags['roof:shape'] && tags['roof:shape'] !== 'flat') || roofOnlyPart(tags);
+  const roof = tags['roof:colour'] ?? (ownRoof ? DEFAULT_ROOF : wall);
+  // Монохром перекрашивает только цвета из тегов; цвета по умолчанию остаются
+  const monoWall = tags['building:colour'] ?? tags.colour ? '#ffffff' : DEFAULT_WALL;
+  const monoRoof = tags['roof:colour'] ? '#ffffff' : ownRoof ? DEFAULT_ROOF : monoWall;
   if (lift) for (let i = 2; i < positions.length; i += 3) positions[i] += lift;
   if (lift) for (let i = 2; i < paneLines.length; i += 3) paneLines[i] += lift;
   const box = new THREE.Box3();
@@ -10799,6 +10808,8 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
     genPaneLineFloats: genLines,
     wall: parseColour(wall),
     roof: parseColour(roof),
+    monoWall: parseColour(monoWall),
+    monoRoof: parseColour(monoRoof),
     top: heights.top + lift,
     box,
     start: 0,

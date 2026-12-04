@@ -229,23 +229,20 @@ function billboardMaterial(atlasX: number, colour: THREE.Color) {
 }
 
 const COLOURS = { trunk: new THREE.Color('#7a5c43'), broad: new THREE.Color('#79a356'), needle: new THREE.Color('#3f7650') };
-/** «Убрать цвета»: деревья на 25 % бледнее (смешаны с белым), но не белые. */
-const PALE = 0.25;
 const WHITE = new THREE.Color(0xffffff);
 const TRUNK_MATERIAL = new THREE.MeshLambertMaterial({ color: COLOURS.trunk, flatShading: true });
 /** Цвет лиственных крон целиком в цвете инстанса (сезон, разброс, бледность) — материал белый. */
 const BROAD_MATERIAL = new THREE.MeshLambertMaterial({ color: WHITE, flatShading: true });
 const NEEDLE_MATERIAL = new THREE.MeshLambertMaterial({ color: COLOURS.needle, flatShading: true });
 
-let monochrome = false;
 /** Лиственные по времени года (сегодняшняя дата, южное полушарие — со сдвигом на полгода). */
 let seasonal = false;
 
 export function setTreesMonochrome(on: boolean) {
-  monochrome = on;
-  const t = on ? PALE : 0;
-  TRUNK_MATERIAL.color.copy(COLOURS.trunk).lerp(WHITE, t);
-  NEEDLE_MATERIAL.color.copy(COLOURS.needle).lerp(WHITE, t);
+  // Цвета деревьев — по умолчанию, не из тегов: монохром их не меняет
+  void on;
+  TRUNK_MATERIAL.color.copy(COLOURS.trunk);
+  NEEDLE_MATERIAL.color.copy(COLOURS.needle);
 }
 
 export function setTreesSeasonal(on: boolean) {
@@ -470,7 +467,6 @@ export class TreeGroup {
       if (seasonal) seasonColour(base, day, this.lat, seed); else base.copy(SUMMER);
       const l = 0.85 + 0.3 * seed, warm = 0.06 * (hash(Math.round(seed * 1e6), 7) - 0.5);
       colour.setRGB(base.r * l * (1 + warm), base.g * l, base.b * l * (1 - warm));
-      if (monochrome) colour.lerp(WHITE, PALE);
       this.broad.setColorAt(i, colour);
     });
     if (this.broad.instanceColor) this.broad.instanceColor.needsUpdate = true;

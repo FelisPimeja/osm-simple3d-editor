@@ -66,6 +66,7 @@ import type { UnderlayTarget } from './edit/underlay-target';
 import * as THREE from 'three';
 import { inheritedTags, inheritedValue } from './osm/inherit';
 import { TileBorders } from './view/tile-borders';
+import { OsmWire } from './view/osm-wire';
 import { RoadsLayer } from './render/roads-layer';
 import { BarriersLayer } from './render/barriers-layer';
 import { placeCombo } from './edit/combo-place';
@@ -930,6 +931,7 @@ const indoorPois = new IndoorPois(map, overpassLayer, (f, add, point) => {
 });
 indoorPois.setLabels(!buildingsView.wireframe);
 const overpass = new OverpassTiles(map, overpassLayer, () => {
+  osmWire?.changed();
   timed('тайлы: входы', syncDataEntrances);
   timed('тайлы: проходы здания', syncFocusPassages);
   scheduleTileFilter();
@@ -1153,6 +1155,58 @@ const underlayMenu = new UnderlayMenu({
     showUnderlays();
     void deleteUnderlay(u.id);
   },
+});
+// Отладка (только локально): каркас OSM — все точки и линии ответа /map, с выбором объекта и его ключами
+const OSM_WIRE_KEY = 'osm3d.osmWire';
+let osmWire: OsmWire | undefined;
+if (import.meta.env.DEV) {
+  osmWire = new OsmWire(map, () => overpass.wires(), () => overpass.refreshWithoutWire(), () => session.changes());
+  let on = false;
+  try { on = localStorage.getItem(OSM_WIRE_KEY) === '1'; } catch { /* нет хранилища */ }
+  basemapCtrl?.addBuildingsOverlay(tr('Каркас OSM (отладка)'), tr('Отладка: все точки и линии данных OSM API как есть; клик — объект и его ключи'), on, (v) => {
+    try { if (v) localStorage.setItem(OSM_WIRE_KEY, '1'); else localStorage.removeItem(OSM_WIRE_KEY); } catch { /* до перезагрузки */ }
+    osmWire!.setEnabled(v);
+  });
+  osmWire.onPick = (key) => { select(undefined); clearTileHighlight(); osmWire!.select([key]); showWireInfo(); };
+  osmWire.onUpdate = () => showWireInfo();
+  if (on) osmWire.setEnabled(true);
+}
+
+/** Объект каркаса OSM в панели свойств (только просмотр): теги после правок сессии, изменения — с прежним значением. */
+function showWireInfo() {
+  const key = osmWire?.picked, info = key ? osmWire!.info(key) : undefined;
+  if (!key || !info) { if (infoEl.dataset.wire) { infoEl.innerHTML = ''; delete infoEl.dataset.wire; } return; }
+  const { obj: o, parents } = info;
+  const kind = key.startsWith('node/') ? tr('Точка') : key.startsWith('way/') ? tr('Линия') : tr('Отношение');
+  const label = { changed: tr('изменён в сессии'), created: tr('создан в сессии'), deleted: tr('удалён в сессии'), affected: tr('задет правкой соседа: сдвинуты общие узлы') };
+  const meta = [
+    o.nodes !== undefined ? tr('{n} узлов', { n: o.nodes }) + (o.closed ? `, ${tr('замкнута')}` : '') : '',
+    o.members ? tr('{n} участников', { n: o.members.length }) : '',
+    o.status ? `<b class="osm-wire-${o.status}">${esc(label[o.status])}</b>` : '',
+    tr('каркас OSM · только просмотр'),
+  ].filter(Boolean);
+  const changed = new Map((o.diff ?? []).filter((d) => !d.tag.startsWith('(')).map((d) => [d.tag, d]));
+  const keys = [...new Set([...Object.keys(o.tags ?? {}), ...changed.keys()])].sort((a, b) => a.localeCompare(b));
+  const rows = keys.map((k) => {
+    const d = changed.get(k);
+    if (!d) return `<tr><td>${esc(k)}</td><td>${esc(o.tags?.[k] ?? '')}</td></tr>`;
+    const v = [d.from !== undefined ? `<del>${esc(d.from)}</del>` : '', d.to !== undefined ? esc(d.to) : ''].filter(Boolean).join(' → ');
+    return `<tr class="osm-wire-diff"><td>${esc(k)}</td><td>${v}</td></tr>`;
+  });
+  for (const d of o.diff ?? []) if (d.tag.startsWith('(') && o.status !== 'deleted') rows.push(`<tr class="osm-wire-diff"><td>${esc(d.tag)}</td><td>${esc(d.from ? `${d.from} → ${d.to ?? ''}` : d.to ?? '')}</td></tr>`);
+  const rels = parents.map((p) => `<li><a href="#" data-wire-key="${esc(p.key)}">${esc(p.key)}</a>${p.type ? ` (${esc(p.type)})` : ''}${p.role ? ` — ${esc(p.role)}` : ''}</li>`).join('');
+  infoEl.dataset.wire = key;
+  infoEl.innerHTML = objectHeading(kind, `${server().web}/${key}`, key, o.version)
+    + `<p class="hint">${meta.join(' · ')}</p>`
+    + `<details class="all-tags" open><summary>${tr('Все теги')}</summary>${rows.length ? `<table>${rows.join('')}</table>` : `<p class="hint">${tr('без тегов')}</p>`}</details>`
+    + (rels ? `<details class="all-tags" open><summary>${tr('Состоит в отношениях')}</summary><ul class="osm-wire-rels">${rels}</ul></details>` : '');
+}
+infoEl.addEventListener('click', (e) => {
+  const a = (e.target as HTMLElement).closest<HTMLElement>('[data-wire-key]');
+  if (!a || !osmWire) return;
+  e.preventDefault();
+  osmWire.select([a.dataset.wireKey!]);
+  showWireInfo();
 });
 basemapCtrl?.addSection(underlayMenu.el);
 /** Подложка изменилась: в своём списке и на сцене (меню — только если menu: ползунок может быть под мышью). */
@@ -3046,6 +3100,8 @@ map.on('click', (e) => {
   if (rotateTool.active) { rotateTool.click([e.point.x, e.point.y]); updateSnap([e.point.x, e.point.y]); return; }
   if (scaleTool.active) { scaleTool.click([e.point.x, e.point.y]); updateSnap([e.point.x, e.point.y]); return; }
   if (offsetTool.active) { offsetTool.click([e.point.x, e.point.y], e.originalEvent.shiftKey); return; }
+  // Отладочный каркас OSM — раньше зданий и дорог: он поверх всего
+  if (osmWire?.pickAt(e.point.x, e.point.y)) return;
   if (paintTool.active) {
     paintTool.click([e.point.x, e.point.y], false);
     return;
@@ -10860,6 +10916,8 @@ function clearSelection() {
   clearTreeSelection();
   roadsLayer.select([]);
   roadSelection = [];
+  osmWire?.select([]);
+  delete infoEl.dataset.wire;
   leaveDrill();
   addingTo = undefined;
   addPending = [];
@@ -20002,6 +20060,7 @@ function groupDateForm(g: BuildingGroup): string {
 let sessionRevision = 0;
 function onSessionChange(keys: string[]) {
   sessionRevision++;
+  osmWire?.changed();
   scheduleModels();
   if (josmApi() && !uploading) scheduleJosmSync();
   scheduleAutosave();
@@ -21532,7 +21591,7 @@ function esc(s: unknown): string { return String(s).replace(/[&<>"]/g, (c) => `&
 const tagTable = (tags: Record<string, unknown>) =>
   `<table>${Object.entries(tags).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table>`;
 
-if (import.meta.env.DEV) Object.assign(window, { map, overpassLayer, overpass, indoorPois, orbit, select, enterFocus, getSession: () => session, pointTarget, drawTool });
+if (import.meta.env.DEV) Object.assign(window, { map, overpassLayer, overpass, indoorPois, orbit, select, enterFocus, getSession: () => session, pointTarget, drawTool, osmWire });
 
 void openEditLink();
 renderHelp();

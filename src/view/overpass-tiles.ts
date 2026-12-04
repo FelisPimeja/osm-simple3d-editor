@@ -15,6 +15,7 @@ import { scatterTreesAsync, TreeGroup } from '../render/trees';
 import { TREE_STRIDE, TreeField } from '../render/tree-scatter';
 import { parseBarriers, type BarrierWay } from '../osm/barriers';
 import { modelObjectKey, parseModelNodes, type ModelNode } from '../osm/model-nodes';
+import { toWire, type Wire } from '../osm/wire';
 import { parsePassages, parseRoads, type PassageWay, type RoadWay } from '../osm/roads';
 import { frameDeadline } from '../render/frame-budget';
 
@@ -37,7 +38,7 @@ type Entry =
   | { state: 'lookup' } // ищем в IndexedDB
   | { state: 'queued' } // в IndexedDB нет, ждёт свободного слота запроса к API
   | { state: 'loading'; abort: AbortController }
-  | { state: 'ready'; features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; fetchedAt: number; via?: TileVia; refreshing?: AbortController; refreshAfter?: number; partial?: boolean }
+  | { state: 'ready'; features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; wire?: Wire; fetchedAt: number; via?: TileVia; refreshing?: AbortController; refreshAfter?: number; partial?: boolean }
   | { state: 'error'; retryAt: number; attempts: number };
 
 /**
@@ -313,6 +314,13 @@ export class OverpassTiles {
   }
 
   /** Все объекты загруженных тайлов (без повторов, с правками) — например, для поиска контура под частями. */
+  /** Каркас OSM загруженных тайлов (отладка): ключ тайла → каркас; тайлы без каркаса (из кеша до него) — в missing. */
+  wires(): { tiles: Map<string, Wire>; missing: string[] } {
+    const tiles = new Map<string, Wire>(), missing: string[] = [];
+    for (const [k, e] of this.cache) if (e.state === 'ready' && !e.partial) { if (e.wire) tiles.set(k, e.wire); else missing.push(k); }
+    return { tiles, missing };
+  }
+
   allFeatures(): Feature3D[] {
     const out = new Map<string, Feature3D>();
     for (const e of this.cache.values()) {
@@ -690,11 +698,13 @@ export class OverpassTiles {
       const modelNodes = parseModelNodes(elements);
       // Запрос ушёл до отправки правок — показываем, но вскоре перезапросим
       const fetchedAt = this.behindUploads(elements) ? 0 : Date.now();
-      this.cache.set(key, { state: 'ready', features, groups, indoor, trees, roads, passages, barriers, modelNodes, fetchedAt, via });
+      // Каркас OSM (отладочный слой) — только при локальном запуске: в кеше это ещё столько же места
+      const wire = import.meta.env.DEV ? toWire(elements) : undefined;
+      this.cache.set(key, { state: 'ready', features, groups, indoor, trees, roads, passages, barriers, modelNodes, wire, fetchedAt, via });
       this.lastApiError = undefined;
       this.reloading.delete(key);
       this.reloadFailed.delete(key);
-      void this.store.put(key, { features, groups, indoor, trees, roads, passages, barriers, modelNodes, fetchedAt, via });
+      void this.store.put(key, { features, groups, indoor, trees, roads, passages, barriers, modelNodes, wire, fetchedAt, via });
       this.stored.add(key);
       this.evict();
       this.tileReady(key);
@@ -876,6 +886,17 @@ export class OverpassTiles {
     }
     this.update();
     this.onChange();
+    return n;
+  }
+
+  /** Тайлы рядом с камерой без каркаса OSM (из кеша до него) — перезапросить в фоне (отладочный слой). */
+  refreshWithoutWire(): number {
+    let n = 0;
+    for (const key of this.networkWanted) {
+      const e = this.cache.get(key);
+      if (e?.state === 'ready' && !e.wire && !e.partial && e.fetchedAt) { e.fetchedAt = 0; n++; }
+    }
+    if (n) this.update();
     return n;
   }
 

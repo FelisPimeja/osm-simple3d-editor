@@ -1083,3 +1083,12 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .light-tuner[hidden] { display: none; }
 .light-tuner label { display: grid; grid-template-columns: 80px 1fr 36px; align-items: center; gap: 6px; }
 .light-tuner input { width: 100%; }
+
+/* Отладочный слой «Каркас OSM»: свойства объекта в панели */
+.osm-wire-diff td { background: rgba(224, 123, 0, 0.12); }
+.osm-wire-diff del { color: #999; }
+.osm-wire-changed { color: #e07b00; }
+.osm-wire-created { color: #00a86b; }
+.osm-wire-deleted { color: #d32f2f; }
+.osm-wire-affected { color: #8e24aa; }
+.osm-wire-rels { margin: 4px 0; padding-left: 18px; }

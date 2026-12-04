@@ -1,3 +1,4 @@
+import type { Wire } from '../osm/wire';
 import { recordMs } from '../perf';
 import type { BuildingGroup, Feature3D, IndoorFeature } from '../osm/model';
 import type { TreeData } from '../osm/trees';
@@ -32,13 +33,13 @@ export const UNKNOWN_ROLE = '?';
 /** Сколько тайлов хранить; при превышении удаляются самые старые. */
 const MAX_TILES = 300;
 
-interface TileRecord { key: string; format: number; fetchedAt: number; features: Feature3D[]; groups: BuildingGroup[]; indoor?: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; via?: TileVia }
+interface TileRecord { key: string; format: number; fetchedAt: number; features: Feature3D[]; groups: BuildingGroup[]; indoor?: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; via?: TileVia; wire?: Wire }
 
 /** Откуда пришли данные тайла: OSM API (overpass — старые записи кеша, когда данные брались из Overpass). */
 export type TileVia = 'overpass' | 'api';
 
 /** roads — нет у записей до формата 9. */
-export interface StoredTile { features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; fetchedAt: number; via?: TileVia }
+export interface StoredTile { features: Feature3D[]; groups: BuildingGroup[]; indoor: IndoorFeature[]; trees?: TreeData; roads?: RoadWay[]; passages?: PassageWay[]; barriers?: BarrierWay[]; modelNodes?: ModelNode[]; fetchedAt: number; via?: TileVia; wire?: Wire }
 
 /**
  * Постоянный кеш тайлов (данные OSM API) в IndexedDB.
@@ -73,7 +74,7 @@ export class TileStore {
 
   async get(key: string): Promise<StoredTile | undefined> {
     const rec = await this.request<TileRecord | undefined>('readonly', (s) => s.get(key), 'тайлы: запрос к IndexedDB');
-    if (rec?.format === FORMAT) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: rec.fetchedAt, via: rec.via };
+    if (rec?.format === FORMAT) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: rec.fetchedAt, via: rec.via, wire: rec.wire };
     if (rec?.format === 26 || rec?.format === 25 || rec?.format === 24 || rec?.format === 23 || rec?.format === 22 || rec?.format === 21 || rec?.format === 20) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, modelNodes: rec.modelNodes, fetchedAt: 0, via: rec.via };
     if (rec?.format === 19) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, fetchedAt: 0, via: rec.via };
     if (rec?.format === 18) return { features: rec.features, groups: rec.groups, indoor: rec.indoor ?? [], trees: rec.trees, roads: rec.roads, passages: rec.passages, barriers: rec.barriers, fetchedAt: 0, via: rec.via };
@@ -97,8 +98,8 @@ export class TileStore {
     return undefined;
   }
 
-  async put(key: string, { features, groups, indoor, trees, roads, passages, barriers, modelNodes, fetchedAt, via }: StoredTile) {
-    const rec: TileRecord = { key, format: FORMAT, fetchedAt, features, groups, indoor, trees, roads, passages, barriers, modelNodes, via };
+  async put(key: string, { features, groups, indoor, trees, roads, passages, barriers, modelNodes, fetchedAt, via, wire }: StoredTile) {
+    const rec: TileRecord = { key, format: FORMAT, fetchedAt, features, groups, indoor, trees, roads, passages, barriers, modelNodes, via, ...(wire && { wire }) };
     const ok = await this.request('readwrite', (s) => s.put(rec));
     if (ok === undefined) {
       // Скорее всего, квота: освобождаем половину и пробуем ещё раз

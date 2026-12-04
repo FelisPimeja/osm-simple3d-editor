@@ -1397,7 +1397,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
      * от точек на краях дальше P на радиус. Почти прямое продолжение или угол больше развёрнутого — края соединяются
      * прямо на полуширине. Конец каждой дороги — от правого угла до левого.
      */
-    const junctionRing = (v: number, es: number[]): [number, number][] | undefined => {
+    const junctionRing = (v: number, es: number[]): { ring: [number, number][]; arms: { way: number; ang: number }[]; corners: { pts: [number, number][]; mid: [number, number] }[] } | undefined => {
       const roads = es.map((ei) => {
         const e = edges[ei], far = other(e, v), l = Math.hypot(xs[far] - xs[v], ys[far] - ys[v]) || 1;
         const dx = (xs[far] - xs[v]) / l, dy = (ys[far] - ys[v]) / l;
@@ -1409,7 +1409,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const q = roads[i];
         return [xs[v] + q.dx * t + q.nx * q.h * side, ys[v] + q.dy * t + q.ny * q.h * side];
       };
-      const out: [number, number][] = [];
+      /** Угол i — между дорогой i и следующей: его точки и середина (по ней граница секторов дорог). */
+      const corners: { pts: [number, number][]; mid: [number, number] }[] = [];
       for (let i = 0; i < k; i++) {
         const a = roads[i], b = roads[(i + 1) % k];
         // Левый край a: v + n_a h_a + d_a s; правый край b: v − n_b h_b + d_b u
@@ -1421,21 +1422,28 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const R = Math.min(cornerRadius(a.way), cornerRadius(b.way));
         if (!(s > 0 && u > 0 && s <= limit(a) && u <= limit(b))) {
           // Без угла: прямо от левого края a к правому краю b на полуширине
-          out.push(edgePt(i, 1, Math.min(a.h, a.len)), edgePt((i + 1) % k, -1, Math.min(b.h, b.len)));
+          const p1 = edgePt(i, 1, Math.min(a.h, a.len)), p2 = edgePt((i + 1) % k, -1, Math.min(b.h, b.len));
+          corners.push({ pts: [p1, p2], mid: [(p1[0] + p2[0]) / 2, (p1[1] + p2[1]) / 2] });
           continue;
         }
         const P: [number, number] = [xs[v] + a.nx * a.h + a.dx * s, ys[v] + a.ny * a.h + a.dy * s];
         // Дорожка у проезжей части — прямое примыкание: угол без скругления (дорожка доходит до края проезжей части,
         // без выступа покрытия дороги на дорожку)
-        if (isPath(a.way) !== isPath(b.way)) { out.push(P); continue; }
+        if (isPath(a.way) !== isPath(b.way)) { corners.push({ pts: [P], mid: P }); continue; }
         const T1 = edgePt(i, 1, Math.min(s + R, limit(a))), T2 = edgePt((i + 1) % k, -1, Math.min(u + R, limit(b)));
+        const pts: [number, number][] = [];
         for (let j = 0; j <= JUNCTION_ARC_STEPS; j++) {
           const t = j / JUNCTION_ARC_STEPS, w0 = (1 - t) * (1 - t), w1 = 2 * t * (1 - t), w2 = t * t;
-          out.push([w0 * T1[0] + w1 * P[0] + w2 * T2[0], w0 * T1[1] + w1 * P[1] + w2 * T2[1]]);
+          pts.push([w0 * T1[0] + w1 * P[0] + w2 * T2[0], w0 * T1[1] + w1 * P[1] + w2 * T2[1]]);
         }
+        corners.push({ pts, mid: [0.25 * T1[0] + 0.5 * P[0] + 0.25 * T2[0], 0.25 * T1[1] + 0.5 * P[1] + 0.25 * T2[1]] });
       }
-      return out.length >= 3 ? out : undefined;
+      const ring = corners.flatMap((c) => c.pts);
+      return ring.length >= 3 ? { ring, arms: roads.map((q) => ({ way: q.way, ang: q.ang })), corners } : undefined;
     };
+    /** Есть путь, проходящий узел насквозь: два его плеча почти на одной прямой (расхождение меньше 35°). */
+    const throughWay = (arms: { way: number; ang: number }[]) => arms.some((a, i) => arms.some((b, j) => j > i && a.way === b.way
+      && Math.abs(Math.abs(Math.atan2(Math.sin(a.ang - b.ang), Math.cos(a.ang - b.ang))) - Math.PI) < (35 * Math.PI) / 180));
     /** Радиус скругления угла перекрёстка по классу дороги, м. */
     const cornerRadius = (wi: number) => { const h = (ways[wi].tags.highway ?? '').replace(/_link$/, ''); return PATHS.has(h) ? 1 : h === 'motorway' || h === 'trunk' || h === 'primary' ? 6 : h === 'secondary' || h === 'tertiary' ? 5 : h === 'service' ? 2 : 4; };
     // Перекрёсток (три и больше лент) и стык с объёмной частью — многоугольник по самой широкой ленте:
@@ -1451,8 +1459,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // Перекрёсток — у самой важной дороги узла (по классу), чуть важнее её лент
         let main = edges[fs[0]].way;
         for (const ei of fs) if (wayPrio(edges[ei].way) < wayPrio(main)) main = edges[ei].way;
-        const ring = fs.length >= 3 ? junctionRing(v, fs) : undefined;
-        if (!ring) {
+        const jr = fs.length >= 3 ? junctionRing(v, fs) : undefined;
+        const ring = jr?.ring;
+        if (jr && !throughWay(jr.arms)) {
+          // Сквозного пути нет (пути поворачивают в узле): перекрёсток — по секторам плеч, граница сектора — от узла
+          // через середину угла; сектор — пути своего плеча (соседние сектора одного пути сливаются заливкой)
+          const k = jr.arms.length, prio = wayPrio(main) - 0.001;
+          for (let i = 0; i < k; i++) {
+            const before = jr.corners[(i + k - 1) % k], after = jr.corners[i];
+            const half = (c: typeof before, first: boolean) => {
+              const n2 = c.pts.length, m = (n2 - 1) / 2;
+              return c.pts.filter((_, j) => (first ? j > m : j < m));
+            };
+            const sector: [number, number][] = [[xs[v], ys[v]], before.mid, ...half(before, true), ...half(after, false), after.mid];
+            fps.push({ owner: jr.arms[i].way, prio, shape: [sector] });
+          }
+        } else if (!ring) {
           const disc: [number, number][] = [];
           for (let i = 0; i < JUNCTION_SIDES; i++) { const a0 = (i / JUNCTION_SIDES) * 2 * Math.PI; disc.push([xs[v] + r * Math.cos(a0), ys[v] + r * Math.sin(a0)]); }
           fps.push({ owner: main, prio: wayPrio(main) - 0.001, shape: [disc] });

@@ -1460,6 +1460,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }));
       return best;
     };
+    /**
+     * Плечи каждого пути идут по кругу подряд (пути не перемежаются): тогда перекрёсток делится по секторам путей
+     * (два поворачивающих проезда); иначе сектора легли бы вперемешку лепестками — перекрёсток целиком главному пути.
+     */
+    const contiguousArms = (arms: { way: number }[]) => {
+      const k = arms.length;
+      // Смен пути по кругу — не больше, чем путей (у каждого один сплошной отрезок дуги)
+      const changes = arms.filter((q, i) => q.way !== arms[(i + k - 1) % k].way).length;
+      return changes <= new Set(arms.map((q) => q.way)).size;
+    };
     /** Многоугольник по одну сторону прямой через (px, py) с нормалью (nx, ny): где (q − p)·n ≥ 0 (Сазерленд — Ходжман). */
     const clipHalf = (ring: [number, number][], px: number, py: number, nx: number, ny: number): [number, number][] => {
       const out: [number, number][] = [], d = (q: [number, number]) => (q[0] - px) * nx + (q[1] - py) * ny;
@@ -1507,7 +1517,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           // Сама полоса у узла — сквозной (её ленты кончаются в узле поперёк, у излома полосы — щель)
           const strip = clipHalf(clipHalf(jr.ring, xs[v] + nx * h, ys[v] + ny * h, -nx, -ny), xs[v] - nx * h, ys[v] - ny * h, nx, ny);
           if (strip.length >= 3) fps.push({ owner: A.way, prio: street + 0.0005, shape: [strip] });
-        } else if (jr && !pair) {
+        } else if (jr && !pair && contiguousArms(jr.arms)) {
           // Сквозного пути нет (пути поворачивают в узле): перекрёсток — по секторам плеч, граница сектора — от узла
           // через середину угла; сектор — пути своего плеча (соседние сектора одного пути сливаются заливкой)
           const k = jr.arms.length, prio = wayPrio(main) - 0.001;

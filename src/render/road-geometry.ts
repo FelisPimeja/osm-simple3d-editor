@@ -1444,7 +1444,21 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const roads = es.map((ei) => {
         const e = edges[ei], far = other(e, v), l = Math.hypot(xs[far] - xs[v], ys[far] - ys[v]) || 1;
         const dx = (xs[far] - xs[v]) / l, dy = (ys[far] - ys[v]) / l;
-        return { way: e.way, dx, dy, nx: -dy, ny: dx, h: widths[e.way] / 2, len: l, ang: Math.atan2(dy, dx) };
+        // Запас для скругления — вдоль пути до следующего перекрёстка (узлы пути у перекрёстка часто в паре метров:
+        // по первому отрезку скругление обрезалось до крошечного), но почти по прямой: на изгибе край уходит в сторону
+        let reach = l, cur = ei, at = far;
+        while (reach < 40) {
+          // Дальше по своему пути — и через узлы, где примыкают только дорожки (переходы в паре метров от перекрёстка)
+          // или на продолжение улицы другим путём (тот же класс и имя)
+          const roadsHere = fAdj[at].filter((x) => x !== cur && !isPath(edges[x].way));
+          const t0 = ways[e.way].tags, tn = roadsHere.length === 1 ? ways[edges[roadsHere[0]].way].tags : undefined;
+          const next = tn && (edges[roadsHere[0]].way === e.way || (tn.highway === t0.highway && tn.name === t0.name)) ? roadsHere[0] : undefined;
+          if (next === undefined) break;
+          const nf = other(edges[next], at), nl = Math.hypot(xs[nf] - xs[at], ys[nf] - ys[at]);
+          if (((xs[nf] - xs[at]) * dx + (ys[nf] - ys[at]) * dy) / (nl || 1) < 0.97) break;
+          reach += nl; cur = next; at = nf;
+        }
+        return { way: e.way, dx, dy, nx: -dy, ny: dx, h: widths[e.way] / 2, len: reach, ang: Math.atan2(dy, dx) };
       }).sort((a, b) => a.ang - b.ang);
       const k = roads.length;
       /** Точка на краю дороги i: side +1 — левый, −1 — правый, на расстоянии t от узла. */
@@ -1473,13 +1487,28 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // Дорожка у проезжей части — прямое примыкание: угол без скругления (дорожка доходит до края проезжей части,
         // без выступа покрытия дороги на дорожку)
         if (isPath(a.way) !== isPath(b.way)) { corners.push({ pts: [P], mid: P }); continue; }
-        const T1 = edgePt(i, 1, Math.min(s + R, limit(a))), T2 = edgePt((i + 1) % k, -1, Math.min(u + R, limit(b)));
+        // Дуга окружности радиуса R, касательная к обоим краям: касание на расстоянии R / tg(φ/2) от угла P (φ — угол
+        // между краями); не хватает длины края — радиус меньше, чтобы дуга вписалась
+        const phi = Math.acos(Math.max(-1, Math.min(1, a.dx * b.dx + a.dy * b.dy)));
+        const tanHalf = Math.tan(phi / 2);
+        let L = R / Math.max(tanHalf, 1e-3);
+        L = Math.min(L, limit(a) - s, limit(b) - u);
+        if (!(L > 0.05) || phi < 0.05) { corners.push({ pts: [P], mid: P }); continue; }
+        const r = L * tanHalf;
+        const T1: [number, number] = [P[0] + a.dx * L, P[1] + a.dy * L], T2: [number, number] = [P[0] + b.dx * L, P[1] + b.dy * L];
+        // Центр — на биссектрисе угла, на r / sin(φ/2) от P
+        const bx = a.dx + b.dx, by = a.dy + b.dy, bl = Math.hypot(bx, by) || 1, dc = r / Math.sin(phi / 2);
+        const C = [P[0] + (bx / bl) * dc, P[1] + (by / bl) * dc];
+        const a1 = Math.atan2(T1[1] - C[1], T1[0] - C[0]);
+        let a2 = Math.atan2(T2[1] - C[1], T2[0] - C[0]);
+        // Короткой дугой (меньше π)
+        while (a2 - a1 > Math.PI) a2 -= 2 * Math.PI;
+        while (a2 - a1 < -Math.PI) a2 += 2 * Math.PI;
+        const steps = Math.max(2, Math.min(16, Math.ceil(Math.abs(a2 - a1) * r / 0.5)));
         const pts: [number, number][] = [];
-        for (let j = 0; j <= JUNCTION_ARC_STEPS; j++) {
-          const t = j / JUNCTION_ARC_STEPS, w0 = (1 - t) * (1 - t), w1 = 2 * t * (1 - t), w2 = t * t;
-          pts.push([w0 * T1[0] + w1 * P[0] + w2 * T2[0], w0 * T1[1] + w1 * P[1] + w2 * T2[1]]);
-        }
-        corners.push({ pts, mid: [0.25 * T1[0] + 0.5 * P[0] + 0.25 * T2[0], 0.25 * T1[1] + 0.5 * P[1] + 0.25 * T2[1]] });
+        for (let j = 0; j <= steps; j++) { const t = a1 + ((a2 - a1) * j) / steps; pts.push([C[0] + Math.cos(t) * r, C[1] + Math.sin(t) * r]); }
+        const am = (a1 + a2) / 2;
+        corners.push({ pts, mid: [C[0] + Math.cos(am) * r, C[1] + Math.sin(am) * r] });
       }
       const ring = corners.flatMap((c) => c.pts);
       return ring.length >= 3 ? { ring, arms: roads.map((q) => ({ way: q.way, ang: q.ang, h: q.h })), corners } : undefined;
@@ -1526,7 +1555,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return out;
     };
     /** Радиус скругления угла перекрёстка по классу дороги, м. */
-    const cornerRadius = (wi: number) => { const h = (ways[wi].tags.highway ?? '').replace(/_link$/, ''); return PATHS.has(h) ? 1 : h === 'motorway' || h === 'trunk' || h === 'primary' ? 6 : h === 'secondary' || h === 'tertiary' ? 5 : h === 'service' ? 2 : 4; };
+    /**
+     * Радиус скругления угла перекрёстка по классу дороги, м — по нормам (СП 42.13330, СНиП 2.07.01-89): по кромке
+     * не менее 8 м на магистральных регулируемого движения, 5 м на местных, 12 м на скоростных и площадях;
+     * проезды и въезды — меньше. Угол двух дорог — по меньшему.
+     */
+    const cornerRadius = (wi: number) => {
+      const t = ways[wi].tags, h = (t.highway ?? '').replace(/_link$/, '');
+      if (PATHS.has(h)) return 1;
+      if (h === 'motorway' || h === 'trunk') return 12;
+      if (h === 'primary' || h === 'secondary') return 8;
+      if (h === 'tertiary') return 6;
+      if (h === 'service') return t.service === 'parking_aisle' || t.service === 'driveway' ? 2 : 3;
+      return 5;
+    };
     // Перекрёсток (три и больше лент) и стык с объёмной частью — многоугольник по самой широкой ленте:
     // без него у прямоугольных концов лент на углах дыры
     for (let v = 0; v < n; v++) {

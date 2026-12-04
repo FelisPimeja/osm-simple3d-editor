@@ -1298,7 +1298,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   /** Подъём тротуара над дорогой на высоту бордюра, по вершинам (см. щели ниже). */
   const kerbRaise = new Float64Array(n);
   /** Приоритет пути: проезжие части по классу (2.00 — магистраль … 2.09), дорожки — 5. */
-  const wayPrio = (wi: number) => (PATHS.has(ways[wi].tags.highway) ? 5 : 2 + classRank(ways[wi].tags.highway) / 100);
+  /**
+   * Дорожки через перекрёсток проезжих (диагональный переход: узел, где сходятся две и больше проезжих) — ниже прочих
+   * дорожек: в углах между скруглением проезжей и тротуарами их ленты уступают тротуарам (без клиньев переходов).
+   */
+  const crossingWays = new Set<number>();
+  {
+    const roadsAt = new Map<number, number>();
+    for (const e of edges) if (!PATHS.has(ways[e.way].tags.highway)) for (const v of [e.a, e.b]) roadsAt.set(v, (roadsAt.get(v) ?? 0) + 1);
+    // Проходит узел проезжих насквозь (два своих отрезка в нём), а не кончается в нём
+    const through = new Map<string, number>();
+    for (const e of edges) if (PATHS.has(ways[e.way].tags.highway) && ways[e.way].tags.footway !== 'sidewalk')
+      for (const v of [e.a, e.b]) if ((roadsAt.get(v) ?? 0) >= 2) { const k = `${e.way}:${v}`; const c = (through.get(k) ?? 0) + 1; through.set(k, c); if (c >= 2) crossingWays.add(e.way); }
+  }
+  const wayPrio = (wi: number) => (PATHS.has(ways[wi].tags.highway) ? (crossingWays.has(wi) ? 5.5 : 5) : 2 + classRank(ways[wi].tags.highway) / 100);
   let areaZAt: ((x: number, y: number) => number) | undefined;
   if (ground) {
     /** Точка ленты: рельеф под коридором выровнен по профилю (road-terrain), лента — ровно по профилю. */
@@ -1380,6 +1393,36 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const k = half / Math.max(mx * nx + my * ny, 0.3);
       return [mx * k, my * k];
     };
+    /**
+     * Участок перехода через перекрёсток у угла тротуаров — тротуару (его владелец): конец ленты перехода между
+     * скруглением проезжей и углом тротуаров иначе торчал клином другого объекта.
+     */
+    const pathAt: number[][] = Array.from({ length: n }, () => []);
+    // Сначала тротуары и прочие дорожки, потом другие переходы (если у угла только они)
+    for (const crossing of [false, true]) edges.forEach((e, ei) => { if (flat[ei] && isPath(e.way) && crossingWays.has(e.way) === crossing) for (const v of [e.a, e.b]) if (!pathAt[v].includes(e.way)) pathAt[v].push(e.way); });
+    /** Отрезки пути у узла (для прохода по цепочке перехода). */
+    const wayEdgesAt = new Map<string, number[]>();
+    edges.forEach((e, ei) => { if (crossingWays.has(e.way)) for (const v of [e.a, e.b]) { const k = `${e.way}:${v}`; const l = wayEdgesAt.get(k); if (l) l.push(ei); else wayEdgesAt.set(k, [ei]); } });
+    /** От узла v по своему пути (не через ei) до узла с тротуаром: [тротуар, шагов]. */
+    const walk = (ei: number, v: number): [number, number] | undefined => {
+      let cur = ei, at = v;
+      for (let steps = 0; steps < 64; steps++) {
+        const side = pathAt[at].find((w) => w !== edges[cur].way);
+        if (side !== undefined) return [side, steps];
+        const next = (wayEdgesAt.get(`${edges[cur].way}:${at}`) ?? []).find((x) => x !== cur);
+        if (next === undefined) return;
+        at = other(edges[next], at);
+        cur = next;
+      }
+    };
+    const crossingOwner = (ei: number) => {
+      const e = edges[ei];
+      if (!crossingWays.has(e.way)) return e.way;
+      // Тротуар у ближайшего конца перехода (по цепочке его отрезков); посередине ленту и так обрежут проезжие
+      const a = walk(ei, e.a), b = walk(ei, e.b);
+      const best = a && b ? (a[1] <= b[1] ? a : b) : a ?? b;
+      return best?.[0] ?? e.way;
+    };
     edges.forEach((e, ei) => {
       if (!flat[ei]) return;
       const z = zOf(e.way), za = base[e.a] + z + kerbRaise[e.a], zb = base[e.b] + z + kerbRaise[e.b], [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
@@ -1388,7 +1431,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       // Против часовой сверху: нормаль вверх
       // Разбивка: четырёхугольник отрезка (в ячейке Clipper объединит их заливкой; длинный контур участка пересекался
       // с каждой ячейкой целиком и был в разы медленнее)
-      if (partitionDebug) fps.push({ owner: e.way, prio: wayPrio(e.way), shape: [[p0, p1, p2, p3].map((q) => [q[0], q[1]] as [number, number])] });
+      if (partitionDebug) { const ow = crossingOwner(ei); fps.push({ owner: ow, prio: wayPrio(ow), shape: [[p0, p1, p2, p3].map((q) => [q[0], q[1]] as [number, number])] }); }
       else push(e.way, colOf(e.way), ...p3, ...p2, ...p1, ...p3, ...p1, ...p0);
     });
     /**
@@ -1449,6 +1492,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       let best: [number, number] | undefined, bestPrio = Infinity;
       arms.forEach((a, i) => arms.forEach((b, j) => {
         if (j <= i || Math.abs(Math.abs(Math.atan2(Math.sin(a.ang - b.ang), Math.cos(a.ang - b.ang))) - Math.PI) >= (35 * Math.PI) / 180) return;
+        // Переход через перекрёсток сквозной дорогой не бывает — он только пересекает
+        if (crossingWays.has(a.way) || crossingWays.has(b.way)) return;
         // Два разных пути — одна улица, разбитая в узле: оба здесь кончаются (у каждого одно плечо), тот же класс и имя;
         // иначе это разные дороги (два проезда, поворачивающих в узле, лежат на одной прямой случайно)
         if (a.way !== b.way) {

@@ -33,6 +33,6 @@ function run(job: Job) {
     return [(x - ox) / m, -(y - oy) / m];
   };
   const data = buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug);
-  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer]), data.corridors.buffer, data.areaTris.buffer];
+  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer]), data.corridors.buffer, data.areaTris.buffer, data.axes.buffer];
   self.postMessage({ id, data }, buffers);
 }

@@ -6,7 +6,7 @@ import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWa
 import { timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
@@ -75,6 +75,8 @@ const GROUND = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.D
 const GLASS = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.45, depthWrite: false });
 /** Цвета как у зданий: выделенное, монохром непрозрачного и стекла. */
 const HIGHLIGHT = new THREE.Color('#97beff');
+/** Подсветка выделенного пути поверх покрытия: полоса по его оси во всю ширину. */
+const SELECTED_AXIS = new THREE.MeshBasicMaterial({ color: HIGHLIGHT, transparent: true, opacity: 0.6, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 
 /**
  * Высота для градиента тени мостов, м: огромная — градиента нет, тень полной силы, как у основания здания (у здания тень
@@ -176,6 +178,9 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Для клика: части сборки и пути, на которые ссылаются их треугольники. */
   private parts: RoadPart[] = [];
   private ways: RoadWay[] = [];
+  /** Оси путей под покрытием (RoadMeshData.axes) и полоса подсветки выделенного. */
+  private axes: Float32Array<ArrayBufferLike> = new Float32Array(0);
+  private selAxis: THREE.Mesh | undefined;
   /** Площади покрытия последней сборки: треугольник с меткой -(i + 1) — площадь i. */
   private areas: RoadArea[] = [];
   /** Набор путей последней сборки — чтобы не пересобирать то же самое. */
@@ -346,6 +351,25 @@ export class RoadsLayer implements CustomLayerInterface {
       }
       attr.needsUpdate = true;
     });
+    // Покрытие не принадлежит путям — выделенный путь виден полосой по своей оси
+    if (this.selAxis) { this.selAxis.geometry.dispose(); this.scene.remove(this.selAxis); this.selAxis = undefined; }
+    const ax = this.axes, quad: number[] = [];
+    for (let i = 0; i < ax.length; i += 9) {
+      if (!sel.has(ax[i + 6])) continue;
+      const dx = ax[i + 3] - ax[i], dy = ax[i + 4] - ax[i + 1], l = Math.hypot(dx, dy) || 1, h = ax[i + 8];
+      const nx = (-dy / l) * h, ny = (dx / l) * h;
+      const p0 = [ax[i] + nx, ax[i + 1] + ny, ax[i + 2]], p1 = [ax[i + 3] + nx, ax[i + 4] + ny, ax[i + 5]];
+      const p2 = [ax[i + 3] - nx, ax[i + 4] - ny, ax[i + 5]], p3 = [ax[i] - nx, ax[i + 1] - ny, ax[i + 2]];
+      quad.push(...p3, ...p2, ...p1, ...p3, ...p1, ...p0);
+    }
+    if (quad.length) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.Float32BufferAttribute(quad, 3));
+      this.selAxis = new THREE.Mesh(g, SELECTED_AXIS);
+      this.selAxis.renderOrder = 0;
+      this.selAxis.frustumCulled = false;
+      this.scene.add(this.selAxis);
+    }
     this.map?.triggerRepaint();
   }
 
@@ -379,10 +403,10 @@ export class RoadsLayer implements CustomLayerInterface {
     const areaById = new Map<string, RoadArea>();
     if (this.ground) for (const a of allAreas) areaById.set(`${a.type}/${a.id}`, a);
     const areas = [...areaById.values()];
-    // Поверхность дорог — разбивкой на куски встык (по умолчанию). Отладка: localStorage osm3d.roadPartition =
-    // 'owners' — цвет по владельцу куска, '0' — прежняя сборка наложением лент и площадей
+    // Поверхность дорог — разбивкой на куски встык по материалу (по умолчанию). Отладка: localStorage
+    // osm3d.roadPartition = '0' — прежняя сборка наложением лент и площадей
     let partitionDebug = 1;
-    try { const v = localStorage.getItem('osm3d.roadPartition'); partitionDebug = v === 'owners' ? 2 : v === '0' ? 0 : 1; } catch { /* без хранилища */ }
+    try { if (localStorage.getItem('osm3d.roadPartition') === '0') partitionDebug = 0; } catch { /* без хранилища */ }
     const signature = `${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
     if (signature === this.signature) return;
     this.signature = signature;
@@ -414,6 +438,7 @@ export class RoadsLayer implements CustomLayerInterface {
     this.treeCuts = Float64Array.from(data.cuts, (v, i) => (i % 5 === 0 || i % 5 === 2 ? origin.x + v * m : i % 5 === 1 || i % 5 === 3 ? origin.y - v * m : v * m));
     this.ways = ways;
     this.areas = areas;
+    this.axes = data.axes;
     const c = data.corridors, merc = new Float64Array(c.length);
     for (let i = 0; i < c.length; i += 7) {
       merc[i] = origin.x + c[i] * m; merc[i + 1] = origin.y - c[i + 1] * m; merc[i + 2] = c[i + 2];
@@ -475,6 +500,23 @@ export class RoadsLayer implements CustomLayerInterface {
       }
     }
     if (!best) return;
+    // Покрытие (метка материала) — ближайшему пути: его ось того же материала ближе всех к точке клика
+    if (best.wi >= MAT_ROAD) {
+      const ax = this.axes, px0 = best.p.x, py0 = best.p.y;
+      let bd = Infinity, bw = -1;
+      for (const same of [true, false]) {
+        for (let i = 0; i < ax.length; i += 9) {
+          if (same && ax[i + 7] !== (best.wi === MAT_ROAD ? 0 : 1)) continue;
+          const dx = ax[i + 3] - ax[i], dy = ax[i + 4] - ax[i + 1], l2 = dx * dx + dy * dy;
+          const t = l2 ? Math.max(0, Math.min(1, ((px0 - ax[i]) * dx + (py0 - ax[i + 1]) * dy) / l2)) : 0;
+          const d = (px0 - ax[i] - t * dx) ** 2 + (py0 - ax[i + 1] - t * dy) ** 2;
+          if (d < bd) { bd = d; bw = ax[i + 6]; }
+        }
+        if (bw >= 0) break;
+      }
+      if (bw < 0) return;
+      best.wi = bw;
+    }
     const item = best.wi < 0 ? pickOfArea(this.areas[-best.wi - 1]) : pickOfWay(this.ways[best.wi]);
     return { item, depth: best.p.applyMatrix4(m).z };
   }
@@ -501,6 +543,8 @@ export class RoadsLayer implements CustomLayerInterface {
     this.parts = [];
     this.ways = [];
     this.areas = [];
+    this.axes = new Float32Array(0);
+    if (this.selAxis) { this.selAxis.geometry.dispose(); this.scene.remove(this.selAxis); this.selAxis = undefined; }
     this.drawnWays = 0;
     this.treeCuts = new Float64Array(0);
   }

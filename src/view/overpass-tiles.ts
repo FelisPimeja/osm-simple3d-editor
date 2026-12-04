@@ -209,13 +209,20 @@ export class OverpassTiles {
       if (e?.state !== 'ready') continue;
       // Пачкой на тайл: геометрия тайла пересобирается один раз (при сотнях частей здания — не сотни раз)
       const batch: Feature3D[] = [];
+      /** Состав тайла меняется — пересобрать его целиком. */
+      let gone = false;
       for (const f of e.features) {
         if (!want.has(f.key)) continue;
         const cur = this.overlay(f);
-        if (!cur.polygons.length) continue; // удалён — уберёт перерисовка тайла
+        // Без геометрии (удалён или сняли building / building:part) — тайл перерисуется целиком, без него;
+        // вернулся (отмена) — тоже целиком: updateFeatures обновляет только нарисованные
+        if (!cur.polygons.length) { gone ||= this.layer.hasFeature(f.key); continue; }
+        // (только если тайл его и правда рисует: скрытые контуры и модели 3dmr не рисуются никогда — без цикла)
+        if (!this.layer.hasFeature(f.key) && this.ownedFeatures(tile).features.some((o) => o.key === f.key)) gone = true;
         this.layer.setViewHidden(f.key, this.bareOutline(cur));
         batch.push(cur);
       }
+      if (gone) { this.show(tile); continue; }
       if (batch.length) for (const r of this.layer.updateFeatures(tile, batch)) this.rendered.set(r.feature.key, r);
     }
   }

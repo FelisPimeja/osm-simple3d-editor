@@ -987,7 +987,20 @@ const overpass = new OverpassTiles(map, overpassLayer, () => {
   scheduleRoads();
   scheduleBarriers();
   scheduleModels();
-}, (f) => (session.isDeleted(f.key) ? { ...f, polygons: [] } : withEntranceEdits((session.get(f.key) as Feature3D | undefined) ?? f)));
+}, (f) => (session.isDeleted(f.key) ? { ...f, polygons: [] } : withEntranceEdits(sessionKind((session.get(f.key) as Feature3D | undefined) ?? f))));
+
+/**
+ * Вид объекта по тегам после правок сессии: сняли building и building:part — объём не рисуется (а член отношения
+ * type=building с ролью outline/part остаётся по роли); building ↔ building:part — меняется вид.
+ */
+function sessionKind(f: Feature3D): Feature3D {
+  // Созданные в сессии — со своим видом (новая часть без тегов ещё рисуется частью)
+  if (!session.isChanged(f.key) || session.isCreated(f.key)) return f;
+  const g = groupOf(f.key), role = g?.roles[g.members.indexOf(f.key)];
+  const kind = role === 'part' ? 'part' : role === 'outline' ? 'building' : kindOf(f.tags);
+  if (!kind) return { ...f, polygons: [] };
+  return kind === f.kind ? f : { ...f, kind };
+}
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
 // В режиме здания карта вокруг убрана — мосты и тоннели тоже
 roadsLayer.hidden = () => focusScene();

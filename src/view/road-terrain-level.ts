@@ -87,18 +87,25 @@ export function levelled(h: Float32Array, z: number, x: number, y: number): Floa
     if (i0 > i1 || j0 > j1) continue;
     weight ??= new Float32Array(DEM_SIZE * DEM_SIZE);
     target ??= new Float32Array(DEM_SIZE * DEM_SIZE);
-    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy;
+    const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, inv = l2 ? 1 / l2 : 0;
+    const core = half / metre + SHOULDER_M + cellM;
+    // Дальше полотна и самого длинного откоса пиксель не трогается: отсев по квадрату расстояния, без корня
+    const far = (core + Math.max(cellM, SLOPE_MAX_M)) * metre, far2 = far * far;
     for (let j = j0; j <= j1; j++) {
-      const cy = ty0 + (j + 0.5) * px;
-      for (let i = i0; i <= i1; i++) {
-        const cx = tx0 + (i + 0.5) * px;
-        const t = l2 ? Math.max(0, Math.min(1, ((cx - ax) * dx + (cy - ay) * dy) / l2)) : 0;
-        const d = Math.hypot(cx - ax - t * dx, cy - ay - t * dy) / metre;
-        const zt = az + (bz - az) * t - SINK_M, idx = j * DEM_SIZE + i;
-        const core = half / metre + SHOULDER_M + cellM;
-        const run = Math.max(cellM, Math.min(SLOPE_MAX_M, Math.max(SLOPE_MIN_M, Math.abs(h[idx] - zt) * SLOPE_RUN)));
-        const w = d <= core ? 1 : d < core + run ? smooth(1 - (d - core) / run) : 0;
-        if (w <= 0) continue;
+      const ey = ty0 + (j + 0.5) * px - ay, row = j * DEM_SIZE;
+      let ex = tx0 + (i0 + 0.5) * px - ax;
+      for (let i = i0; i <= i1; i++, ex += px) {
+        const t = Math.max(0, Math.min(1, (ex * dx + ey * dy) * inv));
+        const qx = ex - t * dx, qy = ey - t * dy, d2 = qx * qx + qy * qy;
+        if (d2 >= far2) continue;
+        const d = Math.sqrt(d2) / metre;
+        const zt = az + (bz - az) * t - SINK_M, idx = row + i;
+        let w = 1;
+        if (d > core) {
+          const run = Math.max(cellM, Math.min(SLOPE_MAX_M, Math.max(SLOPE_MIN_M, Math.abs(h[idx] - zt) * SLOPE_RUN)));
+          if (d >= core + run) continue;
+          w = smooth(1 - (d - core) / run);
+        }
         // Несколько коридоров над пикселем: берём сильнейший, при равенстве (оба полотно) — ниже (перекрёсток в выемке)
         if (w > weight[idx] || (w === weight[idx] && zt < target[idx])) { weight[idx] = w; target[idx] = zt; }
       }

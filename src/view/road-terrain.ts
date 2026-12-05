@@ -23,25 +23,34 @@ let version = 0;
 /** Данные выравнивания в главном потоке (только без воркера) устарели. */
 let localStale = true;
 
-let worker: Worker | undefined;
+/**
+ * Пул воркеров: тайлы приходят пачкой (10–20 на экран), один воркер считал их по очереди секундами. Тайл — в наименее
+ * занятый; коридоры — в каждый.
+ */
+const POOL = Math.max(1, Math.min(4, (typeof navigator !== 'undefined' ? navigator.hardwareConcurrency : 2) - 1));
+let pool: { w: Worker; busy: number }[] = [];
 let workerFailed = false;
 let nextJob = 1;
-type Reply = { data?: ArrayBuffer; patched?: boolean; error?: string };
+type Reply = { data?: ArrayBuffer; patched?: boolean; error?: string; ms?: number[] };
 const jobs = new Map<number, (r: Reply) => void>();
-function getWorker(): Worker | undefined {
+function getWorker(): { w: Worker; busy: number } | undefined {
   if (workerFailed || typeof Worker === 'undefined') return undefined;
-  if (!worker) {
-    worker = new Worker(new URL('./road-terrain-worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent<Reply & { id: number }>) => { jobs.get(e.data.id)?.(e.data); jobs.delete(e.data.id); };
-    worker.onerror = (e) => {
-      console.warn('рельеф дорог: ошибка воркера — дальше в главном потоке:', e.message);
-      worker?.terminate(); worker = undefined; workerFailed = true;
-      for (const r of jobs.values()) r({ error: 'worker' });
-      jobs.clear();
-    };
-    worker.postMessage({ type: 'set', c: corridors, tris: areaTris });
+  if (!pool.length) {
+    pool = Array.from({ length: POOL }, () => {
+      const slot = { w: new Worker(new URL('./road-terrain-worker.ts', import.meta.url), { type: 'module' }), busy: 0 };
+      slot.w.onmessage = (e: MessageEvent<Reply & { id: number }>) => { slot.busy--; jobs.get(e.data.id)?.(e.data); jobs.delete(e.data.id); };
+      slot.w.onerror = (e) => {
+        console.warn('рельеф дорог: ошибка воркера — дальше в главном потоке:', e.message);
+        for (const p of pool) p.w.terminate();
+        pool = []; workerFailed = true;
+        for (const r of jobs.values()) r({ error: 'worker' });
+        jobs.clear();
+      };
+      slot.w.postMessage({ type: 'set', c: corridors, tris: areaTris });
+      return slot;
+    });
   }
-  return worker;
+  return pool.reduce((a, b) => (b.busy < a.busy ? b : a));
 }
 
 /** Задать коридоры (пустой массив — рельеф как у источника). Возвращает true, если что-то поменялось. */
@@ -51,7 +60,7 @@ export function setRoadCorridors(c: Float64Array, tris: Float64Array = new Float
   corridors = c;
   areaTris = tris;
   localStale = true;
-  worker?.postMessage({ type: 'set', c, tris });
+  for (const p of pool) p.w.postMessage({ type: 'set', c, tris });
   version++;
   notifyLevelling();
   return true;
@@ -75,15 +84,17 @@ if (import.meta.env.DEV) (globalThis as unknown as { roadTerrain: unknown }).roa
 
 /** Тайл: выравнивание и PNG — в воркере (без него или при его ошибке — здесь). */
 async function levelledPng(h: Float32Array, z: number, x: number, y: number): Promise<ArrayBuffer> {
-  const w = getWorker();
-  if (w) {
+  const slot = getWorker();
+  if (slot) {
     const id = nextJob++;
+    slot.busy++;
     const r = await new Promise<Reply>((res) => {
       jobs.set(id, res);
       // Копия: исходные высоты кешируются в dem-tiles
       const copy = h.slice();
-      w.postMessage({ type: 'tile', id, h: copy, z, x, y }, [copy.buffer]);
+      slot.w.postMessage({ type: 'tile', id, h: copy, z, x, y }, [copy.buffer]);
     });
+    if (r.ms) recordMs('рельеф: выравнивание тайла (в воркере)', r.ms[0], `PNG ${r.ms[1]} мс, z${r.ms[2]}`);
     if (r.data) { if (r.patched) stats.patched++; return r.data; }
   }
   if (localStale) { setLevelData(corridors, areaTris); localStale = false; }

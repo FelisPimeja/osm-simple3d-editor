@@ -1339,6 +1339,77 @@ const levelKey = (t: Record<string, string>) => `${roadLevel(t)}/${+isTunnel(t)}
  * утянет дорогу на уровень тоннеля или моста (Хорошёвское шоссе, way/28046254, — на −18 м к метро, way/553723871).
  * Исправление однозначно: дорогам этого узла — свой новый узел в той же точке.
  */
+const FOOT_WAYS = new Set(['footway', 'cycleway', 'path', 'steps', 'pedestrian', 'bridleway']);
+
+/**
+ * Пешеходный тоннель или мост соединён общим узлом с проезжей частью на земле: в жизни переход примыкает к улице
+ * лестницей или пандусом, а не узлом на оси. Построитель держит такой узел на земле, и дорожка круто выходит из
+ * тоннеля (с моста) прямо в него.
+ */
+export function validatePathRoadNodes(ways: RoadWay[]): Issue[] {
+  const at = new Map<number, { roads: RoadWay[]; paths: RoadWay[]; c: LonLat }>();
+  for (const w of ways) {
+    const hw = w.tags.highway;
+    if (!hw || isRailTags(w.tags)) continue;
+    const path = FOOT_WAYS.has(hw);
+    // Дорожка — только в тоннеле или на мосту; проезжая часть — только на земле
+    if (path ? !(isTunnel(w.tags) || isBridge(w.tags)) : levelKey(w.tags) !== levelKey({})) continue;
+    w.nodes.forEach((n, i) => {
+      let e = at.get(n);
+      if (!e) at.set(n, e = { roads: [], paths: [], c: w.coords[i] });
+      const list = path ? e.paths : e.roads;
+      if (!list.some((x) => x.id === w.id)) list.push(w);
+    });
+  }
+  const out: Issue[] = [];
+  for (const [node, { roads, paths, c }] of at) {
+    if (!roads.length || !paths.length) continue;
+    const p = paths[0];
+    const kind = isTunnel(p.tags) ? tr('тоннель') : tr('мост');
+    out.push({
+      key: `way/${p.id}`, other: `way/${roads[0].id}`, level: 'warning', code: 'path-road-node', points: [c],
+      text: tr('Пешеходный {kind} соединён общим узлом {node} с проезжей частью на земле ({name}): переход примыкает к улице лестницей или пандусом, а не узлом на её оси.', { kind, node, name: roads[0].tags.name ?? `way/${roads[0].id}` }),
+      fix: { label: tr('отсоединить дорожку от узла'), tags: {}, detachNode: { node, ways: paths.map((r) => `way/${r.id}`), at: c } },
+    });
+  }
+  return out;
+}
+
+/** Дорожка от проезжей части до пешеходного тоннеля (моста) короче этого — спуск круче лестницы, м. */
+const PATH_RAMP_MIN_M = 20;
+
+/**
+ * Короткая обычная дорожка (не лестница, не тоннель и не мост) соединяет проезжую часть на земле с пешеходным
+ * тоннелем или мостом: спуск (подъём) получается почти отвесным — скорее всего, на ней не хватает tunnel/bridge или
+ * это лестница (highway=steps).
+ */
+export function validatePathRamps(ways: RoadWay[]): Issue[] {
+  const roadNodes = new Set<number>(), raisedPathNodes = new Set<number>();
+  for (const w of ways) {
+    const hw = w.tags.highway;
+    if (!hw || isRailTags(w.tags)) continue;
+    if (FOOT_WAYS.has(hw)) { if (isTunnel(w.tags) || isBridge(w.tags)) for (const n of w.nodes) raisedPathNodes.add(n); }
+    else if (levelKey(w.tags) === levelKey({})) for (const n of w.nodes) roadNodes.add(n);
+  }
+  const metres = (a: LonLat, b: LonLat) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos((a[1] * Math.PI) / 180), (b[1] - a[1]) * 110540);
+  const out: Issue[] = [], seen = new Set<number>();
+  for (const w of ways) {
+    const hw = w.tags.highway;
+    if (!hw || !FOOT_WAYS.has(hw) || hw === 'steps' || isTunnel(w.tags) || isBridge(w.tags) || seen.has(w.id)) continue;
+    const ri = w.nodes.findIndex((n) => roadNodes.has(n)), ti = w.nodes.findIndex((n) => raisedPathNodes.has(n));
+    if (ri < 0 || ti < 0) continue;
+    let d = 0;
+    for (let i = Math.min(ri, ti); i < Math.max(ri, ti); i++) d += metres(w.coords[i], w.coords[i + 1]);
+    if (d >= PATH_RAMP_MIN_M) continue;
+    seen.add(w.id);
+    out.push({
+      key: `way/${w.id}`, level: 'warning', code: 'path-steep-ramp', points: [w.coords[ri]],
+      text: tr('Дорожка длиной {len} м ведёт от проезжей части прямо к пешеходному тоннелю или мосту: спуск почти отвесный. Возможно, не хватает tunnel=yes / bridge=yes или это лестница (highway=steps).', { len: d.toFixed(0) }),
+    });
+  }
+  return out;
+}
+
 export function validateRoadRailNodes(ways: RoadWay[]): Issue[] {
   const at = new Map<number, { roads: RoadWay[]; rails: RoadWay[]; c: LonLat }>();
   for (const w of ways) {

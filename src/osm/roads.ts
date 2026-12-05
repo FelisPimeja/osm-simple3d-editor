@@ -51,6 +51,8 @@ export function isTunnel(tags: Record<string, string>): boolean {
 /** Уровень пути: layer, а без него мост — 1, тоннель — -1, остальное — 0. */
 export function roadLevel(tags: Record<string, string>): number {
   const l = Number.parseFloat(tags.layer ?? '');
+  // Отрицательный layer без тоннеля и навеса — путь на земле (layer лишь порядок отрисовки, а не глубина)
+  if (Number.isFinite(l) && l < 0 && !isTunnel(tags) && !(tags.covered && tags.covered !== 'no')) return 0;
   if (Number.isFinite(l)) return Math.max(-5, Math.min(5, Math.round(l)));
   if (isBridge(tags)) return 1;
   if (isTunnel(tags)) return -1;

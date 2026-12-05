@@ -27,7 +27,7 @@ import './style.css';
 import { IndoorPois, poiSvg } from './view/indoor-pois';
 import { EntranceLabels } from './view/entrance-labels';
 import { Toasts } from './view/toasts';
-import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
+import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, validatePathRoadNodes, validatePathRamps, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
 import { IndoorBadges, type IndoorBadge } from './view/indoor-badges';
 import { buildPlans, findVoids, voidCaps } from './view/indoor-voids';
 import { completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
@@ -130,6 +130,9 @@ import { icon } from './view/icons';
 localizeDom(document.body);
 
 const BUILDINGS_LAYER = 'simple3d-buildings';
+/** 2D-здания из тайлов (заливка и контур) — вместо выключенных 3D. */
+const BUILDINGS_2D_LAYER = 'buildings-2d';
+const BUILDINGS_2D_OUTLINE_LAYER = 'buildings-2d-outline';
 const REMAINDERS_LAYER = 'simple3d-outline-remainders';
 const MERGED_LAYER = 'simple3d-merged-exploded';
 const MERGED_HIGHLIGHT_LAYER = 'simple3d-merged-highlight';
@@ -649,6 +652,7 @@ function applyTileBuildingsView() {
   // Подсветка выбранного — заметнее: не бледнее половины
   const k = buildingsView.shown ? Math.max(0.9 * tileOpacity(), 0.5) : 0;
   for (const id of [MERGED_HIGHLIGHT_LAYER, HIGHLIGHT_LAYER]) if (map.getLayer(id)) map.setPaintProperty(id, 'fill-extrusion-opacity', k);
+  for (const id of [BUILDINGS_2D_LAYER, BUILDINGS_2D_OUTLINE_LAYER]) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', buildingsView.shown ? 'none' : 'visible');
 }
 
 // Геолокация — в том же вертикальном блоке, сразу под кнопкой слоёв.
@@ -1619,6 +1623,14 @@ map.on('load', () => {
       'fill-extrusion-color': TILE_FILL,
     },
   }, labels);
+
+  // 2D-здания из тайлов — когда 3D-здания выключены в панели слоёв (см. applyTileBuildingsView)
+  if (server().tileBuildings) {
+    map.addLayer({ id: BUILDINGS_2D_LAYER, type: 'fill', source: 'openmaptiles', 'source-layer': 'building', minzoom: 13, layout: { visibility: 'none' },
+      paint: { 'fill-color': '#e2dcd3', 'fill-opacity': 0.9 } }, labels);
+    map.addLayer({ id: BUILDINGS_2D_OUTLINE_LAYER, type: 'line', source: 'openmaptiles', 'source-layer': 'building', minzoom: 15, layout: { visibility: 'none' },
+      paint: { 'line-color': '#c4bbae', 'line-width': 0.8 } }, labels);
+  }
 
   // Контур выбранных рядов деревьев и лесов
   map.addSource('flora-selection', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -3050,8 +3062,8 @@ setInterval(updatePerf, 1000);
 
 function refreshOverpass() {
   // В режиме здания без окружения его не видно — тайлы не грузим и не собираем (у горизонта их в кадре десятки)
-  // Слой зданий выключен — тоже: догрузим при включении
-  if (!map.getLayer(overpassLayer.id) || (focus && !overpassLayer.contextShown) || !buildingsView.shown) return;
+  // Слой зданий выключен — тоже (догрузим при включении), если только данные не нужны 3D-дорогам
+  if (!map.getLayer(overpassLayer.id) || (focus && !overpassLayer.contextShown) || (!buildingsView.shown && !roadsLayer.isEnabled)) return;
   timed('refreshOverpass', refreshOverpassImpl);
 }
 
@@ -17098,7 +17110,7 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   // Дороги, соединённые с рельсовым путём другого уровня (тоннель метро, ж/д мост) общим узлом — в кадре
   {
     const vb = map.getBounds();
-    issues.push(...timed('проверка дорог и рельсов', () => validateRoadRailNodes(liveRoads()).filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
+    issues.push(...timed('проверка дорог и рельсов', () => [...validateRoadRailNodes(liveRoads()), ...validatePathRoadNodes(liveRoads()), ...validatePathRamps(liveRoads())].filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
   }
   yield;
   // Отдельные деревья в кадре (не входят в здания): размеры

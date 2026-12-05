@@ -20,12 +20,22 @@ import { partition, polygonDifference, type Footprint } from './road-partition';
 
 /** Высота одного уровня layer, м. */
 export const LEVEL_STEP_M = 6;
+/** Подземный пешеходный переход — мельче автомобильного тоннеля: шаг уровня, м. */
+const PATH_LEVEL_STEP_M = 4;
+/** Переход по лестницам — не мельче, м (габарит прохода и перекрытие). */
+const PATH_TUNNEL_MIN_M = 2.5;
 /** Уклон подходов: дороги — 8 %, пешеходные — 10 %, рельсы — 5 % (поезду круче нельзя). */
 const ROAD_GRADE = 0.08;
 const PATH_GRADE = 0.1;
 const RAIL_GRADE = 0.05;
 /** Уклон лестниц (highway=steps): крутой переход между уровнями, до 30°. */
 const STEPS_GRADE = Math.tan(30 * Math.PI / 180);
+/** Высота ступени, м (подъём лестницы по step_count). */
+const STEP_RISE_M = 0.16;
+/** Ровная площадка у края лестничного марша, м. */
+const STEPS_LANDING_M = 2;
+/** Наибольший уклон марша между площадками (~38°). */
+const STEPS_MAX_GRADE = 0.78;
 /** Мост с layer=0 (через ручей и т. п.) — чуть над землёй, м. */
 const LOW_BRIDGE_M = 1.5;
 /** Пешеходный мост, под которым ничего нет, — середина не выше, м. */
@@ -118,7 +128,7 @@ export function bridgeHeights(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (; k < order.length && level[order[k]] === l; k++) same.push(order[k]);
     const top = new Map<number, number>();
     for (const i of same) {
-      if (!raised(i)) { out[i] = l < 0 ? l * LEVEL_STEP_M : -LEVEL_STEP_M; continue; }
+      if (!raised(i)) { const step = PATHS.has(ways[i].tags.highway) ? PATH_LEVEL_STEP_M : LEVEL_STEP_M; out[i] = l < 0 ? l * step : -step; continue; }
       let h: number | undefined;
       for (let j = 0; j < ways.length; j++) {
         if (j === i || level[j] >= l || (out[j] ?? 0) < 0 || !crosses(i, j)) continue;
@@ -132,6 +142,31 @@ export function bridgeHeights(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     for (const i of same) if (raised(i) && top.has(find(i))) out[i] = top.get(find(i));
   }
+  // Пешеходный переход с лестницами, у которых есть step_count, — на глубине подъёма самой высокой из них: лестницы
+  // выходят ровно на землю, а не обрываются ниже и не тянут за собой тротуары наверху
+  const byNodeAll = new Map<number, number[]>();
+  ways.forEach((w, i) => { for (const nd of w.nodes) { const l = byNodeAll.get(nd); if (l) l.push(i); else byNodeAll.set(nd, [i]); } });
+  // Связанные общими узлами пешеходные тоннели уровня -1 — один переход с общей глубиной
+  const isPathTunnel = (i: number) => !raised(i) && level[i] === -1 && PATHS.has(ways[i].tags.highway) && ways[i].tags.highway !== 'steps';
+  const tParent = ways.map((_, i) => i);
+  const tFind = (i: number): number => (tParent[i] === i ? i : (tParent[i] = tFind(tParent[i])));
+  ways.forEach((w, i) => {
+    if (!isPathTunnel(i)) return;
+    for (const nd of w.nodes) for (const j of byNodeAll.get(nd) ?? []) if (j !== i && isPathTunnel(j)) tParent[tFind(i)] = tFind(j);
+  });
+  const depth = new Map<number, number>();
+  ways.forEach((w, i) => {
+    if (!isPathTunnel(i)) return;
+    for (const nd of w.nodes) for (const j of byNodeAll.get(nd) ?? []) {
+      const count = Number.parseInt(ways[j].tags.step_count ?? '', 10);
+      if (ways[j].tags.highway !== 'steps' || !(count > 0) || isElevated(ways[j].tags)) continue;
+      depth.set(tFind(i), Math.max(depth.get(tFind(i)) ?? 0, count * STEP_RISE_M));
+    }
+  });
+  ways.forEach((w, i) => {
+    const dpt = depth.get(tFind(i));
+    if (dpt !== undefined && !raised(i) && level[i] === -1 && PATHS.has(w.tags.highway)) out[i] = -Math.max(dpt, PATH_TUNNEL_MIN_M);
+  });
   return { heights: out, group: ways.map((_, i) => find(i)) };
 }
 
@@ -166,6 +201,16 @@ const SLOPE_RUN = 1.5;
 const WIDTH_SMOOTH_ITERATIONS = 20;
 /** Заполнение провалов полотна между пересечениями (проходы подъёма к среднему соседей). */
 const DECK_FILL_ITERATIONS = 400;
+/** Перегон между мостами не длиннее этого и с концами выше RAIL_FILL_MIN_M — без спуска на землю, м. */
+const RAIL_FILL_MAX_M = 1000;
+const RAIL_FILL_MIN_M = 0.5;
+/** Соседний параллельный путь — не дальше, м (междупутье с запасом на несколько путей). */
+const RAIL_PARALLEL_M = 15;
+/** Стрелка, до которой подъём к мосту дошёл ниже этого, остаётся на земле, м. */
+const RAIL_JUNCTION_GROUND_M = 1.5;
+/** Слияние веток: угол между ними не больше, °; участок вровень с основной (и столько же — переход), м. */
+const MERGE_ANGLE = 30;
+const MERGE_M = 40;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
 const SIDE_BY_SIDE_MIN_M = 10;
 
@@ -481,9 +526,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const len = Math.hypot(xs[b] - xs[a], ys[b] - ys[a]);
       // Мост — хотя бы с точкой посередине: короткому без пересечений есть где подняться горбом
       const steps = Math.max(isBridge(w.tags) ? 2 : 1, Math.ceil(len / DENSIFY_M));
+      const ts: number[] = [];
+      for (let s = 1; s < steps; s++) ts.push(s / steps);
+      // Лестница — с узлами на краях площадок (STEPS_LANDING_M от концов марша)
+      if (w.tags.highway === 'steps' && len > 3 * STEPS_LANDING_M) {
+        if (k === 1) ts.push(STEPS_LANDING_M / len);
+        if (k === ids.length - 1) ts.push(1 - STEPS_LANDING_M / len);
+        ts.sort((x, y) => x - y);
+        for (let i = ts.length - 1; i > 0; i--) if ((ts[i] - ts[i - 1]) * len < 0.5) ts.splice(ts[i] === STEPS_LANDING_M / len || ts[i] === 1 - STEPS_LANDING_M / len ? i - 1 : i, 1);
+      }
       let prev = a;
-      for (let s = 1; s < steps; s++) {
-        const t = s / steps;
+      for (const t of ts) {
         const v = addVertex(xs[a] + (xs[b] - xs[a]) * t, ys[a] + (ys[b] - ys[a]) * t);
         edges.push({ a: prev, b: v, way: wi });
         prev = v;
@@ -635,6 +688,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return terrainAt(terrain, (xs[e.a] + xs[e.b]) / 2, (ys[e.a] + ys[e.b]) / 2) - (base[e.a] + base[e.b]) / 2;
   };
   const crossAt = new Map<number, { r: number; need: number }>();
+  /** Мосты (группы), проходящие над рельсами. */
+  const overRail = new Set<number>();
+  /** Пересечения «мост над путём»: нижний путь под полотном не выше габарита (см. capUnder). */
+  const underPairs: { ei: number; ej: number; te: number; tf: number; dBase: number }[] = [];
   edges.forEach((e, ei) => {
     if (!raised(e.way)) return;
     for (const k of cells(ei)) for (const ej of grid.get(k) ?? []) {
@@ -649,6 +706,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const dBase = (base[f.a] + (base[f.b] - base[f.a]) * tf) - (base[e.a] + (base[e.b] - base[e.a]) * te);
       c.need = Math.max(c.need, (wayHeight[f.way] ?? 0) + clearance(ways[f.way].tags) + DECK_M + dBase);
       crossAt.set(ei, c);
+      if (isRailTags(ways[f.way].tags)) overRail.add(group[e.way]);
+      underPairs.push({ ei, ej, te, tf, dBase });
     }
   });
   // Здания под мостом: полотно над крышей с зазором. Не берём поднятые части (низ выше 3 м — мост, скорее,
@@ -756,6 +815,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       if (!ok || !ends.length) continue;
       const tags = ways[edges[ges[0]].way].tags;
+      // Железная дорога горбом не ходит: мост без пересечений — ровный на своей высоте
+      if (isRailTags(tags)) continue;
       const g0 = isRailTags(tags) ? RAIL_GRADE : PATHS.has(tags.highway) ? PATH_GRADE : ROAD_GRADE;
       const span = Math.max(...wayLen.values());
       const cap = Math.min(wayHeight[edges[ges[0]].way]!, PATHS.has(tags.highway) ? HUMP_PATH_MAX_M : Infinity, (g0 * span) / 2);
@@ -778,9 +839,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       for (const [v, d] of dist) humpHeight.set(v, Math.min(cap, g0 * d));
     }
   }
+  // Лестница-тоннель (мост), одним концом примыкающая к пути на земле, — переход между уровнями: не держит высоту
+  // уровня, а поднимается от тоннеля (спускается с моста) к земле своим уклоном
+  const groundNodes = new Set<number>();
+  ways.forEach((w, wi) => { if (wayHeight[wi] === undefined) for (const nd of w.nodes) groundNodes.add(nd); });
+  const transitionSteps = new Set<number>();
+  ways.forEach((w, wi) => {
+    if (w.tags.highway === 'steps' && wayHeight[wi] !== undefined && [w.nodes[0], w.nodes[w.nodes.length - 1]].some((nd) => groundNodes.has(nd))) transitionSteps.add(wi);
+  });
   const pinnedEdge = new Uint8Array(edges.length);
   edges.forEach((e, ei) => {
-    if (wayHeight[e.way] === undefined || (raised(e.way) && crossedGroups.has(group[e.way]))) return;
+    if (wayHeight[e.way] === undefined || transitionSteps.has(e.way) || (raised(e.way) && crossedGroups.has(group[e.way]))) return;
     if (humpHeight.has(e.a) && humpHeight.has(e.b)) return;
     pinnedEdge[ei] = 1;
   });
@@ -805,6 +874,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
   }
+  // Отдельный пешеходный мост над железной дорогой — прямой, без горба: всё полотно на высоте самого высокого
+  // пересечения (лестницы и пандусы к нему — отдельные пути)
+  {
+    const pathOnly = new Map<number, boolean>(), top = new Map<number, number>();
+    edges.forEach((e) => {
+      const g = group[e.way];
+      if (!overRail.has(g) || !raised(e.way)) return;
+      pathOnly.set(g, (pathOnly.get(g) ?? true) && PATHS.has(ways[e.way].tags.highway));
+      for (const v of [e.a, e.b]) top.set(g, Math.max(top.get(g) ?? 0, coreHeight.get(v) ?? 0));
+    });
+    edges.forEach((e) => {
+      const g = group[e.way];
+      if (!pathOnly.get(g) || !raised(e.way) || ways[e.way].tags.highway === 'steps') return;
+      for (const v of [e.a, e.b]) coreHeight.set(v, top.get(g)!);
+    });
+  }
   const pinned = new Uint8Array(n);
   const height = new Float64Array(n);
   const pinSum = new Float64Array(n), pinCount = new Uint16Array(n);
@@ -821,8 +906,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   // --- Конусы: подъём к мостам (max) и спуск к тоннелям (min) по свободным вершинам; по лестнице — круто
   const steps = edges.map((e) => ways[e.way].tags.highway === 'steps');
+  // Лестница с step_count — уклон по её подъёму (ступень STEP_RISE_M) на её длину, без — STEPS_GRADE
+  const wayLenAll = new Float64Array(ways.length);
+  edges.forEach((e) => { wayLenAll[e.way] += len(e); });
   const grade = edges.map((e, ei) => {
     const tags = ways[e.way].tags;
+    const count = Number.parseInt(tags.step_count ?? '', 10);
+    if (steps[ei] && count > 0 && wayLenAll[e.way] > 0) return Math.max(0.1, Math.min(1.2, (count * STEP_RISE_M) / wayLenAll[e.way]));
     return steps[ei] ? STEPS_GRADE : isRailTags(tags) ? RAIL_GRADE : PATHS.has(tags.highway) ? PATH_GRADE : ROAD_GRADE;
   });
   // Полотно моста над пересечениями: (1) участки с разной нужной высотой — без обрывов: низкий поднимаем так, чтобы
@@ -844,7 +934,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     for (const v of deckAdj.keys()) if (Number.isFinite(best[v])) height[v] = Math.max(height[v], best[v]);
     // И над пересечениями: низкое пересечение между двумя высокими поднимается до прямой между ними (только вверх)
-    const deckNb = [...deckAdj].filter(([, es]) => es.length === 2).map(([v, es]) => [v, other(edges[es[0]], v), other(edges[es[1]], v)]);
+    // Вершины полотна и пары соседей по нему (в развилке — все пары: провал на стыке путей тоже заполняется)
+    const deckNb: number[][] = [];
+    for (const [v, es] of deckAdj) for (let i = 0; i < es.length; i++) for (let j = i + 1; j < es.length; j++) deckNb.push([v, other(edges[es[i]], v), other(edges[es[j]], v)]);
     for (let it = 0; it < DECK_FILL_ITERATIONS; it++) {
       for (const [v, p, q] of deckNb) height[v] = Math.max(height[v], (height[p] + height[q]) / 2);
     }
@@ -877,28 +969,67 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         for (const [v, p, q] of deckNb) height[v] = Math.max(height[v], (height[p] + height[q]) / 2);
       }
     }
-    // Полотно готово — дальше от него, как от закреплённого, расходятся подходы
-    for (const v of deckAdj.keys()) if (height[v] > 0) pinned[v] = 1;
+    // Полотно готово — дальше от него, как от закреплённого, расходятся подходы. Закрепляем только части над
+    // пересечениями и поднятые между ними; свободные концы полотна, спущенные прямым уклоном, — часть подхода: иначе
+    // smoothstep подхода начинался бы с нулевого уклона у конца моста и профиль шёл волной (уклон — полого — уклон)
+    const free = new Uint8Array(n);
+    // Концы полотна — где к нему примыкает путь на земле (подход); съезд-мост посреди полотна — не конец
+    const queue = [...deckAdj.keys()].filter((v) => !coreHeight.has(v) && (adj[v].length === 1 || adj[v].some((ei) => !raised(edges[ei].way))));
+    for (const v of queue) free[v] = 1;
+    while (queue.length) {
+      const v = queue.pop()!;
+      for (const ei of deckAdj.get(v)!) { const u = other(edges[ei], v); if (!free[u] && !coreHeight.has(u)) { free[u] = 1; queue.push(u); } }
+    }
+    for (const v of deckAdj.keys()) if (height[v] > 0 && !free[v]) pinned[v] = 1;
+  }
+
+  // Пешеходный тоннель или мост, упёршийся узлом в проезжую часть на земле, не утаскивает её на свой уровень: узел
+  // остаётся на земле, дорожка сама выходит к нему (ошибку разметки показывает валидатор: path-road-node)
+  for (let v = 0; v < n; v++) {
+    const es = adj[v];
+    const groundRoad = es.some((ei) => { const w = edges[ei].way, t = ways[w].tags; return !PATHS.has(t.highway) && !isRailTags(t) && wayHeight[w] === undefined; });
+    if (!groundRoad || !es.some((ei) => wayHeight[edges[ei].way] !== undefined)) continue;
+    if (es.every((ei) => wayHeight[edges[ei].way] === undefined || PATHS.has(ways[edges[ei].way].tags.highway))) { pinned[v] = 1; height[v] = 0; }
   }
 
   // Подход — S-образный (smoothstep): полого у земли, круче посередине, полого у полотна, без изломов. Наибольший
   // уклон smoothstep — в 1,5 раза больше среднего, поэтому конус идёт с уклоном / 1,5 (подход длиннее), а высота —
   // по доле пройденного спуска от вершины, откуда он начат
+  /** Стрелки (три и больше рельсовых отрезка). */
+  const railJunction = new Uint8Array(n);
+  {
+    const deg = new Uint8Array(n);
+    edges.forEach((e) => { if (isRailTags(ways[e.way].tags)) { deg[e.a]++; deg[e.b]++; } });
+    for (let v = 0; v < n; v++) if (deg[v] >= 3) railJunction[v] = 1;
+  }
   const cone = (sign: 1 | -1) => {
     const best = new Float64Array(n), src = new Float64Array(n);
+    // Подъём или спуск от пешеходного моста или перехода идёт только по дорожкам: проезжую часть и рельсы, с которыми
+    // дорожка связана (переход через улицу у спуска в подземный переход), он не тянет
+    const fromPath = new Uint8Array(n);
     const heap = new MinHeap();
-    for (let v = 0; v < n; v++) if (pinned[v] && height[v] * sign > 0) { best[v] = src[v] = height[v] * sign; heap.push(v, -best[v]); }
+    for (let v = 0; v < n; v++) if (pinned[v] && height[v] * sign > 0) {
+      best[v] = src[v] = height[v] * sign;
+      fromPath[v] = adj[v].every((ei) => PATHS.has(ways[edges[ei].way].tags.highway)) ? 1 : 0;
+      heap.push(v, -best[v]);
+    }
     while (heap.size) {
       const [v, k] = heap.pop();
       if (-k < best[v]) continue;
       for (const ei of adj[v]) {
         const u = other(edges[ei], v);
         if (pinned[u]) continue;
+        // ни по проезжей части, ни в узел на ней
+        if (fromPath[v] && adj[u].some((ej) => !PATHS.has(ways[edges[ej].way].tags.highway))) continue;
         // Лестница — своим крутым уклоном, без растяжки
         const cand = best[v] - (steps[ei] ? grade[ei] : grade[ei] / RAMP_EASE) * len(edges[ei]);
         if (cand <= best[u]) continue;
+        // Стрелка у подножия подъёма остаётся на земле: подход начинается после неё (ответвление в парк не
+        // задирается). Стрелка выше — часть подъёма: через неё проходит сам поднимающийся путь
+        if (railJunction[u] && cand < RAIL_JUNCTION_GROUND_M) continue;
         best[u] = cand;
         src[u] = src[v];
+        fromPath[u] = fromPath[v];
         heap.push(u, -cand);
       }
     }
@@ -908,6 +1039,36 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const up = cone(1), down = cone(-1);
   for (let v = 0; v < n; v++) if (!pinned[v]) height[v] = up[v] - down[v];
 
+  // Путь под мостом не выше «полотно − настил − габарит»: подъём к своему мосту (насыпь, развязка) начинается после
+  // эстакады над ним. Ограничение расходится от места пересечения с уклоном подхода — профиль без ступеньки
+  const capUnder = () => {
+    if (!underPairs.length) return;
+    const lim = new Float64Array(n).fill(Infinity);
+    const heap = new MinHeap();
+    for (const { ei, ej, te, tf, dBase } of underPairs) {
+      const e = edges[ei], f = edges[ej];
+      const deck = height[e.a] + (height[e.b] - height[e.a]) * te;
+      const cap = deck - DECK_M - clearance(ways[f.way].tags) - dBase;
+      const lf = len(f);
+      for (const [v, d] of [[f.a, tf * lf], [f.b, (1 - tf) * lf]] as const) {
+        const c = cap + grade[ej] / RAMP_EASE * d;
+        if (c < lim[v]) { lim[v] = c; heap.push(v, c); }
+      }
+    }
+    while (heap.size) {
+      const [v, c] = heap.pop();
+      if (c > lim[v]) continue;
+      for (const ei of adj[v]) {
+        const u = other(edges[ei], v), nc = c + grade[ei] / RAMP_EASE * len(edges[ei]);
+        if (pinned[u] || nc >= lim[u]) continue;
+        lim[u] = nc;
+        heap.push(u, nc);
+      }
+    }
+    for (let v = 0; v < n; v++) if (!pinned[v] && height[v] > lim[v]) height[v] = Math.max(lim[v], Math.min(height[v], 0));
+  };
+  capUnder();
+
   // --- Сглаживание вдоль линий: только подходы; полотно мостов (закреплённые вершины), развилки и концы держат
   // свою высоту — иначе короткий мост проседает к краям ниже габарита
   // Лестницу не сглаживаем: иначе её крутой уклон расплывётся на соседние дорожки
@@ -916,6 +1077,181 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   for (let it = 0; it < SMOOTH_ITERATIONS; it++) {
     for (let v = 0; v < n; v++) { const p = nb[v]; tmp[v] = p ? height[v] * 0.5 + (height[p[0]] + height[p[1]]) * 0.25 : height[v]; }
     height.set(tmp);
+  }
+
+  // --- Железная дорога между близкими мостами не ныряет на землю: перегон между двумя поднятыми точками (не дальше
+  // RAIL_FILL_MAX_M) поднимается до прямой между ними. Горб моста без пересечений тут не остановка — он тоже на прямой
+  {
+    const railE = edges.map((e) => isRailTags(ways[e.way].tags));
+    const railDeg = new Uint8Array(n);
+    edges.forEach((e, ei) => { if (railE[ei]) { railDeg[e.a]++; railDeg[e.b]++; } });
+    // Соседние параллельные пути (рядом, почти параллельно, с теми же уровнем и признаками моста/тоннеля) — на
+    // одной высоте: свободная вершина поднимается до соседа. Разные теги — пути и правда расходятся по уровням
+    const sameLevel = (a: number, b: number) => {
+      const ta = ways[a].tags, tb = ways[b].tags;
+      return level[a] === level[b] && isBridge(ta) === isBridge(tb) && isTunnel(ta) === isTunnel(tb);
+    };
+    const matchParallel = () => {
+      const target = Float64Array.from(height);
+      for (let v = 0; v < n; v++) {
+        if (railDeg[v] === 0 || (pinned[v] && !humpHeight.has(v)) || !raisedChain[v]) continue;
+        const own = adj[v].filter((ei) => railE[ei]);
+        const e0 = edges[own[0]], l0 = len(e0) || 1, dx = (xs[e0.b] - xs[e0.a]) / l0, dy = (ys[e0.b] - ys[e0.a]) / l0;
+        const gx = Math.floor(xs[v] / CELL), gy = Math.floor(ys[v] / CELL);
+        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of grid.get(gk(gx + ax, gy + ay)) ?? []) {
+          if (!railE[fj] || own.some((ei) => edges[ei].way === edges[fj].way) || !sameLevel(e0.way, edges[fj].way)) continue;
+          const f = edges[fj], lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
+          if (Math.abs(dx * vx + dy * vy) < SIDE_BY_SIDE_COS) continue;
+          const t = (xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy;
+          if (t < 0 || t > lf || Math.abs((xs[v] - xs[f.a]) * -vy + (ys[v] - ys[f.a]) * vx) > RAIL_PARALLEL_M) continue;
+          target[v] = Math.max(target[v], height[f.a] + (height[f.b] - height[f.a]) * (t / lf));
+        }
+      }
+      height.set(target);
+    };
+    const done = new Uint8Array(edges.length);
+    // Вершины цепочек, где есть свой мост (закреплённая поднятая вершина): только такие поднимаются по соседу. Иначе
+    // путь, поднимающийся к своему мосту, по соседям каскадом поднимал бы весь парк путей на земле
+    const raisedChain = new Uint8Array(n);
+    // Цепочка — от развилки (конца) до развилки по вершинам с двумя рельсовыми отрезками. Опорные точки — закреплённые
+    // вершины (полотно мостов: высота над пересечением — нижняя граница, не точная) и концы цепочки. По верхней
+    // огибающей опорных точек: участок между соседними точками огибающей (не длиннее RAIL_FILL_MAX_M, обе выше
+    // RAIL_FILL_MIN_M) поднимается до прямой — низкая точка между высокими (край моста, перегон) не даёт провала
+    const topo = (v: number) => railDeg[v] !== 2;
+    const fillChains = () => { done.fill(0); for (let s0 = 0; s0 < n; s0++) {
+      if (!railDeg[s0] || !topo(s0)) continue;
+      for (const e0 of adj[s0]) {
+        if (!railE[e0] || done[e0]) continue;
+        const vs = [s0], ds = [0];
+        let v = s0, ei = e0, d = 0;
+        for (;;) {
+          done[ei] = 1;
+          const u = other(edges[ei], v);
+          d += len(edges[ei]);
+          vs.push(u); ds.push(d);
+          if (topo(u)) break;
+          const next = adj[u].find((ej) => ej !== ei && railE[ej]);
+          if (next === undefined) break;
+          v = u; ei = next;
+        }
+        // Перегон без своего моста (парк путей, ответвление от подхода) не выравниваем: высоты у его концов — от
+        // соседних подъёмов, не от его моста
+        const s1 = vs[vs.length - 1];
+        const betweenRaised = railJunction[s0] && railJunction[s1] && height[s0] > RAIL_FILL_MIN_M && height[s1] > RAIL_FILL_MIN_M;
+        if (!betweenRaised && !vs.some((w) => pinned[w] && height[w] > RAIL_FILL_MIN_M)) continue;
+        for (const w of vs) raisedChain[w] = 1;
+        // Опорные: концы и закреплённые (не горб); верхняя огибающая — монотонной цепью
+        const anchors: number[] = [], all: number[] = [];
+        for (let i = 0; i < vs.length; i++) {
+          if (i !== 0 && i !== vs.length - 1 && !(pinned[vs[i]] && !humpHeight.has(vs[i]))) continue;
+          all.push(i);
+          while (anchors.length >= 2) {
+            const a = anchors[anchors.length - 2], b = anchors[anchors.length - 1];
+            // b ниже прямой a–i — не на огибающей
+            if ((height[vs[b]] - height[vs[a]]) * (ds[i] - ds[a]) <= (height[vs[i]] - height[vs[a]]) * (ds[b] - ds[a])) anchors.pop(); else break;
+          }
+          anchors.push(i);
+        }
+        const fill = (a: number, b: number) => {
+          const ha = height[vs[a]], hb = height[vs[b]], span = ds[b] - ds[a];
+          if (b - a < 2 || span > RAIL_FILL_MAX_M || ha <= RAIL_FILL_MIN_M || hb <= RAIL_FILL_MIN_M) return false;
+          for (let i = a + 1; i < b; i++) height[vs[i]] = Math.max(height[vs[i]], ha + (hb - ha) * ((ds[i] - ds[a]) / span));
+          return true;
+        };
+        for (let k = 1; k < anchors.length; k++) {
+          const a = anchors[k - 1], b = anchors[k];
+          // Огибающая не вышла (слишком длинный участок) — по соседним опорным точкам внутри
+          if (!fill(a, b)) for (let m = all.indexOf(a) + 1; m < all.length && all[m] <= b; m++) fill(all[m - 1], all[m]);
+        }
+      }
+    } };
+    // Стрелка посреди поднятого перегона (съезд на насыпи между мостами) — на прямой между соседями по пути
+    const liftJunctions = () => {
+      for (let v = 0; v < n; v++) {
+        if (!railJunction[v]) continue;
+        const nb = adj[v].filter((ei) => railE[ei]).map((ei) => other(edges[ei], v)).filter((u) => raisedChain[u]);
+        for (let i = 0; i < nb.length; i++) for (let j = i + 1; j < nb.length; j++) height[v] = Math.max(height[v], (height[nb[i]] + height[nb[j]]) / 2);
+      }
+    };
+    fillChains();
+    for (let round = 0; round < 3; round++) { liftJunctions(); matchParallel(); fillChains(); }
+  }
+  capUnder();
+
+  // --- Слияние и развилка (две ветки сходятся под острым углом в один путь): боковая ветка выходит на высоту основной
+  // заранее — последние MERGE_M идёт с ней вровень, ещё MERGE_M перед этим плавно к ней подводится. Иначе ветка
+  // приходит в узел под углом и ленты на стыке расходятся по высоте
+  {
+    const out = (v: number, ei: number): [number, number] => {
+      const u = other(edges[ei], v), l = len(edges[ei]) || 1;
+      return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l];
+    };
+    /** Вершины ветки от v по отрезку ei (по вершинам с двумя отрезками), с расстоянием от v, до limit. */
+    const walk = (v: number, ei: number, limit: number) => {
+      const res: { v: number; d: number }[] = [{ v, d: 0 }];
+      let d = 0;
+      for (;;) {
+        const u = other(edges[ei], v);
+        d += len(edges[ei]);
+        res.push({ v: u, d });
+        if (d >= limit || adj[u].length !== 2) break;
+        ei = adj[u][0] === ei ? adj[u][1] : adj[u][0];
+        v = u;
+      }
+      return res;
+    };
+    const at = (list: { v: number; d: number }[], d: number, h: Float64Array) => {
+      for (let i = 1; i < list.length; i++) if (list[i].d >= d) {
+        const a = list[i - 1], b = list[i], t = (d - a.d) / ((b.d - a.d) || 1);
+        return h[a.v] + (h[b.v] - h[a.v]) * t;
+      }
+      return undefined;
+    };
+    const base = Float64Array.from(height);
+    const cos = Math.cos(MERGE_ANGLE * Math.PI / 180);
+    for (let v = 0; v < n; v++) {
+      const es = adj[v];
+      if (es.length !== 3 || es.some((ei) => PATHS.has(ways[edges[ei].way].tags.highway) || isRailTags(ways[edges[ei].way].tags))) continue;
+      const d = es.map((ei) => out(v, ei));
+      let best: [number, number] | undefined, bestDot = cos;
+      for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) { const dot = d[i][0] * d[j][0] + d[i][1] * d[j][1]; if (dot > bestDot) { bestDot = dot; best = [i, j]; } }
+      if (!best) continue;
+      const k = 3 - best[0] - best[1];
+      // Основная — та из двух, что продолжает третий путь прямее
+      const straight = (i: number) => -(d[i][0] * d[k][0] + d[i][1] * d[k][1]);
+      const [main, side] = straight(best[0]) >= straight(best[1]) ? best : [best[1], best[0]];
+      const ref = walk(v, es[main], 2 * MERGE_M);
+      for (const { v: w, d: dist } of walk(v, es[side], 2 * MERGE_M)) {
+        if (dist === 0 || adj[w].length > 2) continue;
+        const href = at(ref, dist, base);
+        if (href === undefined) continue;
+        const k2 = dist <= MERGE_M ? 1 : Math.max(0, 1 - (dist - MERGE_M) / MERGE_M);
+        height[w] = base[w] + (href - base[w]) * k2;
+      }
+    }
+  }
+
+  // --- Лестничный марш — прямой от конца до конца, без переломов (у краёв — короткие ровные площадки STEPS_LANDING_M:
+  // стык с дорожкой ровный). Отрезки пути идут подряд — от первого узла к последнему
+  {
+    const firstEdge = new Int32Array(ways.length).fill(-1), lastEdge = new Int32Array(ways.length).fill(-1);
+    edges.forEach((e, ei) => { if (firstEdge[e.way] < 0) firstEdge[e.way] = ei; lastEdge[e.way] = ei; });
+    ways.forEach((w, wi) => {
+      if (w.tags.highway !== 'steps' || firstEdge[wi] < 0) return;
+      const vs = [edges[firstEdge[wi]].a], ds = [0];
+      for (let ei = firstEdge[wi]; ei <= lastEdge[wi]; ei++) { vs.push(edges[ei].b); ds.push(ds[ds.length - 1] + len(edges[ei])); }
+      const total = ds[ds.length - 1];
+      if (vs.length < 3 || total <= 0) return;
+      const h0 = height[vs[0]], h1 = height[vs[vs.length - 1]];
+      // Площадки — если марш между ними не круче STEPS_MAX_GRADE, иначе короче (вплоть до нуля)
+      const land = Math.max(0, Math.min(STEPS_LANDING_M, (total - Math.abs(h1 - h0) / STEPS_MAX_GRADE) / 2)), run = total - 2 * land;
+      for (let i = 1; i < vs.length - 1; i++) {
+        // Средние узлы марша, где к нему примыкают другие пути, не трогаем
+        if (adj[vs[i]].length > 2) continue;
+        const t = run > 1e-3 ? Math.max(0, Math.min(1, (ds[i] - land) / run)) : ds[i] / total;
+        height[vs[i]] = h0 + (h1 - h0) * t;
+      }
+    });
   }
 
   // --- Общий профиль параллельных подходов: встречные проезжие части и тротуары одной насыпи поднимаются каждая к
@@ -1460,6 +1796,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       seen.add(fj);
       const f = edges[fj];
       if (group[f.way] === group[wi] || Math.max(height[f.a], height[f.b]) > top - 2) continue;
+      // Тоннели и пути под землёй опоре не мешают
+      if (isTunnel(ways[f.way].tags) || Math.max(height[f.a], height[f.b]) < -1) continue;
       const tags = ways[f.way].tags;
       const halfF = isRailTags(tags) ? 1.6 : widths[f.way] / 2;
       const d = segmentDistance(p, q, [xs[f.a], ys[f.a]], [xs[f.b], ys[f.b]]) - halfF - PIER_THICK_M / 2 - 0.5;

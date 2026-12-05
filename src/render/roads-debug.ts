@@ -58,7 +58,11 @@ export function heightColor(h: number): THREE.Color {
  * Ж/д — двойная линия с постоянным на экране промежутком: широкая линия цвета высоты и поверх узкая цвета фона.
  * Тоннель — пунктир: штрих и промежуток, м. Мост — светло-серая подложка.
  */
-const RAIL_GAP_PX = 2, DASH_M = 4, GAP_M = 3;
+const RAIL_GAP_PX = 2, DASH_M = 2, GAP_M = 1.5;
+/** Точечный штрих (лестницы), м. */
+const DOT_M = 0.25, DOT_GAP_M = 0.3;
+/** Штрих линии: тоннель — пунктир, лестница — точки. */
+type Dash = false | 'dash' | 'dot';
 const RAIL_GAP = new THREE.Color('#f4f1ea');
 const CASING = new THREE.Color('#b4b4b4');
 
@@ -68,6 +72,8 @@ const LINE_PX = 2.5, PICKED_PX = 4, END_PX = 7;
 const RAIL_PX = LINE_PX * 2 + RAIL_GAP_PX, CASING_PX = 4;
 /** Пешеходные и велодорожки — тонкой линией, px. */
 const PATH_PX = 1.2;
+/** Лестница — точками, толще дорожки: иначе точки не видны. */
+const STEPS_PX = 2.5;
 /** Насколько дорожки бледнее (доля цвета фона). */
 const PATH_PALE = 0.3;
 /** Точки концов дорожек, px. */
@@ -90,14 +96,14 @@ function lineKindOf(tags: Record<string, string>): RoadLineKind {
  * плоскости спорит с линией по глубине и просвечивает пунктиром), 'over' — со сдвигом к камере (промежуток ж/д
  * поверх своей линии), false — без глубины (подсветка выбранного).
  */
-function fatLines(pos: Float32Array, width: number, col?: Float32Array, color?: THREE.Color, dashed = false, depth: 'write' | 'under' | 'over' | false = 'write'): LineSegments2 {
+function fatLines(pos: Float32Array, width: number, col?: Float32Array, color?: THREE.Color, dashed: Dash = false, depth: 'write' | 'under' | 'over' | false = 'write'): LineSegments2 {
   const g = new LineSegmentsGeometry();
   g.setPositions(pos);
   if (col) g.setColors(col);
     // С глубиной: здания впереди закрывают линии, позади — нет (подложка, линия и промежуток ж/д — в одной плоскости, LessEqual)
   const m = new LineMaterial({ linewidth: width, vertexColors: !!col, color: color ?? 0xffffff, transparent: !depth, depthTest: !!depth, depthWrite: depth === 'write',
     polygonOffset: depth === 'over', polygonOffsetFactor: -2, polygonOffsetUnits: -8,
-    dashed, dashSize: DASH_M, gapSize: GAP_M, dashScale: 1 });
+    dashed: !!dashed, dashSize: dashed === 'dot' ? DOT_M : DASH_M, gapSize: dashed === 'dot' ? DOT_GAP_M : GAP_M, dashScale: 1 });
   const l = new LineSegments2(g, m);
   if (dashed) l.computeLineDistances();
   const size = new THREE.Vector2();
@@ -233,14 +239,14 @@ export class RoadsDebug implements RoadsDebugHook {
     const L = d.lines, nl = L.length / LS;
     const kind = ways.map((w) => {
       const cat = lineKindOf(w.tags), rail = cat === 'rail' || cat === 'tram' || cat === 'subway', path = cat === 'foot';
-      return { cat, rail, path, tunnel: isTunnel(w.tags), bridge: isBridge(w.tags), px: rail ? RAIL_PX : path ? PATH_PX : LINE_PX };
+      return { cat, rail, path, steps: w.tags.highway === 'steps', tunnel: isTunnel(w.tags), bridge: isBridge(w.tags), px: rail ? RAIL_PX : w.tags.highway === 'steps' ? STEPS_PX : path ? PATH_PX : LINE_PX };
     });
     this.kindOf = kind.map((k) => k.cat);
     // По виду (автодороги, дорожки, ж/д, трамвай) — своя группа: включается отдельно
-    type Batch = { p: number[]; c: number[]; px: number; rail: boolean; dashed: boolean };
+    type Batch = { p: number[]; c: number[]; px: number; rail: boolean; dashed: Dash };
     const batches = new Map<string, Batch>(), casings = new Map<string, { px: number; p: number[] }>();
-    const batch = (cat: RoadLineKind, px: number, rail: boolean, dashed: boolean) => {
-      const key = `${cat}/${px}/${+dashed}`;
+    const batch = (cat: RoadLineKind, px: number, rail: boolean, dashed: Dash) => {
+      const key = `${cat}/${px}/${dashed}`;
       let b = batches.get(key);
       if (!b) batches.set(key, b = { p: [], c: [], px, rail, dashed });
       return b;
@@ -250,9 +256,10 @@ export class RoadsDebug implements RoadsDebugHook {
       const a = [L[j], L[j + 1], L[j + 2] + LINE_LIFT], b = [L[j + 3], L[j + 4], L[j + 5] + LINE_LIFT];
       const ca = heightColor(L[j + 8]), cb = heightColor(L[j + 9]);
       // Дорожки — бледнее: цвет высоты разбавлен цветом фона
-      if (k.path) { ca.lerp(RAIL_GAP, PATH_PALE); cb.lerp(RAIL_GAP, PATH_PALE); }
+      // Лестницы — точками, поэтому не бледнее: иначе не читаются
+      if (k.path && !k.steps) { ca.lerp(RAIL_GAP, PATH_PALE); cb.lerp(RAIL_GAP, PATH_PALE); }
       if (k.bridge) { const key = `${k.cat}/${k.px}`; let cs = casings.get(key); if (!cs) casings.set(key, cs = { px: k.px, p: [] }); cs.p.push(...a, ...b); }
-      const out = batch(k.cat, k.px, k.rail, k.tunnel);
+      const out = batch(k.cat, k.px, k.rail, k.steps ? 'dot' : k.tunnel ? 'dash' : false);
       out.p.push(...a, ...b);
       out.c.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b);
     }

@@ -234,13 +234,67 @@ export interface RoadMeshData {
    * номер пути, материал (0 — проезжая часть, 1 — дорожки), полуширина. Клик по покрытию выбирает ближайшую ось, выделенный путь — подсветка оси.
    */
   axes: Float32Array;
+  /** Рёбра полотна (solid) для LineSegments: пары вершин xyz (см. deckEdges) — считаются в воркере. */
+  edges?: Float32Array;
   /** Сколько путей нарисовано. */
   ways: number;
   /** Полосы поднятого полотна для вырубки деревьев: по 5 чисел — ax, ay, bx, by (локальные м), полуширина. */
   cuts: number[];
 }
 
-export interface RoadPart { positions: Float32Array; colors: Float32Array; ways: Int32Array }
+export interface RoadPart { positions: Float32Array; colors: Float32Array; ways: Int32Array; normals?: Float32Array }
+
+/** Нормали граней на вершины (как computeVertexNormals у неиндексированной сетки). */
+function faceNormals(p: Float32Array): Float32Array {
+  const n = new Float32Array(p.length);
+  for (let t = 0; t + 8 < p.length; t += 9) {
+    const ux = p[t + 3] - p[t], uy = p[t + 4] - p[t + 1], uz = p[t + 5] - p[t + 2], vx = p[t + 6] - p[t], vy = p[t + 7] - p[t + 1], vz = p[t + 8] - p[t + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    nx /= l; ny /= l; nz /= l;
+    for (let k = t; k < t + 9; k += 3) { n[k] = nx; n[k + 1] = ny; n[k + 2] = nz; }
+  }
+  return n;
+}
+
+/** Рёбра полотна: изломы круче этого угла, град. */
+const EDGE_ANGLE = 30;
+/**
+ * Рёбра полотна: изломы круче EDGE_ANGLE и края вертикальных граней. Края горизонтальных граней (верх полотна) — нет:
+ * верх собран из кусков (мост, подход, вставка между лентами) без общих вершин, и их стыки шли швами поперёк дороги.
+ */
+function deckEdges(p: Float32Array): Float32Array {
+  const key = (i: number) => `${Math.round(p[i] * 50)},${Math.round(p[i + 1] * 50)},${Math.round(p[i + 2] * 50)}`;
+  const faces = new Map<string, { a: number; b: number; n: number[][] }>();
+  for (let t = 0; t + 8 < p.length; t += 9) {
+    const ux = p[t + 3] - p[t], uy = p[t + 4] - p[t + 1], uz = p[t + 5] - p[t + 2], vx = p[t + 6] - p[t], vy = p[t + 7] - p[t + 1], vz = p[t + 8] - p[t + 2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const l = Math.hypot(nx, ny, nz);
+    if (l < 1e-9) continue;
+    nx /= l; ny /= l; nz /= l;
+    const ks = [key(t), key(t + 3), key(t + 6)];
+    for (const [i, j] of [[0, 1], [1, 2], [2, 0]]) {
+      const ki = ks[i], kj = ks[j], k = ki < kj ? `${ki}|${kj}` : `${kj}|${ki}`;
+      const f = faces.get(k);
+      if (f) f.n.push([nx, ny, nz]); else faces.set(k, { a: t + i * 3, b: t + j * 3, n: [[nx, ny, nz]] });
+    }
+  }
+  const cos = Math.cos(EDGE_ANGLE * Math.PI / 180), out: number[] = [];
+  for (const { a, b, n } of faces.values()) {
+    // Грани по обе стороны DoubleSide-сетки бывают закручены по-разному: угол — без знака нормали
+    const crease = n.length > 1 && n.some((x, i) => n.slice(i + 1).some((y) => Math.abs(x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) < cos));
+    const openSide = n.length === 1 && Math.abs(n[0][2]) < 0.9;
+    if (crease || openSide) out.push(p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2]);
+  }
+  return Float32Array.from(out);
+}
+
+/** Нормали и рёбра полотна — тяжёлое для главного потока (сотни мс на большой сети): считаются там же, где сетка. */
+export function finishRoadMesh(d: RoadMeshData): RoadMeshData {
+  for (const part of [d.solid, d.glass, d.ground]) part.normals = faceNormals(part.positions);
+  d.edges = deckEdges(d.solid.positions);
+  return d;
+}
 
 type Rgb = [number, number, number];
 const hex = (h: number): Rgb => [(h >> 16 & 255) / 255, (h >> 8 & 255) / 255, (h & 255) / 255];

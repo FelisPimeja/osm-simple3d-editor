@@ -23,8 +23,12 @@ let quietTimer: ReturnType<typeof setTimeout> | undefined;
 /** Сколько тишины считать «загрузка закончилась», мс. */
 const QUIET_MS = 3000;
 
+/** Последние операции (конец, длительность, имя) — чтобы приписать зависание. */
+const recent: [number, number, string][] = [];
 function record(label: string, ms: number, detail?: string | (() => string)) {
   lastActivity = performance.now();
+  recent.push([lastActivity, ms, label]);
+  if (recent.length > 400) recent.splice(0, 200);
   // Тишину считаем только с первой сборки зданий: до неё грузятся стиль карты, шрифты, база и ответы API
   if (label.includes('треугольники')) tilesStarted = true;
   if (!loadReported && tilesStarted) { clearTimeout(quietTimer); quietTimer = setTimeout(reportLoad, QUIET_MS); }
@@ -92,7 +96,15 @@ if (ENABLED) {
   // Зависания главного потока > 50 мс (Long Tasks API, Chrome/Edge) — с тем, что шло непосредственно перед ними
   try {
     new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) console.warn(`[perf] зависание ${e.duration.toFixed(0)} мс`);
+      for (const e of list.getEntries()) {
+        // Операции, закончившиеся внутри зависания (по сумме длительностей по имени)
+        const inside = new Map<string, [number, number]>();
+        for (const [end, ms, label] of recent) if (end >= e.startTime && end <= e.startTime + e.duration + 1) {
+          const v = inside.get(label) ?? [0, 0]; v[0]++; v[1] += ms; inside.set(label, v);
+        }
+        const parts = [...inside].sort((a, b) => b[1][1] - a[1][1]).map(([l, [n, ms]]) => `${l} ×${n} ${ms.toFixed(0)} мс`);
+        console.warn(`[perf] зависание ${e.duration.toFixed(0)} мс${parts.length ? ': ' + parts.join('; ') : ' (незамеренное)'}`);
+      }
     }).observe({ type: 'longtask', buffered: true });
   } catch { /* браузер не поддерживает */ }
   Object.assign(window, { perfReport, perfReset });

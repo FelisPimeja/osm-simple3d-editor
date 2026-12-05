@@ -1025,7 +1025,8 @@ roadsLayer.onBusy = (busy) => { roadsIndicator.hidden = !busy; };
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
 // Коридоры поменялись — тайлы рельефа по новому адресу (с версией коридоров)
 roadsLayer.onCorridors = (c, tris) => {
-  if (!setRoadCorridors(c, tris)) return;
+  if (!timed('рельеф: сравнение коридоров', () => setRoadCorridors(c, tris))) return;
+  recordMs('рельеф: перечитать все тайлы (событие)', 0, `коридоров ${c.length / 7}`);
   map.getSource<maplibregl.RasterDEMTileSource>(DEM_SOURCE)?.setTiles([roadDemUrl()]);
 };
 // В режиме здания карта вокруг убрана — мосты и тоннели тоже
@@ -2843,15 +2844,17 @@ function scheduleRoads() {
   roadsTimer = setTimeout(() => {
     roadsTimer = undefined;
     // Здания — для подъёма мостов над крышами (контур с частями не рисуется — берём части)
-    const obstacles = overpass.allFeatures()
+    const obstacles = timed('дороги: препятствия', () => overpass.allFeatures()
       // building=bridge / man_made=bridge / bridge:support — сам мост или его опора, не препятствие
       // Подземные (location=underground, layer<0 — ТЦ под площадью) — тоже нет: мост над ними на земле
       .filter((f) => overpass.isVisible(f) && !f.hasParts && f.tags.building !== 'bridge' && f.tags.man_made !== 'bridge' && !f.tags['bridge:support']
         && f.tags.location !== 'underground' && !(Number(f.tags.layer) < 0)).map((f) => {
       const h = computeHeights(f.tags);
       return { rings: f.polygons.map((p) => p.outer), min: h.min, top: h.top };
-    });
-    roadsLayer.setRoads(overpass.roads(), obstacles, overpass.roadAreas());
+    }));
+    const roads = timed('дороги: сбор путей тайлов', () => overpass.roads());
+    const areas = timed('дороги: сбор площадей', () => overpass.roadAreas());
+    timed('дороги: setRoads (главный поток)', () => roadsLayer.setRoads(roads, obstacles, areas));
   }, 300);
 }
 applyGraphics();

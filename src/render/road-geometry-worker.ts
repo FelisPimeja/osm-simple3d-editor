@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** Web Worker сборки мостов и тоннелей: на плотной развязке это сотни миллисекунд — не в главном потоке. */
-import { buildRoadMesh, type Obstacle, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, finishRoadMesh, type Obstacle, type TerrainGrid } from './road-geometry';
 import type { LonLat } from '../osm/model';
 import type { RoadArea, RoadWay } from '../osm/roads';
 import { setPolyOps } from './road-partition';
@@ -32,7 +32,7 @@ function run(job: Job) {
     const y = (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))) / 360;
     return [(x - ox) / m, -(y - oy) / m];
   };
-  const data = buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug);
-  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer]), data.corridors.buffer, data.areaTris.buffer, data.axes.buffer];
+  const data = finishRoadMesh(buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug));
+  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer, p.normals!.buffer]), data.edges!.buffer, data.corridors.buffer, data.areaTris.buffer, data.axes.buffer];
   self.postMessage({ id, data }, buffers);
 }

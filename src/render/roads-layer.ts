@@ -6,7 +6,7 @@ import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWa
 import { timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, finishRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
@@ -23,9 +23,13 @@ function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): Terrai
   const step = Math.max(TERRAIN_STEP_M, (x1 - x0) / TERRAIN_MAX_SIDE, (y1 - y0) / TERRAIN_MAX_SIDE);
   const nx = Math.ceil((x1 - x0) / step) + 1, ny = Math.ceil((y1 - y0) / step) + 1;
   const h = new Float32Array(nx * ny);
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    const c = new MercatorCoordinate(ox + (x0 + i * step) * m, oy - (y0 + j * step) * m, 0).toLngLat();
-    h[j * nx + i] = terrainGround.at([c.lng, c.lat]);
+  // Долгота — по столбцу, широта — по строке (Меркатор разделим): без объекта координат на каждый из сотен тысяч узлов
+  const lngs = Float64Array.from({ length: nx }, (_, i) => (ox + (x0 + i * step) * m) * 360 - 180);
+  const lats = Float64Array.from({ length: ny }, (_, j) => (360 / Math.PI) * Math.atan(Math.exp((180 - (oy - (y0 + j * step) * m) * 360) * Math.PI / 180)) - 90);
+  const p: [number, number] = [0, 0];
+  for (let j = 0; j < ny; j++) {
+    p[1] = lats[j];
+    for (let i = 0; i < nx; i++) { p[0] = lngs[i]; h[j * nx + i] = terrainGround.at(p); }
   }
   return { x0, y0, step, nx, ny, h };
 }
@@ -34,38 +38,7 @@ function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): Terrai
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 /** Рёбра мостов — как у зданий: без них светлые настил, борта и опоры сливались между собой. */
 const EDGES = new THREE.LineBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55 });
-/** Порог угла ребра, °: изгиб настила по кривой (несколько градусов на отрезок) ребром не считается. */
-const EDGE_ANGLE = 30;
-/**
- * Рёбра полотна: изломы круче EDGE_ANGLE и края вертикальных граней. Края горизонтальных граней (верх полотна) — нет:
- * верх собран из кусков (мост, подход, вставка между лентами) без общих вершин, и их стыки шли швами поперёк дороги.
- */
-function deckEdges(p: ArrayLike<number>): THREE.BufferGeometry {
-  const key = (i: number) => `${Math.round(p[i] * 50)},${Math.round(p[i + 1] * 50)},${Math.round(p[i + 2] * 50)}`;
-  const faces = new Map<string, { a: number; b: number; n: number[][] }>();
-  for (let t = 0; t + 8 < p.length; t += 9) {
-    const ux = p[t + 3] - p[t], uy = p[t + 4] - p[t + 1], uz = p[t + 5] - p[t + 2], vx = p[t + 6] - p[t], vy = p[t + 7] - p[t + 1], vz = p[t + 8] - p[t + 2];
-    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-    const l = Math.hypot(nx, ny, nz);
-    if (l < 1e-9) continue;
-    nx /= l; ny /= l; nz /= l;
-    for (const [i, j] of [[t, t + 3], [t + 3, t + 6], [t + 6, t]]) {
-      const ki = key(i), kj = key(j), k = ki < kj ? `${ki}|${kj}` : `${kj}|${ki}`;
-      const f = faces.get(k);
-      if (f) f.n.push([nx, ny, nz]); else faces.set(k, { a: i, b: j, n: [[nx, ny, nz]] });
-    }
-  }
-  const cos = Math.cos(EDGE_ANGLE * Math.PI / 180), out: number[] = [];
-  for (const { a, b, n } of faces.values()) {
-    // Грани по обе стороны DoubleSide-сетки бывают закручены по-разному: угол — без знака нормали
-    const crease = n.length > 1 && n.some((x, i) => n.slice(i + 1).some((y) => Math.abs(x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) < cos));
-    const openSide = n.length === 1 && Math.abs(n[0][2]) < 0.9;
-    if (crease || openSide) out.push(p[a], p[a + 1], p[a + 2], p[b], p[b + 1], p[b + 2]);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute('position', new THREE.Float32BufferAttribute(out, 3));
-  return g;
-}
+const edgeGeometry = (e: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(e, 3)); return g; };
 
 /**
  * Дороги на земле, без теней и рёбер. Сдвиг глубины — к камере: лента лежит над рельефом на десятки сантиметров, а
@@ -111,10 +84,10 @@ const retries = new Map<number, () => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
 function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number): Promise<RoadMeshData> {
-  const local = () => buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
+  const local = () => finishRoadMesh(buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
-  }, obstacles, ground, terrain, areas, partitionDebug);
+  }, obstacles, ground, terrain, areas, partitionDebug));
   // Без воркера или после его ошибки — в главном потоке (новый воркер после ошибки падал бы так же — по кругу)
   if (typeof Worker === 'undefined' || workerFailed) return Promise.resolve(local());
   if (!worker) {
@@ -455,7 +428,7 @@ export class RoadsLayer implements CustomLayerInterface {
       g.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
       // Своя копия цветов: исходные (part.colors) нужны, чтобы снимать монохром и подсветку
       g.setAttribute('color', new THREE.BufferAttribute(part.colors.slice(), 3));
-      g.computeVertexNormals();
+      if (part.normals) g.setAttribute('normal', new THREE.BufferAttribute(part.normals, 3)); else g.computeVertexNormals();
       const mesh = new THREE.Mesh(g, material);
       // Дороги на земле — первыми: полупрозрачные тоннели ложатся поверх
       mesh.renderOrder = order === 2 ? -1 : order;
@@ -464,7 +437,7 @@ export class RoadsLayer implements CustomLayerInterface {
       this.meshes.push(mesh);
       this.scene.add(mesh);
       if (order === 0) {
-        const lines = new THREE.LineSegments(deckEdges(part.positions), EDGES);
+        const lines = new THREE.LineSegments(edgeGeometry(data.edges ?? new Float32Array(0)), EDGES);
         lines.frustumCulled = false;
         lines.renderOrder = 2;
         this.edges.push(lines);

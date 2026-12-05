@@ -53,6 +53,7 @@ export function setRoadCorridors(c: Float64Array, tris: Float64Array = new Float
   localStale = true;
   worker?.postMessage({ type: 'set', c, tris });
   version++;
+  notifyLevelling();
   return true;
 }
 
@@ -97,8 +98,31 @@ export async function roadDemTile(params: { url: string }, abort: AbortControlle
   if (!m) throw new Error(`road-dem url ${params.url}`);
   const [z, x, y] = [Number(m[2]), Number(m[3]), Number(m[4])];
   stats.served++;
+  const v = Number(/[?&]v=(\d+)/.exec(params.url)?.[1] ?? version), id = nextTile++;
+  inFlight.set(id, v);
+  notifyLevelling();
+  try { return await roadDemTileImpl(z, x, y, m[1], abort); } finally { inFlight.delete(id); notifyLevelling(); }
+}
+
+/**
+ * Тайлы рельефа в работе (номер запроса → версия коридоров): пока выравниваются тайлы текущей версии, дороги на
+ * рельефе ещё не видны (их закрывает невыровненная поверхность) — индикатор сборки дорог горит.
+ */
+const inFlight = new Map<number, number>();
+let nextTile = 1;
+let levellingListener: ((busy: boolean) => void) | undefined;
+let levellingBusy = false;
+function notifyLevelling() {
+  let busy = false;
+  if (corridors.length || areaTris.length) for (const v of inFlight.values()) if (v === version) { busy = true; break; }
+  if (busy !== levellingBusy) { levellingBusy = busy; levellingListener?.(busy); }
+}
+/** Слушатель «идёт выравнивание рельефа по дорогам текущей версии». */
+export function onRoadTerrainBusy(cb: (busy: boolean) => void) { levellingListener = cb; }
+
+async function roadDemTileImpl(z: number, x: number, y: number, source: string, abort: AbortController): Promise<{ data: ArrayBuffer }> {
   let t = performance.now();
-  const h = await demHeights(z, x, y, abort.signal, m[1]);
+  const h = await demHeights(z, x, y, abort.signal, source);
   recordMs('рельеф: высоты тайла (ожидание)', performance.now() - t);
   if (!h) throw new Error(`DEM нет тайла ${z}/${x}/${y}`);
   t = performance.now();

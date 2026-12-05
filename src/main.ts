@@ -85,7 +85,7 @@ import { gridKeyOfPoint, queryTileBuildings, tileFeatureIdsByTile, type TileBuil
 import { OverpassTiles, type TileSource } from './view/overpass-tiles';
 import { Dem, DEM_ATTRIBUTION as MAPTERHORN_ATTRIBUTION } from './view/dem';
 import { DEM_MAX_ZOOM, DEM_URL, demTileBlob, demUrl, setDemSource, demSourceId } from './view/dem-tiles';
-import { ROAD_DEM_PROTOCOL, roadDemTile, roadDemUrl, setRoadCorridors } from './view/road-terrain';
+import { onRoadTerrainBusy, ROAD_DEM_PROTOCOL, roadDemTile, roadDemUrl, setRoadCorridors } from './view/road-terrain';
 import mlcontour from 'maplibre-contour';
 import { convexHull } from './render/oriented-box';
 import { ContoursLayer } from './render/contours-layer';
@@ -1043,7 +1043,11 @@ function sessionKind(f: Feature3D): Feature3D {
   return kind === f.kind ? f : { ...f, kind };
 }
 const roadsIndicator = document.getElementById('roads-indicator')!;
-roadsLayer.onBusy = (busy) => { roadsIndicator.hidden = !busy; };
+// Индикатор — и пока рельеф выравнивается по новым дорогам: до этого дороги на рельефе не видны
+let roadsBuilding = false, roadsLevelling = false;
+const syncRoadsIndicator = () => { roadsIndicator.hidden = !roadsBuilding && !roadsLevelling; };
+roadsLayer.onBusy = (busy) => { roadsBuilding = busy; syncRoadsIndicator(); };
+onRoadTerrainBusy((busy) => { roadsLevelling = busy && roadsLayer.isEnabled; syncRoadsIndicator(); });
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
 // Коридоры поменялись — тайлы рельефа по новому адресу (с версией коридоров)
 roadsLayer.onCorridors = (c, tris) => {

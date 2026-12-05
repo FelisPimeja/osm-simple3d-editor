@@ -80,9 +80,25 @@ function inRing(pt: IPt, ring: IPath): boolean {
   }
   return inside;
 }
+/** Строго выпуклый треугольник или четырёхугольник (положительный), каждая вершина дальше eps от прямой через соседей. */
+function cleanConvex(p: IPath, eps: number): boolean {
+  const n = p.length;
+  if (n < 3 || n > 4) return false; // у 5+ вершин «звезда» тоже поворачивает в одну сторону
+  for (let i = 0; i < n; i++) {
+    const a = p[(i + n - 1) % n], b = p[i], c = p[(i + 1) % n];
+    const cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    const l = Math.hypot(c.x - a.x, c.y - a.y);
+    if (!(cross > 0) || cross / l <= eps) return false;
+  }
+  return true;
+}
 const fromPath = (p: IPath): [number, number][] => p.map((q) => [q.x / SCALE, q.y / SCALE] as [number, number]);
 
+/** Замер последней разбивки (мс): подготовка контуров и ячейки. */
+export const partitionStats = { prep: 0, cells: 0, fps: 0, quads: 0 };
 export function partition(fps: Footprint[]): OwnedPiece[] {
+  const t0 = performance.now();
+  partitionStats.fps = fps.length; partitionStats.quads = fps.filter((f) => f.shape.length === 1 && f.shape[0].length === 4).length;
   const cells = new Map<number, number[]>();
   const key = (gx: number, gy: number) => gx * 1_000_003 + gy;
   // Контур в целых координатах: внешнее кольцо положительное, дыры — отрицательные (заливка NonZero). Вырожденные
@@ -92,6 +108,9 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
     const rings = fp.shape.map((ring, i) => ({ p: dedupe(toPath(ring, i === 0)), outer: i === 0 }))
       .filter((r) => r.p.length >= 3 && area(r.p) !== 0);
     if (!rings[0]?.outer) return [];
+    // Большинство контуров — четырёхугольники лент: выпуклый без вершин ближе 1 см к прямой соседей упрощение и
+    // объединение не меняют — без двух вызовов Clipper на каждый (десятки тысяч на сеть)
+    if (rings.length === 1 && cleanConvex(rings[0].p, 10)) return [rings[0].p];
     return ops.union(ops.simplify(rings.map((r) => r.p), 10));
   });
   fps.forEach((fp, i) => {
@@ -104,6 +123,8 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
     }
   });
   const out: OwnedPiece[] = [];
+  const t1 = performance.now();
+  partitionStats.prep = Math.round(t1 - t0);
   for (const [k, list] of cells) {
     const gx = Math.round(k / 1_000_003), gy = k - gx * 1_000_003;
     const a0 = gx * CELL_M * SCALE, b0 = gy * CELL_M * SCALE, a1 = a0 + CELL_M * SCALE, b1 = b0 + CELL_M * SCALE;
@@ -153,5 +174,6 @@ export function partition(fps: Footprint[]): OwnedPiece[] {
       for (const ps of groupsOut) taken.push({ ps, box: boxOf([ps[0]]) });
     }
   }
+  partitionStats.cells = Math.round(performance.now() - t1);
   return out;
 }

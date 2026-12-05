@@ -411,6 +411,11 @@ export class RoadsLayer implements CustomLayerInterface {
     const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
     void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas, partitionDebug).then((data) => {
       if (!data) return; // устарело в очереди воркера — сборку ждёт следующее задание
+      if (import.meta.env.DEV) {
+        // Контрольная сумма сборки — сверять геометрию при оптимизациях
+        const sum = (a: ArrayLike<number>) => { let t = 0; for (let i = 0; i < a.length; i++) t += a[i] * ((i % 7) + 1); return a.length + ':' + t.toFixed(0); };
+        (globalThis as unknown as { roadSum: unknown }).roadSum = [data.solid, data.glass, data.ground].map((p) => sum(p.positions)).concat(sum(data.corridors), sum(data.areaTris), sum(data.edges!));
+      }
       recordMs('дороги: ответ воркера', performance.now() - started, `${ways.length} путей${this.signature !== signature ? ', устарела' : ''}`);
       const apply = () => {
         if (!this.enabled) return this.onBusy?.(false);

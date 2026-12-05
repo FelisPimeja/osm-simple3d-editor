@@ -3,7 +3,7 @@
 import { buildRoadMesh, finishRoadMesh, roadStages, type Obstacle, type TerrainGrid } from './road-geometry';
 import type { LonLat } from '../osm/model';
 import type { RoadArea, RoadWay } from '../osm/roads';
-import { setPolyOps } from './road-partition';
+import { partitionStats, setPolyOps } from './road-partition';
 import { wasmPolyOps, type Clipper2Wasm } from './poly-ops-wasm';
 
 /** ox, oy — начало локальной системы в координатах Меркатора, m — метр в них. */
@@ -41,7 +41,7 @@ function run(job: Job) {
   const mesh = buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug);
   const t1 = performance.now();
   const data = finishRoadMesh(mesh);
-  const stages = { ...roadStages, 'нормали и рёбра': Math.round(performance.now() - t1) };
+  const stages = { ...roadStages, 'нормали и рёбра': Math.round(performance.now() - t1), разбивка: { ...partitionStats } };
   const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer, p.normals!.buffer]), data.edges!.buffer, data.corridors.buffer, data.areaTris.buffer, data.axes.buffer];
   self.postMessage({ id, data, ms: performance.now() - t0, stages }, buffers);
 }

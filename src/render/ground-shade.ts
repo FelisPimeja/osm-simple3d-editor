@@ -31,13 +31,29 @@ export const GLASS_SHADOW = 0.2;
 
 /** Вершина тени — четвёрка (x, y, z, d): z — земля, d = −1 − (насколько вершина отнесена от своей точки объекта, в долях полной длины его тени) — для градиента. */
 const STRIDE = 4;
+/**
+ * Бюджет кадра на пересборку теней, мс: после пачки тайлов DEM отметки меняются у всех групп разом, и пересчёт теней
+ * всех тайлов в одном кадре давал фризы на сотни мс. Сверх бюджета — прежние тени (или пока никаких), остальное —
+ * в следующих кадрах (deferred — слой просит ещё кадр).
+ */
+const SHADE_BUDGET_MS = 8;
+export const shadeBudget = { until: Infinity, deferred: false };
+export function startShadeBudget() { shadeBudget.until = performance.now() + SHADE_BUDGET_MS; shadeBudget.deferred = false; }
+export const overShadeBudget = () => performance.now() > shadeBudget.until;
+
+const EMPTY_PART = new Float32Array(0);
 const cache = new WeakMap<Float32Array, { key: string; part: Float32Array }>();
 
-export function shadePart(s: ShadeSource): Float32Array {
+/** stale — разрешить прежнюю тень здания (другие отметки рельефа), если пересчёт сейчас не по бюджету; staleUsed — взяли её. */
+export function shadePart(s: ShadeSource, stale?: () => boolean, staleUsed?: () => void): Float32Array {
   const key = `${s.vertices}|${s.height ? s.ground ?? 0 : '-'}|${s.glass?.join(';') ?? ''}|${s.shape?.key ?? ''}`;
   const glassAt = (vi: number) => !!s.glass?.some(([a, b]) => vi >= a && vi < b);
   const hit = cache.get(s.positions);
   if (hit?.key === key) return hit.part;
+  // Сменились только отметки рельефа — прежняя тень почти верна, досчитаем позже
+  if (hit && stale && hit.key.split('|')[0] === key.split('|')[0] && hit.key.split('|').slice(2).join('|') === key.split('|').slice(2).join('|') && stale()) { staleUsed?.(); return hit.part; }
+  // Новый объект сверх бюджета — пока без тени
+  if (!hit && stale?.()) { staleUsed?.(); return EMPTY_PART; }
   // Отметки в одной точке нужны многим вершинам (стены делят их) — запоминаем по точке (до мм)
   const memo = new Map<string, number>();
   const h = !s.height ? () => 0 : (x: number, y: number) => {
@@ -211,19 +227,41 @@ export function distToHull(h: Hull, x: number, y: number): number {
 }
 
 /** Геометрия затенения группы: части зданий (из кеша) одним буфером; position — (x, y, z), d — отдельно. */
-export function buildShade(sources: ShadeSource[]): THREE.BufferGeometry | undefined {
+/** Тень группы одним массивом (x, y, z, d на вершину); used — взяли хоть одну прежнюю тень (см. buildShade). */
+export function buildShadeArray(sources: ShadeSource[], stale?: () => boolean): { all: Float32Array; stale: boolean } | undefined {
   shareShapes(sources);
-  const parts = sources.map((s) => shadePart(s));
+  let used = false;
+  // Хотя бы один пересчёт за сборку — даже сверх бюджета: иначе, если бюджет кадра уже съеден, тень не досчитается никогда
+  let forced = !stale;
+  const allowStale = stale && (() => { if (!forced) { forced = true; return false; } return stale(); });
+  const parts = sources.map((s) => shadePart(s, allowStale, () => { used = true; }));
   let total = 0;
   for (const p of parts) total += p.length;
   if (!total) return;
   const all = new Float32Array(total);
   let at = 0;
   for (const p of parts) { all.set(p, at); at += p.length; }
+  return { all, stale: used };
+}
+
+/** Геометрия тени из массива buildShadeArray. */
+export function shadeGeometry(all: Float32Array): THREE.BufferGeometry {
   const buf = new THREE.InterleavedBuffer(all, STRIDE);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.InterleavedBufferAttribute(buf, 3, 0));
   geo.setAttribute('d', new THREE.InterleavedBufferAttribute(buf, 1, 3));
+  return geo;
+}
+
+/**
+ * Тень группы. stale — можно ли сейчас взять прежнюю тень здания вместо пересчёта (бюджет кадра); если взяли хоть
+ * одну, geometry.userData.stale = true — вызывающий пересоберёт группу позже.
+ */
+export function buildShade(sources: ShadeSource[], stale?: () => boolean): THREE.BufferGeometry | undefined {
+  const r = buildShadeArray(sources, stale);
+  if (!r) return;
+  const geo = shadeGeometry(r.all);
+  geo.userData.stale = r.stale;
   return geo;
 }
 

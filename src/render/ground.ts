@@ -6,7 +6,16 @@ export const ground = {
   on: false,
   rev: 0,
   at: (_p: [number, number]): number => 0,
+  /** Тайлы DEM в рамке Меркатора (см. Dem.tilesIn) — для расчётов в воркерах; epoch — смена источника высот. */
+  tilesIn: (_x0: number, _y0: number, _x1: number, _y1: number): { key: string; data: Float32Array }[] => [],
+  epoch: 0,
 };
+
+/** Источник тайлов DEM для воркеров (main — из Dem). */
+export function setGroundTiles(tilesIn: typeof ground.tilesIn, epoch: number) {
+  ground.tilesIn = tilesIn;
+  ground.epoch = epoch;
+}
 
 export function setGroundSampler(at: ((p: [number, number]) => number) | undefined, rev: number) {
   ground.on = !!at;

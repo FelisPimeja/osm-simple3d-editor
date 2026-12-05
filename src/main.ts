@@ -90,7 +90,7 @@ import mlcontour from 'maplibre-contour';
 import { convexHull } from './render/oriented-box';
 import { ContoursLayer } from './render/contours-layer';
 import type { ContourTileJob, ContourTileResult } from './render/contour-tiles-worker';
-import { ground, setGroundSampler } from './render/ground';
+import { ground, setGroundSampler, setGroundTiles } from './render/ground';
 import { CursorOrbit, ORBIT_EVENT } from './view/orbit';
 import { PushTool, type PushTarget } from './edit/push-tool';
 import { pushHeightTags, lockedPushUnits, isFreshFlat, roofHeightTags, levelsNote, heightSplitTags } from './edit/push-height';
@@ -258,6 +258,26 @@ const map = new maplibregl.Map({
   // Атрибуция всегда компактная (ⓘ раскрывает полный список); короткая ссылка на OSM видна всегда — ниже
   attributionControl: { compact: true },
 });
+
+/**
+ * Жест камеры (зум колёсиком, вращение, перетаскивание): тяжёлые пересборки по новым данным (дороги, ограждения,
+ * значки планов, перекрытия, крыши, отметки рельефа) — сотни мс в главном потоке; посреди жеста они давали «ступеньки»
+ * и паузу перед зумом. Ждут, пока карта не встанет и не пройдёт GESTURE_QUIET_MS без ввода (жест часто продолжают).
+ */
+const GESTURE_QUIET_MS = 350;
+let lastGestureInput = 0;
+for (const ev of ['wheel', 'pointerdown', 'pointermove', 'touchstart', 'touchmove'] as const)
+  map.getCanvasContainer().addEventListener(ev, (e) => { if (ev !== 'pointermove' || (e as PointerEvent).buttons) lastGestureInput = performance.now(); }, { capture: true, passive: true });
+map.on('move', () => { lastGestureInput = performance.now(); });
+const gestureActive = () => map.isMoving() || performance.now() - lastGestureInput < GESTURE_QUIET_MS;
+/** Выполнить fn, когда жест закончился (сразу, если его нет). */
+function afterGesture(fn: () => void) {
+  const wait = () => {
+    if (gestureActive()) { setTimeout(wait, Math.max(50, lastGestureInput + GESTURE_QUIET_MS - performance.now())); return; }
+    fn();
+  };
+  wait();
+}
 {
   // MapLibre при загрузке раскрывает компактную атрибуцию сам — сворачиваем: она спорила со строкой состояния
   // Раскрытой она бывает только по клику на ⓘ
@@ -1846,7 +1866,8 @@ if (touchDevice) setInterval(probeFrameRate, 20_000);
 
 // Рельеф (эксперимент): terrain MapLibre из тайлов Mapterhorn и отметки объектов сцены по тем же тайлам.
 // Только на карте: в режиме здания рельеф снимается (инструменты работают на плоской земле)
-const dem = new Dem(() => { if (dem.active) { setGroundSampler((p) => dem.at(p), dem.revision); refreshGround(); } });
+let demWaiting = false;
+const dem = new Dem(() => { if (demWaiting) return; demWaiting = true; afterGesture(() => { demWaiting = false; if (dem.active) { setGroundSampler((p) => dem.at(p), dem.revision); setGroundTiles((a, b, c, d) => dem.tilesIn(a, b, c, d), dem.epoch); refreshGround(); } }); });
 const DEM_SOURCE = 'terrain-dem';
 let terrainShown = false;
 function syncTerrain() {
@@ -1858,6 +1879,7 @@ function syncTerrain() {
     if (!map.getSource(DEM_SOURCE)) map.addSource(DEM_SOURCE, { type: 'raster-dem', tiles: [roadDemUrl()], tileSize: 512, encoding: 'terrarium', maxzoom: DEM_MAX_ZOOM, attribution: demAttribution() });
     map.setTerrain({ source: DEM_SOURCE, exaggeration: 1 });
     setGroundSampler((p) => dem.at(p), dem.revision);
+    setGroundTiles((a, b, c, d) => dem.tilesIn(a, b, c, d), dem.epoch);
   } else {
     map.setTerrain(null);
     setGroundSampler(undefined, dem.revision);
@@ -1887,7 +1909,7 @@ function switchDem(id: string) {
     if (contours) showContours();
     contours3d.reload();
   }
-  if (dem.active) { setGroundSampler((p) => dem.at(p), dem.revision); refreshGround(); }
+  if (dem.active) { setGroundSampler((p) => dem.at(p), dem.revision); setGroundTiles((a, b, c, d) => dem.tilesIn(a, b, c, d), dem.epoch); refreshGround(); }
 }
 const demSelect = document.getElementById('dem-source') as HTMLSelectElement;
 function syncDemSelect() {
@@ -2836,14 +2858,14 @@ function scheduleModels() {
 
 function scheduleBarriers() {
   if (!barriersLayer.isEnabled || barriersTimer) return;
-  barriersTimer = setTimeout(() => { barriersTimer = undefined; barriersLayer.setBarriers(shownBarriers()); syncBarrierSelection(); }, 300);
+  barriersTimer = setTimeout(() => afterGesture(() => { barriersTimer = undefined; barriersLayer.setBarriers(shownBarriers()); syncBarrierSelection(); }), 300);
 }
 
 /** Мосты и развязки — по дорогам показанных тайлов; пересборка не чаще раза в 300 мс. */
 let roadsTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRoads() {
   if (!roadsLayer.isEnabled || roadsTimer) return;
-  roadsTimer = setTimeout(() => {
+  roadsTimer = setTimeout(() => afterGesture(() => {
     roadsTimer = undefined;
     // Здания — для подъёма мостов над крышами (контур с частями не рисуется — берём части)
     const obstacles = timed('дороги: препятствия', () => overpass.allFeatures()
@@ -2857,7 +2879,7 @@ function scheduleRoads() {
     const roads = timed('дороги: сбор путей тайлов', () => overpass.roads());
     const areas = timed('дороги: сбор площадей', () => overpass.roadAreas());
     timed('дороги: setRoads (главный поток)', () => roadsLayer.setRoads(roads, obstacles, areas));
-  }, 300);
+  }), 300);
 }
 applyGraphics();
 
@@ -12049,7 +12071,9 @@ function scheduleIndoorBadges() {
       timed('значки планов', updateIndoorBadges);
       badgeCost = performance.now() - t;
     };
-    if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 1000 }); else run();
+    // Простой браузера бывает и посреди жеста (а по timeout — тем более): запуск — только после него
+    const go = () => afterGesture(run);
+    if ('requestIdleCallback' in window) requestIdleCallback(go, { timeout: 1000 }); else go();
   }, delay);
 }
 
@@ -19904,7 +19928,7 @@ function runSlabQueue() {
   idle(() => {
     slabIdle = false;
     // Пока тайлы догружаются, ревизия меняется на каждый — считать будем после
-    if (!overpass.settled()) { setTimeout(runSlabQueue, 1000); return; }
+    if (!overpass.settled() || gestureActive()) { setTimeout(runSlabQueue, 1000); return; }
     const key = slabQueue.values().next().value!;
     slabQueue.delete(key);
     const g = groupOf(key);
@@ -21425,9 +21449,13 @@ bindOtherTags(infoEl,
   });
 
 // Скелеты для сложных крыш считаются в воркере; досчитанные — пересобираем ждавшие здания
+let skeletonsWaiting = false;
 onSkeletons(() => {
-  timed('пересборка зданий со скелетами', () => {
-    overpassLayer.rebuildPending();
+  if (skeletonsWaiting) return;
+  skeletonsWaiting = true;
+  afterGesture(() => {
+    skeletonsWaiting = false;
+    timed('пересборка зданий со скелетами', () => overpassLayer.rebuildPending());
   });
 });
 

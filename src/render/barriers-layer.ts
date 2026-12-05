@@ -1,9 +1,10 @@
 import { ground } from './ground';
 import * as THREE from 'three';
+import { shadeInWorker, shadeWorkerAvailable } from './shade-worker-client';
 import { lit } from './look';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
-import { buildShade, SHADE_MATERIAL, type ShadeCasters } from './ground-shade';
+import { buildShade, shadeGeometry, SHADE_MATERIAL, type ShadeCasters } from './ground-shade';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { MercatorCoordinate, type Map as MlMap } from 'maplibre-gl';
 import { barrierShape, gateColour, gateWidth, type BarrierGate, type BarrierWay } from '../osm/barriers';
@@ -159,6 +160,25 @@ export class BarriersLayer {
   shadeDraped(): THREE.Mesh | undefined {
     const d = this.drape;
     if (!d || !d.positions.length) return;
+    // В воркере (все ограждения разом — сотни мс): пока считается — без тени (или с прежней, до смены набора)
+    if (!d.mesh && shadeWorkerAvailable()) {
+      if (!d.job) {
+        const p = d.positions;
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (let i = 0; i < p.length; i += 3) { x0 = Math.min(x0, p[i]); x1 = Math.max(x1, p[i]); y0 = Math.min(y0, p[i + 1]); y1 = Math.max(y1, p[i + 1]); }
+        d.job = true;
+        void shadeInWorker(this.origin.x, this.origin.y, this.metre, [x0, y0, x1, y1], [{ positions: p, vertices: p.length / 3 }]).then((all) => {
+          if (this.drape !== d) return; // набор ограждений сменился
+          d.job = false;
+          if (!all) return; // воркер упал — следующий кадр построит здесь
+          if (all.length) { d.mesh = new THREE.Mesh(shadeGeometry(all), SHADE_MATERIAL); d.mesh.frustumCulled = false; }
+          this.prevShade?.mesh.geometry.dispose(); this.prevShade = undefined;
+          this.map?.triggerRepaint();
+        });
+      }
+      if (this.prevShade) { this.prevShade.mesh.userData.model = this.prevShade.model; return this.prevShade.mesh; }
+      return;
+    }
     if (!d.mesh) {
       const geo = buildShade([{ positions: d.positions, vertices: d.positions.length / 3, height: d.height, ground: d.rev }]);
       if (!geo) return;
@@ -168,7 +188,9 @@ export class BarriersLayer {
     d.mesh.userData.model = this.model;
     return d.mesh;
   }
-  private drape?: { positions: Float32Array; height: (x: number, y: number) => number; rev: number; mesh?: THREE.Mesh };
+  /** Тень прежнего набора ограждений со своей матрицей — пока новая считается. */
+  private prevShade?: { mesh: THREE.Mesh; model: THREE.Matrix4 };
+  private drape?: { positions: Float32Array; height: (x: number, y: number) => number; rev: number; mesh?: THREE.Mesh; job?: boolean };
 
   draw(renderer: THREE.WebGLRenderer, main: THREE.Matrix4, plain: THREE.Matrix4): number {
     if (!this.enabled || (!this.meshes.length && !this.openingMesh && !this.gateDots.length) || this.hidden()) return 0;
@@ -491,11 +513,14 @@ export class BarriersLayer {
 
   clear() {
     this.clearMeshes();
+    this.prevShade?.mesh.geometry.dispose(); this.prevShade = undefined;
     this.signature = '';
   }
 
   private clearMeshes() {
-    this.drape?.mesh?.geometry.dispose(); this.drape = undefined;
+    // Тень прежнего набора — до прихода новой из воркера (после каждой пачки DEM набор пересобирается: тень мигала бы)
+    if (this.drape?.mesh) { this.prevShade?.mesh.geometry.dispose(); this.prevShade = { mesh: this.drape.mesh, model: this.model }; }
+    this.drape = undefined;
     for (const mesh of this.meshes) { mesh.geometry.dispose(); this.scene.remove(mesh); }
     if (this.ghostMesh) { this.ghostMesh.geometry.dispose(); this.scene.remove(this.ghostMesh); this.ghostMesh = undefined; }
     if (this.ghostAxis) { this.ghostAxis.geometry.dispose(); this.scene.remove(this.ghostAxis); this.ghostAxis = undefined; }

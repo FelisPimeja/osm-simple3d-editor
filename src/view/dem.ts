@@ -33,10 +33,29 @@ export class Dem {
     this.revision++;
   }
 
+  /** Растёт при смене источника высот: копии тайлов в воркерах устарели. */
+  epoch = 0;
+
   /** Сменился источник высот: забыть тайлы. */
   reset() {
     this.tiles.clear();
     this.revision++;
+    this.epoch++;
+  }
+
+  /**
+   * Пришедшие тайлы выборки (z DEM_ZOOM), задевающие рамку в координатах Меркатора [0..1] — для воркеров (тени):
+   * ключ «x/y» и высоты 512×512. Ещё не пришедшие — не запрашиваются и не входят (их отметка там — 0, как в at).
+   */
+  tilesIn(x0: number, y0: number, x1: number, y1: number): { key: string; data: Float32Array }[] {
+    if (!this.enabled) return [];
+    const n = 2 ** DEM_ZOOM, out: { key: string; data: Float32Array }[] = [];
+    for (let ty = Math.max(0, Math.floor(y0 * n)); ty <= Math.min(n - 1, Math.floor(y1 * n)); ty++)
+      for (let tx = Math.floor(x0 * n); tx <= Math.floor(x1 * n); tx++) {
+        const t = this.tiles.get(`${((tx % n) + n) % n}/${ty}`);
+        if (t instanceof Float32Array) out.push({ key: `${tx}/${ty}`, data: t });
+      }
+    return out;
   }
 
   /** Отметка точки, м над уровнем моря (билинейно); тайла ещё нет или рельеф выключен — 0 (тайл запрашивается). */

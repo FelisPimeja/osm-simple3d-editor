@@ -393,10 +393,15 @@ export class RoadsLayer implements CustomLayerInterface {
     this.onBusy?.(true);
     const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
     void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas, partitionDebug).then((data) => {
-      if (!this.enabled) return this.onBusy?.(false);
-      if (this.signature !== signature) return; // за это время набор путей сменился — ждём новую сборку
-      timed('дороги: сборка (воркер)', () => this.install(ways, areas, data, origin, m, !!terrain), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
-      this.onBusy?.(false);
+      const apply = () => {
+        if (!this.enabled) return this.onBusy?.(false);
+        if (this.signature !== signature) return; // за это время набор путей сменился — ждём новую сборку
+        // Посреди жеста камеры — после него: установка (меши, коридоры рельефа) — десятки и сотни мс в кадре
+        if (this.map?.isMoving()) { this.map.once('moveend', () => setTimeout(apply, 350)); return; }
+        timed('дороги: сборка (воркер)', () => this.install(ways, areas, data, origin, m, !!terrain), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
+        this.onBusy?.(false);
+      };
+      apply();
     });
   }
 

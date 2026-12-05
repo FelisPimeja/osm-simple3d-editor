@@ -163,7 +163,7 @@ body:not(.mobile) #toolbars::-webkit-scrollbar { display: none; }
 #statusbar:not(:has(#status:not(:empty), #op-indicator:not([hidden]), #model-indicator:not([hidden]), #roads-indicator:not([hidden]), #loading-card:not([hidden]))) { display: none; }
 /* Индикатор загрузки и подробный статус — каждый на своей строке. */
 .statusbar-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 100%; }
-.statusbar-row:not(:has(#status:not(:empty), #op-indicator:not([hidden]), #model-indicator:not([hidden]))) { display: none; }
+.statusbar-row:not(:has(#status:not(:empty), #op-indicator:not([hidden]), #model-indicator:not([hidden]), #roads-indicator:not([hidden]))) { display: none; }
 #status { margin: 0; color: #444; text-align: left; }
 #status:empty { display: none; }
 #status a, #status button { pointer-events: auto; }

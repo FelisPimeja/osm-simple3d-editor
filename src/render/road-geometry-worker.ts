@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** Web Worker сборки мостов и тоннелей: на плотной развязке это сотни миллисекунд — не в главном потоке. */
-import { buildRoadMesh, finishRoadMesh, type Obstacle, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, finishRoadMesh, roadStages, type Obstacle, type TerrainGrid } from './road-geometry';
 import type { LonLat } from '../osm/model';
 import type { RoadArea, RoadWay } from '../osm/roads';
 import { setPolyOps } from './road-partition';
@@ -22,7 +22,12 @@ const ready: Promise<unknown> = Promise.all([import('clipper2-wasm/dist/es/clipp
 /** Задания — по очереди (каждое ждёт предыдущее и загрузку wasm). */
 let queue = ready;
 
-self.onmessage = (e: MessageEvent<Job>) => { queue = queue.then(() => run(e.data)); };
+/** Последнее пришедшее задание: более раннее, ещё не начатое, устарело (набор путей сменился) — не считаем. */
+let latest = 0;
+self.onmessage = (e: MessageEvent<Job>) => {
+  latest = Math.max(latest, e.data.id);
+  queue = queue.then(() => (e.data.id < latest ? self.postMessage({ id: e.data.id, skipped: true }) : run(e.data)));
+};
 
 function run(job: Job) {
   const { id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug } = job;
@@ -32,7 +37,11 @@ function run(job: Job) {
     const y = (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI) / 360))) / 360;
     return [(x - ox) / m, -(y - oy) / m];
   };
-  const data = finishRoadMesh(buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug));
+  const t0 = performance.now();
+  const mesh = buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug);
+  const t1 = performance.now();
+  const data = finishRoadMesh(mesh);
+  const stages = { ...roadStages, 'нормали и рёбра': Math.round(performance.now() - t1) };
   const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer, p.normals!.buffer]), data.edges!.buffer, data.corridors.buffer, data.areaTris.buffer, data.axes.buffer];
-  self.postMessage({ id, data }, buffers);
+  self.postMessage({ id, data, ms: performance.now() - t0, stages }, buffers);
 }

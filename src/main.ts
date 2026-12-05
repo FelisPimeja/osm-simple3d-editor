@@ -113,7 +113,7 @@ import { suggestComment, isIndoorChange, commentBuildingName } from './edit/chan
 import { EditSession, type ObjectEdit, type SessionSnapshot, type Tagged, type TagChange } from './edit/session';
 import { Autosave, type SavedEdits } from './edit/autosave';
 import { onSkeletons } from './render/skeleton';
-import { recordMs, timed } from './perf';
+import { perfMark, recordMs, timed } from './perf';
 import { JOSM_URL, josmApi, josmLayer, josmMode, josmPlugin, josmStatus, josmUndo, josmUnderlayHistory, josmUnderlayStep, watchJosmUnderlays, minElementId, refreshJosmStatus, sendJosmSelection, watchJosmSelection, type JosmChange, pollJosmLayer, writeJosmParam, type JosmLayer } from './osm/josm';
 import { deprecations, idFieldLabel, idOptions, loadDeprecated, loadPresets, matchPreset, type PresetGeometry } from './osm/presets';
 import { bindTagForms, setRingOf, colourField, COLOUR_TEXT, renderValueCombo, renderMultiTagForm, renderTagForm, setDateFields, type InheritSource } from './edit/tag-form';
@@ -1045,7 +1045,11 @@ function sessionKind(f: Feature3D): Feature3D {
 const roadsIndicator = document.getElementById('roads-indicator')!;
 // Индикатор — и пока рельеф выравнивается по новым дорогам: до этого дороги на рельефе не видны
 let roadsBuilding = false, roadsLevelling = false;
-const syncRoadsIndicator = () => { roadsIndicator.hidden = !roadsBuilding && !roadsLevelling; };
+const syncRoadsIndicator = () => {
+  const hidden = !roadsBuilding && !roadsLevelling;
+  if (hidden !== roadsIndicator.hidden) perfMark(`дороги: индикатор ${hidden ? 'выкл' : 'вкл'}`);
+  roadsIndicator.hidden = hidden;
+};
 roadsLayer.onBusy = (busy) => { roadsBuilding = busy; syncRoadsIndicator(); };
 onRoadTerrainBusy((busy) => { roadsLevelling = busy && roadsLayer.isEnabled; syncRoadsIndicator(); });
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
@@ -1872,6 +1876,7 @@ if (touchDevice) setInterval(probeFrameRate, 20_000);
 // Только на карте: в режиме здания рельеф снимается (инструменты работают на плоской земле)
 let demWaiting = false;
 const dem = new Dem(() => { if (demWaiting) return; demWaiting = true; afterGesture(() => { demWaiting = false; if (dem.active) { setGroundSampler((p) => dem.at(p), dem.revision); setGroundTiles((a, b, c, d) => dem.tilesIn(a, b, c, d), dem.epoch); refreshGround(); } }); });
+ground.coverage = (x0, y0, x1, y1) => dem.coverage(x0, y0, x1, y1);
 const DEM_SOURCE = 'terrain-dem';
 let terrainShown = false;
 function syncTerrain() {
@@ -2869,6 +2874,7 @@ function scheduleBarriers() {
 let roadsTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRoads() {
   if (!roadsLayer.isEnabled || roadsTimer) return;
+  perfMark('дороги: запрошена пересборка');
   roadsTimer = setTimeout(() => afterGesture(() => {
     roadsTimer = undefined;
     // Здания — для подъёма мостов над крышами (контур с частями не рисуется — берём части)

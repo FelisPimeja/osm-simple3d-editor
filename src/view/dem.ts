@@ -58,6 +58,20 @@ export class Dem {
     return out;
   }
 
+  /** Тайлы выборки в рамке Меркатора: сколько ещё грузится (недостающие запрашиваются) и ключ пришедших. */
+  coverage(x0: number, y0: number, x1: number, y1: number): { pending: number; key: string } {
+    if (!this.enabled) return { pending: 0, key: '' };
+    const n = 2 ** DEM_ZOOM, keys: string[] = [];
+    let pending = 0;
+    for (let ty = Math.max(0, Math.floor(y0 * n)); ty <= Math.min(n - 1, Math.floor(y1 * n)); ty++)
+      for (let tx = Math.floor(x0 * n); tx <= Math.floor(x1 * n); tx++) {
+        const t = this.tile(tx, ty);
+        if (t === 'loading') pending++;
+        else keys.push(`${tx}/${ty}${t === 'failed' ? '!' : ''}`);
+      }
+    return { pending, key: `${this.epoch}#${keys.join(',')}` };
+  }
+
   /** Отметка точки, м над уровнем моря (билинейно); тайла ещё нет или рельеф выключен — 0 (тайл запрашивается). */
   at(p: LonLat): number {
     return this.sample(p) ?? 0;

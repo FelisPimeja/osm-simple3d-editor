@@ -3,7 +3,7 @@ import { lit, toneMapping } from './look';
 import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MlMap } from 'maplibre-gl';
 import type { LonLat } from '../osm/model';
 import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWay } from '../osm/roads';
-import { timed } from '../perf';
+import { perfMark, recordMs, timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
 import { buildRoadMesh, finishRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
@@ -78,12 +78,12 @@ let worker: Worker | undefined;
 /** Воркер упал (не загрузился его модуль и т. п.) — больше его не создаём. */
 let workerFailed = false;
 let nextJob = 1;
-const jobs = new Map<number, (data: RoadMeshData) => void>();
+const jobs = new Map<number, (data: RoadMeshData | undefined) => void>();
 /** Как пересобрать задание без разбиения поверхности (если воркер завис). */
 const retries = new Map<number, () => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
-function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number): Promise<RoadMeshData> {
+function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number): Promise<RoadMeshData | undefined> {
   const local = () => finishRoadMesh(buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
@@ -92,7 +92,9 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
   if (typeof Worker === 'undefined' || workerFailed) return Promise.resolve(local());
   if (!worker) {
     worker = new Worker(new URL('./road-geometry-worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent<{ id: number; data: RoadMeshData }>) => {
+    worker.onmessage = (e: MessageEvent<{ id: number; data?: RoadMeshData; ms?: number; stages?: Record<string, number>; skipped?: boolean }>) => {
+      // skipped — задание устарело до начала (за ним уже новое): ответа-сборки нет
+      if (!e.data.skipped) recordMs('дороги: сборка в воркере', e.data.ms!, JSON.stringify(e.data.stages));
       jobs.get(e.data.id)?.(e.data.data);
       jobs.delete(e.data.id);
     };
@@ -380,8 +382,23 @@ export class RoadsLayer implements CustomLayerInterface {
     // osm3d.roadPartition = '0' — прежняя сборка наложением лент и площадей
     let partitionDebug = 1;
     try { if (localStorage.getItem('osm3d.roadPartition') === '0') partitionDebug = 0; } catch { /* без хранилища */ }
-    const signature = `${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainGround.on ? terrainGround.rev : '-'}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
+    // Рельеф: ждём тайлы DEM под дорогами (иначе сборка по нулям, и через секунду — заново); пересборка — только при
+    // смене тайлов под дорогами, а не любого пришедшего на экран
+    let terrainKey = '-';
+    if (terrainGround.on) {
+      let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+      for (const r of ways) for (const [x, y] of r.coords) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+      const sw = MercatorCoordinate.fromLngLat({ lng: w, lat: s }), ne = MercatorCoordinate.fromLngLat({ lng: e, lat: n });
+      const cov = terrainGround.coverage(sw.x, ne.y, ne.x, sw.y);
+      if (cov.pending) { if (ways.length) this.onBusy?.(true); return; } // придут — Dem.onLoad → новая выборка → setRoads
+      terrainKey = cov.key;
+    }
+    const signature = `${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
     if (signature === this.signature) return;
+    if (import.meta.env.DEV) {
+      const [o, n] = [this.signature.split(':'), signature.split(':')];
+      perfMark('дороги: новая сборка', ['вид', 'рельеф', 'препятствия', 'пути'].filter((_, i) => o[i] !== n[i]).join(', ') + ` (препятствий ${n[2]}, рельеф ${n[1]})`);
+    }
     this.signature = signature;
     if (!ways.length) { this.clearMeshes(); this.onBusy?.(false); this.onBuilt?.(); return; }
     let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
@@ -393,6 +410,8 @@ export class RoadsLayer implements CustomLayerInterface {
     this.onBusy?.(true);
     const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
     void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas, partitionDebug).then((data) => {
+      if (!data) return; // устарело в очереди воркера — сборку ждёт следующее задание
+      recordMs('дороги: ответ воркера', performance.now() - started, `${ways.length} путей${this.signature !== signature ? ', устарела' : ''}`);
       const apply = () => {
         if (!this.enabled) return this.onBusy?.(false);
         if (this.signature !== signature) return; // за это время набор путей сменился — ждём новую сборку

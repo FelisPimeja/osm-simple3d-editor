@@ -25,8 +25,16 @@ const QUIET_MS = 3000;
 
 /** Последние операции (конец, длительность, имя) — чтобы приписать зависание. */
 const recent: [number, number, string][] = [];
+/** Лента событий (в dev — window.perfLog): время от открытия, мс, имя, длительность, подпись. */
+const timeline: [number, string, number, string?][] = [];
+/** Отметка на ленте (без длительности): смена состояния, например индикатора. */
+export function perfMark(label: string, detail?: string) {
+  if (ENABLED) timeline.push([Math.round(performance.now()), label, 0, detail]);
+}
 function record(label: string, ms: number, detail?: string | (() => string)) {
   lastActivity = performance.now();
+  if (ms >= 5 || label.startsWith('дороги')) timeline.push([Math.round(lastActivity), label, Math.round(ms), typeof detail === 'string' ? detail : undefined]);
+  if (timeline.length > 5000) timeline.splice(0, 1000);
   recent.push([lastActivity, ms, label]);
   if (recent.length > 400) recent.splice(0, 200);
   // Тишину считаем только с первой сборки зданий: до неё грузятся стиль карты, шрифты, база и ответы API
@@ -107,5 +115,5 @@ if (ENABLED) {
       }
     }).observe({ type: 'longtask', buffered: true });
   } catch { /* браузер не поддерживает */ }
-  Object.assign(window, { perfReport, perfReset });
+  Object.assign(window, { perfReport, perfReset, perfLog: timeline });
 }

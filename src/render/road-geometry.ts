@@ -419,8 +419,18 @@ const AREA_SNAP_M = 6;
  * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
  * плоские ленты по ширине (width → lanes → класс), стыки в узлах — miter, на перекрёстках — заплатка.
  */
+/** Время стадий последней сборки (в воркере — для замеров), мс. */
+export const roadStages: Record<string, number> = {};
+let stageName = '', stageAt = 0;
+function roadStage(next: string) {
+  const t = performance.now();
+  if (stageName) roadStages[stageName] = Math.round((roadStages[stageName] ?? 0) + t - stageAt);
+  stageName = next; stageAt = t;
+}
 export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionMode = 0): RoadMeshData {
   /** Разбивка поверхности: 0 — нет, 1 — настоящие цвета, 2 — цвет по владельцу (отладка). */
+  for (const k in roadStages) delete roadStages[k];
+  roadStage('граф');
   const partitionDebug = partitionMode > 0;
   // --- Граф: узлы OSM общие для путей, промежуточные точки сгущения — свои у каждого отрезка
   const xs: number[] = [], ys: number[] = [];
@@ -450,6 +460,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       edges.push({ a: prev, b, way: wi });
     }
   });
+  roadStage('поперечники и рельеф');
   const n = xs.length;
   const other0 = (e: Edge, v: number) => (e.a === v ? e.b : e.a);
   const len0 = (e: Edge) => Math.hypot(xs[e.b] - xs[e.a], ys[e.b] - ys[e.a]);
@@ -549,6 +560,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   }
 
 
+  roadStage('высоты мостов');
   const other = (e: Edge, v: number) => (e.a === v ? e.b : e.a);
   const len = (e: Edge) => Math.hypot(xs[e.b] - xs[e.a], ys[e.b] - ys[e.a]);
 
@@ -915,6 +927,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
   }
 
+  roadStage('ширины');
   // --- Какие отрезки рисуем: неплоские пути целиком, подходы — пока они над (под) землёй
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
@@ -1007,6 +1020,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
   };
 
+  roadStage('объёмы мостов и опоры');
   // --- Общее полотно: у отрезка моста — ближайший параллельный отрезок другого пути того же моста слева и справа
   // (встречные полосы, тротуары вдоль — group общий, см. bridgeHeights). Зазор между лентами закрываем настилом,
   // парапеты и боковины на обращённых к соседу сторонах не рисуем. Индекс стороны: 0 — слева, 1 — справа
@@ -1464,6 +1478,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
   }
 
+  roadStage('дороги на земле');
   // --- Дороги на земле: всё, что не нарисовано объёмом (кроме рельсов)
   const groundP: number[] = [], groundC: number[] = [], groundW: number[] = [];
   /**
@@ -1862,6 +1877,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
   }
 
+  roadStage('рельсы');
   // --- Рельсы на земле (слой дорог): балластная призма и два рельса, как на мосту, — объёмом в solid (выбираются по пути)
   if (ground) {
     const railE = edges.map((e, ei) => !drawn[ei] && isRailTags(ways[e.way].tags));
@@ -1924,6 +1940,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     lift(glass, glassW);
   }
 
+  roadStage('площади');
   // --- Площади покрытия (слой дорог): треугольники с вырезами (островки безопасности вычитаются); отметка вершины —
   // основание дороги рядом (стык с лентой без ступеньки), иначе рельеф. Рельеф под ними выравнивается по тем же
   // треугольникам, края — коридорами нулевой ширины (обочина и откос)
@@ -2026,6 +2043,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // вверх стоит насыпью на земле — коридор по основанию
   /** Треугольники и края кусков разбивки для выравнивания рельефа (вместо коридоров лент и полос). */
   const pieceTris: number[] = [], pieceEdges: number[] = [];
+  roadStage('разбивка: подготовка');
   if (partitionDebug && fps.length) {
     /** Верх покрытия пути у точки: по ближайшему отрезку пути — основание, спуск рампы, бордюр — и подъём над основанием. */
     // Отрезки путей на земле по ячейкам (числовой ключ — строковые были узким местом) и по путям
@@ -2066,7 +2084,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       });
       return out;
     };
+    roadStage('разбивка (clipper)');
     const pieces = partition(fps).flatMap(({ owner, polygons }) => polygons.map(({ outer, holes }) => ({ owner, outer: densify(outer), holes: holes.map(densify), top: topOf(owner) })));
+    roadStage('разбивка: куски и швы');
     // Индекс кусков для швов
     const PCELL = 16;
     const pgrid = new Map<string, number[]>();
@@ -2177,6 +2197,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   if (ground) for (const v of bandTris) areaTris.push(v);
   if (partitionDebug) { areaTris.length = 0; for (const v of pieceTris) areaTris.push(v); }
 
+  roadStage('');
   return {
     corridors: new Float32Array(corridors),
     areaTris: new Float32Array(areaTris),

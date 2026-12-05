@@ -9,6 +9,11 @@ export const ground = {
   /** Тайлы DEM в рамке Меркатора (см. Dem.tilesIn) — для расчётов в воркерах; epoch — смена источника высот. */
   tilesIn: (_x0: number, _y0: number, _x1: number, _y1: number): { key: string; data: Float32Array }[] => [],
   epoch: 0,
+  /**
+   * Тайлы DEM в рамке Меркатора: сколько ещё не пришло (недостающие запрашиваются) и ключ пришедших — сборка по
+   * рельефу ждёт свои тайлы и пересобирается только при смене их, а не любого тайла на экране (см. Dem.coverage).
+   */
+  coverage: (_x0: number, _y0: number, _x1: number, _y1: number): { pending: number; key: string } => ({ pending: 0, key: '' }),
 };
 
 /** Источник тайлов DEM для воркеров (main — из Dem). */

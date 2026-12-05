@@ -7,7 +7,7 @@ import { partitionStats, setPolyOps } from './road-partition';
 import { wasmPolyOps, type Clipper2Wasm } from './poly-ops-wasm';
 
 /** ox, oy — начало локальной системы в координатах Меркатора, m — метр в них. */
-interface Job { id: number; ways: RoadWay[]; obstacles: Obstacle[]; ox: number; oy: number; m: number; ground: boolean; terrain?: TerrainGrid; areas: RoadArea[]; partitionDebug: number }
+interface Job { id: number; ways: RoadWay[]; obstacles: Obstacle[]; ox: number; oy: number; m: number; ground: boolean; terrain?: TerrainGrid; areas: RoadArea[]; partitionDebug: number; debug?: boolean }
 
 /**
  * Разбивка поверхности — на wasm-сборке оригинального Clipper2: JS-порт (clipper2-js) изредка зацикливался, и сборка
@@ -30,7 +30,7 @@ self.onmessage = (e: MessageEvent<Job>) => {
 };
 
 function run(job: Job) {
-  const { id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug } = job;
+  const { id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug, debug } = job;
   // То же, что MercatorCoordinate.fromLngLat, без maplibre в воркере
   const toLocal = ([lng, lat]: LonLat): [number, number] => {
     const x = (lng + 180) / 360;
@@ -38,10 +38,10 @@ function run(job: Job) {
     return [(x - ox) / m, -(y - oy) / m];
   };
   const t0 = performance.now();
-  const mesh = buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug);
+  const mesh = buildRoadMesh(ways, toLocal, obstacles, ground, terrain, areas, partitionDebug, debug);
   const t1 = performance.now();
   const data = finishRoadMesh(mesh);
   const stages = { ...roadStages, 'нормали и рёбра': Math.round(performance.now() - t1), разбивка: { ...partitionStats } };
-  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer, p.normals!.buffer]), data.edges!.buffer, data.corridors.buffer, data.areaTris.buffer, data.axes.buffer];
+  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer, p.normals!.buffer]), data.edges!.buffer, data.corridors.buffer, data.areaTris.buffer, data.axes.buffer, ...(data.debug ? [data.debug.lines.buffer, data.debug.ribbons.buffer, data.debug.piers.buffer, data.debug.wayHeight.buffer, data.debug.group.buffer] : [])];
   self.postMessage({ id, data, ms: performance.now() - t0, stages }, buffers);
 }

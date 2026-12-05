@@ -69,6 +69,22 @@ const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: t
 /** Объёмы строим от верха полотна выше этого над землёй, м: подходы у земли на нижние уровни тень не бросают. */
 const DECK_CAST_LIFT = 1;
 
+/** Отладка дорог (панель, только dev): своя группа в сцене слоя, строится из RoadMeshData.debug каждой сборки. */
+export interface RoadsDebugHook {
+  readonly group: THREE.Object3D;
+  /**
+   * ways — пути сборки; all — все пути показанных тайлов (не вошедшие в сборку рисуются на земле), at — точка
+   * в локальных метрах сборки с отметкой земли.
+   */
+  install(data: RoadMeshData, ways: RoadWay[], all: RoadWay[], at: (p: LonLat) => [number, number, number]): void;
+  clear(): void;
+  /** Скрыть модель дорог (полотно и рёбра) — видна только отладка. */
+  hideModel(): boolean;
+  /** Ключ фильтра модели по видам путей ('' — без фильтра) и сам фильтр по метке треугольника (RoadPart.ways). */
+  filterKey(): string;
+  modelFilter(): ((label: number) => boolean) | undefined;
+}
+
 /** Выбираемое в слое дорог: путь (мост, тоннель, подход, дорога) или площадь покрытия. key — «way/1», «relation/2». */
 export interface RoadPick { key: string; type: 'node' | 'way' | 'relation'; id: number; tags: Record<string, string>; way?: RoadWay; area?: RoadArea }
 const pickOfWay = (w: RoadWay): RoadPick => ({ key: `way/${w.id}`, type: 'way', id: w.id, tags: w.tags, way: w });
@@ -83,11 +99,11 @@ const jobs = new Map<number, (data: RoadMeshData | undefined) => void>();
 const retries = new Map<number, () => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
-function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number): Promise<RoadMeshData | undefined> {
+function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number, debug = false): Promise<RoadMeshData | undefined> {
   const local = () => finishRoadMesh(buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
-  }, obstacles, ground, terrain, areas, partitionDebug));
+  }, obstacles, ground, terrain, areas, partitionDebug, debug));
   // Без воркера или после его ошибки — в главном потоке (новый воркер после ошибки падал бы так же — по кругу)
   if (typeof Worker === 'undefined' || workerFailed) return Promise.resolve(local());
   if (!worker) {
@@ -113,21 +129,26 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
   const id = nextJob++;
   return new Promise((resolve) => {
     // Страховка: разбиение поверхности (Clipper2) на редких сочетаниях краёв зацикливается — воркер не отвечает.
-    // Через BUILD_TIMEOUT_MS он останавливается, это и стоявшие за ним задания — заново без разбиения (ленты внахлёст)
-    const retry = () => { void buildAsync(ways, obstacles, ox, oy, m, ground, terrain, areas, 0).then(resolve); };
-    const timer = partitionDebug ? setTimeout(() => {
+    // Через BUILD_TIMEOUT_MS он останавливается, это и стоявшие за ним задания — заново без разбиения (ленты внахлёст).
+    // Без разбиения тоже не уложилась — сдаёмся (undefined: индикатор гаснет), иначе слой ждал бы ответа вечно
+    const retry = () => { void buildAsync(ways, obstacles, ox, oy, m, ground, terrain, areas, 0, debug).then(resolve); };
+    const timer = setTimeout(() => {
       if (!jobs.has(id)) return;
-      console.warn(`дороги: сборка с разбиением поверхности не уложилась в ${BUILD_TIMEOUT_MS / 1000} с — воркер перезапущен, поверхность без разбиения`);
+      // Задание для разбора (dev): globalThis.roadHungJob — повторить в отдельном воркере
+      if (import.meta.env.DEV) (globalThis as unknown as { roadHungJob: unknown }).roadHungJob = { ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug, debug };
+      if (partitionDebug) console.warn(`дороги: сборка с разбиением поверхности не уложилась в ${BUILD_TIMEOUT_MS / 1000} с — воркер перезапущен, поверхность без разбиения`);
+      else console.error(`дороги: сборка без разбиения не уложилась в ${BUILD_TIMEOUT_MS / 1000} с — воркер перезапущен, сборка пропущена`);
+      if (!partitionDebug) retries.set(id, () => resolve(undefined));
       worker?.terminate();
       worker = undefined;
       const stuck = [...retries.values()];
       jobs.clear();
       retries.clear();
       for (const r of stuck) r();
-    }, BUILD_TIMEOUT_MS) : undefined;
+    }, BUILD_TIMEOUT_MS);
     retries.set(id, retry);
     jobs.set(id, (data) => { clearTimeout(timer); retries.delete(id); resolve(data); });
-    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug });
+    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug, debug });
   });
 }
 /** Сколько ждать воркер с разбиением поверхности, мс (обычная сборка — около секунды). */
@@ -180,6 +201,9 @@ export class RoadsLayer implements CustomLayerInterface {
   private monochrome = false;
   /** Ключи выделенного (клик, Shift+клик): way/…, relation/… — подсвечены, как выделенное здание. */
   private selectedKeys = new Set<string>();
+  private debugHook?: RoadsDebugHook;
+  /** Применённый к мешам фильтр видов (ключ из debugHook.filterKey; '#' — применить заново). */
+  private filterKey = '';
 
   constructor(readonly id: string) {
     const hemi = lit(new THREE.HemisphereLight(0xffffff, 0xc4c2bc, 1.6));
@@ -205,11 +229,47 @@ export class RoadsLayer implements CustomLayerInterface {
     if (!this.enabled || !this.renderer || !this.meshes.length || this.hidden()) return;
     const main = new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]);
     this.camera.projectionMatrix = main.multiply(this.model);
+    const model = !this.modelHidden;
+    const fk = this.debugHook?.filterKey() ?? '';
+    if (fk !== this.filterKey) { this.filterKey = fk; this.applyFilter(this.debugHook?.modelFilter()); }
+    // Рёбра полотна путям не принадлежат — при фильтре видов их не показываем
+    for (const o of this.meshes) o.visible = model;
+    for (const o of this.edges) o.visible = model && !fk;
+    if (this.selAxis) this.selAxis.visible = model;
     this.renderer.resetState();
     toneMapping(this.renderer);
     this.renderer.render(this.scene, this.camera);
-    this.deckShadows(_gl);
+    if (model) this.deckShadows(_gl);
   }
+
+  /** Подключить (или снять — undefined) отладку дорог; сборка нужна заново — с отладочными данными. */
+  setDebug(hook: RoadsDebugHook | undefined) {
+    if (hook === this.debugHook) return;
+    if (this.debugHook) { this.debugHook.clear(); this.scene.remove(this.debugHook.group); }
+    this.debugHook = hook;
+    if (hook) this.scene.add(hook.group);
+    this.signature = '';
+    this.map?.triggerRepaint();
+  }
+
+  /** Треугольники модели — только прошедшие фильтр (индексом); без фильтра — все. Тени берут те же меши. */
+  private applyFilter(f: ((label: number) => boolean) | undefined) {
+    for (const mesh of this.meshes) {
+      const part = this.parts[mesh.userData.part as number];
+      if (!part) continue;
+      if (!f) { mesh.geometry.setIndex(null); continue; }
+      const idx: number[] = [];
+      for (let t = 0; t < part.ways.length; t++) if (f(part.ways[t])) idx.push(t * 3, t * 3 + 1, t * 3 + 2);
+      mesh.geometry.setIndex(idx);
+    }
+  }
+
+  /** Модель дорог скрыта отладкой: не рисуется и не даёт теней. */
+  get modelHidden(): boolean { return !!this.debugHook?.hideModel(); }
+
+  /** Локальные метры сборки → clip space (для подбора отладочных объектов). */
+  get viewProjection(): THREE.Matrix4 { return this.camera.projectionMatrix; }
+  repaint() { this.map?.triggerRepaint(); }
 
   /** Теневые объёмы верха полотна (по сборке). */
   private volumes?: { caps: THREE.Mesh; sides: THREE.Mesh };
@@ -247,7 +307,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   /** Теневые объёмы полотна для трафарета теней зданий: мост затеняет здания под ним. */
   shadowVolumes(): { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 } | undefined {
-    if (!this.enabled || this.hidden() || !this.volumes) return;
+    if (!this.enabled || this.hidden() || this.modelHidden || !this.volumes) return;
     return { ...this.volumes, model: this.model };
   }
 
@@ -271,7 +331,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   /** Непрозрачное полотно для трафарета теней (BuildingsLayer.shadeOccluders): тени с земли не ложатся на мосты. */
   shadeOccluders(): { meshes: THREE.Mesh[]; model: THREE.Matrix4 }[] {
-    if (!this.enabled || this.hidden()) return [];
+    if (!this.enabled || this.hidden() || this.modelHidden) return [];
     const meshes = this.meshes.filter((m) => m.userData.part === 0);
     return meshes.length ? [{ meshes, model: this.model }] : [];
   }
@@ -280,7 +340,7 @@ export class RoadsLayer implements CustomLayerInterface {
    * Тень на земле: непрозрачное полотно мостов и развязок (тоннели — стекло — без тени).
    */
   shadowCasters(): ShadeCasters[] {
-    if (!this.enabled || this.hidden()) return [];
+    if (!this.enabled || this.hidden() || this.modelHidden) return [];
     const objects = this.meshes.filter((m) => m.userData.part === 0);
     return objects.length ? [{ objects, model: this.model, height: BRIDGE_SHADE_HEIGHT, lift: BRIDGE_SHADE_LIFT }] : [];
   }
@@ -373,7 +433,7 @@ export class RoadsLayer implements CustomLayerInterface {
     }
     // Без слоя дорог — только неплоские пути и подходы к ним
     const ways = this.ground ? [...byId.values()] : nearElevated([...byId.values()]);
-    const keys = ways.map((w) => w.id).sort((a, b) => a - b);
+    const keys = [...ways].sort((a, b) => a.id - b.id).map((w) => (w.rev ? `${w.id}.${w.rev}` : w.id));
     // Площади покрытия — только со слоем дорог (по разу: на границе тайлов приходят из обоих)
     const areaById = new Map<string, RoadArea>();
     if (this.ground) for (const a of allAreas) areaById.set(`${a.type}/${a.id}`, a);
@@ -393,7 +453,10 @@ export class RoadsLayer implements CustomLayerInterface {
       if (cov.pending) { if (ways.length) this.onBusy?.(true); return; } // придут — Dem.onLoad → новая выборка → setRoads
       terrainKey = cov.key;
     }
-    const signature = `${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',');
+    // Отладке нужны и пути вне сборки (все дороги) — их набор тоже в подписи
+    const shown = [...byId.values()];
+    const debugKey = this.debugHook ? `d${shown.map((w) => w.id).sort((a, b) => a - b).join(',')}` : '';
+    const signature = `${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',') + debugKey;
     if (signature === this.signature) return;
     if (import.meta.env.DEV) {
       const [o, n] = [this.signature.split(':'), signature.split(':')];
@@ -409,8 +472,9 @@ export class RoadsLayer implements CustomLayerInterface {
     // Сборка — в воркере; старые мосты остаются на экране, пока не придут новые
     this.onBusy?.(true);
     const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
-    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas, partitionDebug).then((data) => {
-      if (!data) return; // устарело в очереди воркера — сборку ждёт следующее задание
+    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas, partitionDebug, !!this.debugHook).then((data) => {
+      // Устарело в очереди воркера (сборку ждёт следующее задание) или сборка не удалась — тогда погасить индикатор
+      if (!data) { if (this.signature === signature) this.onBusy?.(false); return; }
       if (import.meta.env.DEV) {
         // Контрольная сумма сборки — сверять геометрию при оптимизациях
         const sum = (a: ArrayLike<number>) => { let t = 0; for (let i = 0; i < a.length; i++) t += a[i] * ((i % 7) + 1); return a.length + ':' + t.toFixed(0); };
@@ -422,7 +486,7 @@ export class RoadsLayer implements CustomLayerInterface {
         if (this.signature !== signature) return; // за это время набор путей сменился — ждём новую сборку
         // Посреди жеста камеры — после него: установка (меши, коридоры рельефа) — десятки и сотни мс в кадре
         if (this.map?.isMoving()) { this.map.once('moveend', () => setTimeout(apply, 350)); return; }
-        timed('дороги: сборка (воркер)', () => this.install(ways, areas, data, origin, m, !!terrain), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
+        timed('дороги: сборка (воркер)', () => this.install(ways, areas, data, origin, m, !!terrain, shown), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
         this.onBusy?.(false);
       };
       apply();
@@ -430,7 +494,7 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   /** Поставить собранные меши (вместо прежних). */
-  private install(ways: RoadWay[], areas: RoadArea[], data: RoadMeshData, origin: MercatorCoordinate, m: number, onTerrain: boolean) {
+  private install(ways: RoadWay[], areas: RoadArea[], data: RoadMeshData, origin: MercatorCoordinate, m: number, onTerrain: boolean, all: RoadWay[] = ways) {
     this.clearMeshes();
     this.origin = origin;
     this.metre = m;
@@ -476,6 +540,11 @@ export class RoadsLayer implements CustomLayerInterface {
     // На рельефе z — отметки над морем: порог «полотно над землёй» не работает (тени дорог на рельефе и так выключены)
     if (data.solid.positions.length && !onTerrain) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
     this.paint();
+    this.filterKey = '#';
+    if (data.debug) this.debugHook?.install(data, ways, all, ([lng, lat]) => {
+      const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
+      return [(c.x - origin.x) / m, -(c.y - origin.y) / m, onTerrain ? terrainGround.at([lng, lat]) : 0];
+    });
     this.onBuilt?.();
   }
 
@@ -537,6 +606,7 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   private clearMeshes() {
+    this.debugHook?.clear();
     for (const mesh of this.meshes) { mesh.geometry.dispose(); this.scene.remove(mesh); }
     for (const lines of this.edges) { lines.geometry.dispose(); this.scene.remove(lines); }
     this.edges = [];

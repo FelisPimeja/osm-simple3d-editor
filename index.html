@@ -125,6 +125,7 @@
       <div class="panel-tech">
         <label class="toggle" title="Отладка: границы тайлов данных — розовые полупрозрачные стенки высотой 50 м, к верху тают"><input type="checkbox" data-gfx="tileBorders" /> Границы тайлов</label>
         <label class="toggle" id="gfx-window-tuner" hidden title="Только в dev: панель подбора параметров генерации окон (видна при «Генерировать окна»)"><input type="checkbox" data-gfx="windowTuner" /> Панель генерации окон</label>
+        <label class="toggle" id="gfx-roads-debug" hidden title="Только в dev: панель отладки дорог и железных дорог — оси, опоры, ленты, рампы"><input type="checkbox" data-gfx="roadsDebug" /> Отладка дорог</label>
         <label class="toggle" id="gfx-show-keys" hidden title="Только в dev: крупно показывать нажимаемые клавиши под панелью настроек — для записи демонстраций"><input type="checkbox" data-gfx="showKeys" /> Показывать нажатые клавиши</label>
         <p id="perf" class="hint">FPS: — · треугольников: —</p>
       </div>
@@ -214,6 +215,27 @@
   <aside id="window-tuner-panel" class="panel" hidden>
     <header class="panel-head"><h1>Генерация окон</h1><button type="button" class="collapse-btn" title="Свернуть" aria-expanded="true"></button></header>
     <div class="panel-body"><div id="window-tuner" class="window-tuner"></div></div>
+  </aside>
+  <aside id="roads-debug-panel" class="panel" hidden>
+    <header class="panel-head"><h1>Отладка дорог</h1><button type="button" class="collapse-btn" title="Свернуть" aria-expanded="true"></button></header>
+    <div class="panel-body roads-debug">
+      <details class="roads-debug-kinds" open>
+        <summary>Виды путей</summary>
+        <label class="toggle"><input type="checkbox" data-road-line="road" /> Автодороги</label>
+        <label class="toggle"><input type="checkbox" data-road-line="foot" /> Пешеходные дорожки</label>
+        <label class="toggle"><input type="checkbox" data-road-line="rail" /> Железные дороги</label>
+        <label class="toggle"><input type="checkbox" data-road-line="tram" /> Линии трамвая</label>
+        <label class="toggle"><input type="checkbox" data-road-line="subway" /> Метро</label>
+      </details>
+      <label class="toggle"><input type="checkbox" data-road-debug="lines" /> Линии дорог</label>
+      <div class="roads-debug-legend"><span style="background:#0a1a5c"></span><span style="background:#0d47a1"></span><span style="background:#1e88e5"></span><span style="background:#2e7d32"></span><span class="zero" style="background:#808080"></span><span style="background:#ffd600"></span><span style="background:#ff9100"></span><span style="background:#e53935"></span><span style="background:#8b0000"></span><i>над землёй −20 … 0 … +20 м</i></div>
+      <p class="hint roads-debug-styles">ж/д — двойная · тоннель — пунктир · мост — с обводкой</p>
+      <label class="toggle"><input type="checkbox" data-road-debug="piers" /> Опоры мостов</label>
+      <label class="toggle"><input type="checkbox" data-road-debug="ribbons" /> Полотно дорог (ленты)</label>
+      <label class="toggle" title="Модель дорог при этом скрыта"><input type="checkbox" data-road-debug="ramps" /> Геометрия рамп</label>
+      <label class="toggle"><input type="checkbox" data-road-debug="model" /> Модель дорог</label>
+      <p class="hint" id="roads-debug-stat"></p>
+    </div>
   </aside>
   <aside id="info-panel" class="panel">
     <header class="panel-head"><h1>Свойства</h1>

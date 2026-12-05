@@ -94,6 +94,26 @@ function cleanConvex(p: IPath, eps: number): boolean {
 }
 const fromPath = (p: IPath): [number, number][] => p.map((q) => [q.x / SCALE, q.y / SCALE] as [number, number]);
 
+/**
+ * Разность многоугольников (кольца в метрах: внешнее и дыры) — на Clipper2, как разбивка. polygon-clipping на
+ * некоторых площадях area:highway с десятком вырезов зацикливался, и сборка дорог висла (relation 3006503).
+ * Результат — многоугольники с замкнутыми кольцами (как у polygon-clipping).
+ */
+export function polygonDifference(subject: [number, number][][][], clip: [number, number][][][]): [number, number][][][] {
+  const paths = (pols: [number, number][][][]) => pols.flatMap((pol) => pol.map((ring, i) => dedupe(toPath(ring, i === 0))).filter((p) => p.length >= 3));
+  const out = ops.difference(paths(subject), paths(clip));
+  const outers = out.filter((p) => area(p) > 0), holes = out.filter((p) => area(p) <= 0);
+  const pols: IPath[][] = outers.map((o) => [o]);
+  // Дыра — тому внешнему кольцу, внутри которого её точка (из нескольких — меньшему)
+  for (const h of holes) {
+    let best = -1, bestA = Infinity;
+    outers.forEach((o, i) => { const a = area(o); if (a < bestA && inRing(h[0], o)) { best = i; bestA = a; } });
+    if (best >= 0) pols[best].push(h);
+  }
+  const close = (r: [number, number][]) => [...r, r[0]];
+  return pols.map((pol) => pol.map((r) => close(fromPath(r))));
+}
+
 /** Замер последней разбивки (мс): подготовка контуров и ячейки. */
 export const partitionStats = { prep: 0, cells: 0, fps: 0, quads: 0 };
 export function partition(fps: Footprint[]): OwnedPiece[] {

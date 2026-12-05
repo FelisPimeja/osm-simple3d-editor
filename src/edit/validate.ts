@@ -7,6 +7,7 @@ import { tr, trn } from '../i18n';
 import { floatingParts } from '../osm/floating';
 import { escalatorLanding } from '../render/escalator-openings';
 import { jitterVertices, JITTER_TOL } from '../render/jitter';
+import { isBridge, isRailTags, isTunnel, roadLevel, type RoadWay } from '../osm/roads';
 
 /**
  * Проверка здания по схеме Simple 3D: теги объёма (числа, противоречия высот и этажей), геометрия
@@ -59,6 +60,11 @@ export interface Fix {
   dropNodes?: number[];
   /** Добавить часть основного объёма: кольцо (без повтора первой точки), узлы (undefined — новый узел) и теги. */
   addPart?: { pieces: { outer: LonLat[]; ids: (number | undefined)[] }[]; tags: Record<string, string> };
+  /**
+   * Отсоединить дороги ways от узла node: в каждой узел заменяется одним новым узлом в той же точке at (дороги
+   * между собой остаются связаны, рельсовый путь — на прежнем узле).
+   */
+  detachNode?: { node: number; ways: string[]; at: LonLat };
   /** Вставить узел входа id в контур объекта key между узлами u и v (вход на стене, но не узел контура). */
   threadEntrance?: { id: number; u: number; v: number };
 }
@@ -1320,6 +1326,47 @@ function unglued(a: MultiPolygon, b: MultiPolygon): [number, number][] {
     let near = false;
     for (const poly2 of b) for (const r2 of poly2) for (let i = 1; i < r2.length && !near; i++) if (segDist(v, r2[i - 1], r2[i]) <= GLUE_GAP) near = true;
     if (near) out.push([v[0], v[1]]);
+  }
+  return out;
+}
+
+/** Уровень пути для сравнения дороги и рельсов: layer, тоннель, мост. */
+const levelKey = (t: Record<string, string>) => `${roadLevel(t)}/${+isTunnel(t)}/${+isBridge(t)}`;
+
+/**
+ * Дорога и рельсовый путь разного уровня (тоннель метро под шоссе, ж/д мост над дорогой) соединены общим узлом.
+ * Чаще всего — склейка при правке: в жизни такие пути не пересекаются, а сборка дорог примет узел за примыкание и
+ * утянет дорогу на уровень тоннеля или моста (Хорошёвское шоссе, way/28046254, — на −18 м к метро, way/553723871).
+ * Исправление однозначно: дорогам этого узла — свой новый узел в той же точке.
+ */
+export function validateRoadRailNodes(ways: RoadWay[]): Issue[] {
+  const at = new Map<number, { roads: RoadWay[]; rails: RoadWay[]; c: LonLat }>();
+  for (const w of ways) {
+    const rail = isRailTags(w.tags);
+    if (!rail && !w.tags.highway) continue;
+    w.nodes.forEach((n, i) => {
+      let e = at.get(n);
+      if (!e) at.set(n, e = { roads: [], rails: [], c: w.coords[i] });
+      const list = rail ? e.rails : e.roads;
+      // Путь на границе тайлов приходит из обоих — по разу
+      if (!list.some((x) => x.id === w.id)) list.push(w);
+    });
+  }
+  const out: Issue[] = [];
+  for (const [node, { roads, rails, c }] of at) {
+    if (!roads.length || !rails.length) continue;
+    const railLevels = new Set(rails.map((r) => levelKey(r.tags)));
+    // Дороги другого уровня, чем все рельсовые пути узла (переезд в одном уровне — не ошибка)
+    const off = roads.filter((r) => !railLevels.has(levelKey(r.tags)));
+    if (!off.length) continue;
+    const rail = rails.find((r) => isTunnel(r.tags) || isBridge(r.tags)) ?? rails[0];
+    const kind = isTunnel(rail.tags) ? tr('тоннель') : isBridge(rail.tags) ? tr('мост') : tr('путь');
+    const name = rail.tags.name ?? `way/${rail.id}`;
+    out.push({
+      key: `way/${off[0].id}`, other: `way/${rail.id}`, level: 'warning', code: 'road-rail-node', points: [c],
+      text: tr('Дорога соединена общим узлом {node} с рельсовым путём другого уровня ({kind}: {name}) — дорогу утянет на его уровень.', { node, kind, name }),
+      fix: { label: tr('отсоединить дорогу от узла'), tags: {}, detachNode: { node, ways: off.map((r) => `way/${r.id}`), at: c } },
+    });
   }
   return out;
 }

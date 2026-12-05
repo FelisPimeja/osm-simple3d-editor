@@ -927,6 +927,15 @@ body.mobile #issues-panel { display: none !important; }
 
 /* Временная панель подбора окон */
 #window-tuner-panel[hidden] { display: none; }
+#roads-debug-panel[hidden] { display: none; }
+.roads-debug { padding: 4px 12px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 2px; }
+.roads-debug-legend { display: flex; align-items: center; gap: 1px; margin: 0 0 4px 22px; }
+.roads-debug-legend span { width: 14px; height: 8px; }
+.roads-debug-legend span.zero { width: 18px; }
+.roads-debug-styles { margin: 0 0 4px 22px; }
+.roads-debug-kinds { margin: 0 0 6px; padding-bottom: 6px; border-bottom: 1px solid var(--border, #e3e3e3); }
+.roads-debug-kinds summary { cursor: pointer; color: var(--muted, #888); }
+.roads-debug-legend i { margin-left: 6px; font-style: normal; color: var(--muted, #888); }
 .window-tuner { padding: 4px 12px 10px; font-size: 12px; display: flex; flex-direction: column; gap: 4px; }
 .window-tuner label { display: grid; grid-template-columns: 120px 1fr 44px; align-items: center; gap: 6px; }
 .window-tuner button { align-self: flex-start; }

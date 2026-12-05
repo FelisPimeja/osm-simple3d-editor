@@ -27,7 +27,7 @@ import './style.css';
 import { IndoorPois, poiSvg } from './view/indoor-pois';
 import { EntranceLabels } from './view/entrance-labels';
 import { Toasts } from './view/toasts';
-import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
+import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
 import { IndoorBadges, type IndoorBadge } from './view/indoor-badges';
 import { buildPlans, findVoids, voidCaps } from './view/indoor-voids';
 import { completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
@@ -168,13 +168,13 @@ let replacedIds: number[] = [];
 const userHidden = new Set<string>();
 
 /** tileBorders — отладка: границы тайлов данных; bridges3d, tunnels3d — объёмные мосты и тоннели, roads3d — все дороги (эксперимент). */
-interface GraphicsSettings extends GraphicsOptions { antialias: boolean; monochrome: boolean; tileBorders: boolean; bridges3d: boolean; tunnels3d: boolean; roads3d: boolean; barriers: boolean; models3dmr: boolean; terrain: boolean; contoursRaster: boolean; labelOcclusion: boolean; windowTuner: boolean; showKeys: boolean }
+interface GraphicsSettings extends GraphicsOptions { antialias: boolean; monochrome: boolean; tileBorders: boolean; bridges3d: boolean; tunnels3d: boolean; roads3d: boolean; barriers: boolean; models3dmr: boolean; terrain: boolean; contoursRaster: boolean; labelOcclusion: boolean; windowTuner: boolean; showKeys: boolean; roadsDebug: boolean }
 const GFX_KEY = 'osm3d.graphics';
 /** Телефон или планшет: по умолчанию графика полегче (деревья и тени выключены, режим здания без окружения). */
 const touchDevice = matchMedia('(pointer: coarse)').matches;
 /** Радиус попадания по входу пальцем, px экрана. */
 const ENTRANCE_TOUCH_PX = 24;
-const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: !touchDevice, buildingShadows: !touchDevice, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: true, tunnels3d: true, roads3d: true, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, ...loadGraphics() };
+const gfx: GraphicsSettings = { antialias: true, monochrome: false, hemisphere: false, contrastLight: true, groundAO: true, shadows: !touchDevice, buildingShadows: !touchDevice, softShadows: false, edges: true, partSeams: false, noGlass: false, defaultHeight: true, trees: !touchDevice, seasons: false, tileBorders: false, bridges3d: true, tunnels3d: true, roads3d: true, terrain: false, contoursRaster: false, barriers: true, models3dmr: true, windows: false, windowsAuto: false, windowFill: true, windowsNeighbours: false, labelOcclusion: true, windowTuner: false, showKeys: false, roadsDebug: false, ...loadGraphics() };
 
 function loadGraphics(): Partial<GraphicsSettings> {
   try {
@@ -1777,7 +1777,69 @@ const windowTuner = (() => {
   return document.getElementById('window-tuner-panel')!;
 })();
 
-if (import.meta.env.DEV) for (const id of ['gfx-window-tuner', 'gfx-show-keys']) document.getElementById(id)!.hidden = false;
+if (import.meta.env.DEV) for (const id of ['gfx-window-tuner', 'gfx-show-keys', 'gfx-roads-debug']) document.getElementById(id)!.hidden = false;
+
+// Отладка дорог (только dev): панель служебных видов сборки дорог и ж/д — модуль грузится только в dev
+const roadsDebugPanel = document.getElementById('roads-debug-panel')!;
+let roadsDebug: import('./render/roads-debug').RoadsDebug | undefined;
+const ROADS_DEBUG_KEY = 'osm3d.roadsDebug';
+function syncRoadsDebug() {
+  if (!import.meta.env.DEV) return;
+  const on = gfx.roadsDebug;
+  roadsDebugPanel.hidden = !on;
+  if (on && !roadsDebug) {
+    void import('./render/roads-debug').then(({ RoadsDebug, ROAD_DEBUG_MODES }) => {
+      if (roadsDebug) return;
+      const d = roadsDebug = new RoadsDebug({ get viewProjection() { return roadsLayer.viewProjection; }, repaint: () => roadsLayer.repaint(), canvas: () => map.getCanvas() });
+      let saved: Record<string, boolean> = {};
+      try { saved = JSON.parse(localStorage.getItem(ROADS_DEBUG_KEY) ?? '{}') as Record<string, boolean>; } catch { /* нет хранилища */ }
+      for (const m of ROAD_DEBUG_MODES) if (saved[m] !== undefined) d.modes[m] = saved[m];
+      d.hideRoads = !!saved.hideRoads;
+      const savedKinds = (saved as unknown as { lineKinds?: Record<string, boolean> }).lineKinds ?? {};
+      const saveDebug = () => { try { localStorage.setItem(ROADS_DEBUG_KEY, JSON.stringify({ ...d.modes, hideRoads: d.hideRoads, lineKinds: d.lineKinds })); } catch { /* до перезагрузки */ } };
+      // Виды путей — для всех слоёв отладки и модели дорог (по умолчанию все)
+      for (const input of roadsDebugPanel.querySelectorAll<HTMLInputElement>('[data-road-line]')) {
+        const k = input.dataset.roadLine as keyof typeof d.lineKinds;
+        if (savedKinds[k] !== undefined) d.lineKinds[k] = savedKinds[k];
+        input.checked = d.lineKinds[k];
+        input.addEventListener('change', () => { d.setLineKind(k, input.checked); saveDebug(); });
+      }
+      for (const input of roadsDebugPanel.querySelectorAll<HTMLInputElement>('[data-road-debug]')) {
+        const k = input.dataset.roadDebug!;
+        // «Модель дорог» — обратная к hideRoads
+        input.checked = k === 'model' ? !d.hideRoads : d.modes[k as keyof typeof d.modes];
+        input.addEventListener('change', () => {
+          if (k === 'model') d.setHideRoads(!input.checked); else d.setMode(k as keyof typeof d.modes, input.checked);
+          saveDebug();
+        });
+      }
+      d.onChange = showRoadsDebugInfo;
+      syncRoadsDebug();
+    });
+    return;
+  }
+  if (!roadsDebug) return;
+  if (!on && roadsDebug.picked) roadsDebug.select(undefined);
+  roadsLayer.setDebug(on ? roadsDebug : undefined);
+  showRoadsDebugInfo();
+  scheduleRoads();
+}
+
+/** Выбранное в отладке дорог — в панели свойств (только просмотр). */
+function showRoadsDebugInfo() {
+  const d = roadsDebug, p = d?.picked;
+  const stat = document.getElementById('roads-debug-stat')!;
+  stat.textContent = d?.stats() ?? '';
+  if (!d || !p) { if (infoEl.dataset.roadDebug) { infoEl.innerHTML = ''; delete infoEl.dataset.roadDebug; } return; }
+  const { rows, tags } = d.info(p);
+  const kind = { lines: 'Линия дороги', piers: 'Опора моста', ribbons: 'Лента полотна', ramps: 'Рампа' }[p.mode];
+  const tagRows = Object.keys(tags).sort((a, b) => a.localeCompare(b)).map((k) => `<tr><td>${esc(k)}</td><td>${esc(tags[k])}</td></tr>`).join('');
+  infoEl.dataset.roadDebug = '1';
+  infoEl.innerHTML = objectHeading(kind, `${server().web}/way/${p.way.id}`, `way/${p.way.id}`)
+    + `<p class="hint">отладка дорог · только просмотр</p>`
+    + `<details class="all-tags" open><summary>Сборка</summary><table>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></details>`
+    + `<details class="all-tags" open><summary>${tr('Все теги')}</summary><table>${tagRows}</table></details>`;
+}
 
 // Показ нажатых клавиш (только dev) — для записи демонстраций: крупно под панелью настроек, гаснет через секунду
 const keyCast = (() => {
@@ -1822,6 +1884,7 @@ for (const input of document.querySelectorAll<HTMLInputElement>('[data-gfx]')) {
     saveGraphics();
     if (key === 'antialias') return location.reload();
     if (key === 'showKeys' && !gfx.showKeys) keyCast.off();
+    if (key === 'roadsDebug') syncRoadsDebug();
     syncGraphicsDeps();
     applyGraphics();
     // Окна по тегам: раздел «Окна» в панели частей появляется и пропадает вместе с ними; выбранное окно снимается
@@ -2870,6 +2933,19 @@ function scheduleBarriers() {
   barriersTimer = setTimeout(() => afterGesture(() => { barriersTimer = undefined; barriersLayer.setBarriers(shownBarriers()); syncBarrierSelection(); }), 300);
 }
 
+/** Дороги показанных тайлов с правками сессии (теги, состав узлов; удалённые — без них). */
+function liveRoads(): RoadWay[] {
+  const out: RoadWay[] = [];
+  for (const w of overpass.roads()) {
+    const key = `way/${w.id}`;
+    if (!session.has(key)) { out.push(w); continue; }
+    if (session.isDeleted(key)) continue;
+    const f = session.get(key)!;
+    out.push({ ...w, tags: f.tags, nodes: f.line?.ids ?? w.nodes, coords: f.line?.coords ?? w.coords, rev: sessionRevision });
+  }
+  return out;
+}
+
 /** Мосты и развязки — по дорогам показанных тайлов; пересборка не чаще раза в 300 мс. */
 let roadsTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRoads() {
@@ -2886,12 +2962,13 @@ function scheduleRoads() {
       const h = computeHeights(f.tags);
       return { rings: f.polygons.map((p) => p.outer), min: h.min, top: h.top };
     }));
-    const roads = timed('дороги: сбор путей тайлов', () => overpass.roads());
+    const roads = timed('дороги: сбор путей тайлов', () => liveRoads());
     const areas = timed('дороги: сбор площадей', () => overpass.roadAreas());
     timed('дороги: setRoads (главный поток)', () => roadsLayer.setRoads(roads, obstacles, areas));
   }), 300);
 }
 applyGraphics();
+if (import.meta.env.DEV) syncRoadsDebug();
 
 /** Галки графики — по gfx (после значений из профиля). */
 function syncGraphicsInputs() {
@@ -3229,6 +3306,12 @@ map.on('click', (e) => {
   if (osmWire?.pickAt(e.point.x, e.point.y)) return;
   // Клик мимо каркаса снимает его выбор (и идёт дальше — редактору)
   if (osmWire?.picked) { osmWire.select([]); showWireInfo(); }
+  // Отладка дорог (dev) — тоже раньше зданий и дорог
+  if (roadsDebug && gfx.roadsDebug) {
+    const p = roadsDebug.pickAt(e.point.x, e.point.y);
+    if (p) { select(undefined); clearTileHighlight(); roadsDebug.select(p); return; }
+    if (roadsDebug.picked) roadsDebug.select(undefined);
+  }
   if (paintTool.active) {
     paintTool.click([e.point.x, e.point.y], false);
     return;
@@ -17012,6 +17095,12 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   yield;
   issues.push(...timed('проверка частей вне отношения', () => strayPartIssues(singles), (r) => `${r.length}`));
   yield;
+  // Дороги, соединённые с рельсовым путём другого уровня (тоннель метро, ж/д мост) общим узлом — в кадре
+  {
+    const vb = map.getBounds();
+    issues.push(...timed('проверка дорог и рельсов', () => validateRoadRailNodes(liveRoads()).filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
+  }
+  yield;
   // Отдельные деревья в кадре (не входят в здания): размеры
   // Загруженные — по своим тегам (без liveTree: тот ищет дерево перебором — O(n²) на тысячах деревьев вешал страницу);
   // правленые и новые — отдельно, по сессии
@@ -17552,6 +17641,27 @@ function applyFixes(list: Issue[]) {
     if (typeof edits === 'string') setStatus(edits, true);
     else if (edits.length) session.editMany(edits);
     list = list.filter((i) => !i.fix?.threadEntrance);
+  }
+  const detach = list.filter((i) => i.fix?.detachNode);
+  if (detach.length) {
+    // Дорогам узла — один новый узел в той же точке (между собой они остаются связаны), рельсы — на прежнем
+    const roads = new Map<string, RoadWay>(overpass.roads().map((w) => [`way/${w.id}`, w]));
+    const edits: ObjectEdit[] = [], done = new Set<number>();
+    for (const i of detach) {
+      const { node, ways } = i.fix!.detachNode!;
+      if (done.has(node)) continue;
+      done.add(node);
+      const id = nextNewId--;
+      for (const key of ways) {
+        const w = roads.get(key), line = session.get(key)?.line ?? (w && { ids: w.nodes, coords: w.coords });
+        if (!line) continue;
+        if (!session.has(key)) session.track({ key, version: 0, tags: { ...w!.tags }, line });
+        edits.push({ key, line: { ids: line.ids.map((n) => (n === node ? id : n)), coords: line.coords } });
+      }
+    }
+    if (edits.length) session.editMany(edits);
+    list = list.filter((i) => !i.fix?.detachNode);
+    if (!list.length) { setStatus(tr('Дороги отсоединены от рельсовых путей: узлов {n}.', { n: done.size })); return; }
   }
   const jitter = list.filter((i) => i.fix?.dropNodes);
   if (jitter.length) {
@@ -20097,7 +20207,7 @@ function onSessionChange(keys: string[]) {
   if (!focus && keys.some((k) => indoorEdited.has(k) || indoorCreated.has(k))) scheduleIndoorBadges();
   syncEntranceEdits(keys);
   syncPassageEdits(keys);
-  if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) scheduleBarriers();
+  if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) { scheduleBarriers(); scheduleRoads(); }
   if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) { overpass.refreshTrees(); syncFloraHighlight(); }
   // Правка тегов помещения (и её отмена) — план этажа и панель свойств по новым тегам
   if (keys.some((k) => indoorEdited.has(k))) {

@@ -1889,5 +1889,11 @@
   "каркас OSM · только просмотр": "OSM wireframe · view only",
   "Состоит в отношениях": "Member of relations",
   "Отладка: куски поверхности дорог — каждый своим цветом по владельцу (пути или площади)": "Debug: road surface pieces, each coloured by its owner (way or area)",
-  "Дороги по владельцам": "Roads by owner"
+  "Дороги по владельцам": "Roads by owner",
+  "Дорога соединена общим узлом {node} с рельсовым путём другого уровня ({kind}: {name}) — дорогу утянет на его уровень.": "The road shares node {node} with a railway at another level ({kind}: {name}), so the road is pulled to its level.",
+  "отсоединить дорогу от узла": "detach the road from the node",
+  "Дороги отсоединены от рельсовых путей: узлов {n}.": "Roads detached from railways: {n} nodes.",
+  "тоннель": "tunnel",
+  "мост": "bridge",
+  "путь": "track"
 }

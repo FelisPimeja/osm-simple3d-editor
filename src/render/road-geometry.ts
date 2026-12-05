@@ -1,9 +1,9 @@
 import { looseLength } from '../osm/heights';
 import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, SURFACE_KINDS, type RoadArea, type RoadAreaKind, type RoadWay, kerbHeight } from '../osm/roads';
 import { ShapeUtils, Vector2 } from 'three';
-import polygonClipping, { type Polygon as ClipPolygon } from 'polygon-clipping';
+import { type Polygon as ClipPolygon } from 'polygon-clipping';
 import { pointInRing, type LonLat } from '../osm/model';
-import { partition, type Footprint } from './road-partition';
+import { partition, polygonDifference, type Footprint } from './road-partition';
 
 /**
  * Объёмные мосты, тоннели и развязки (эксперимент).
@@ -234,12 +234,27 @@ export interface RoadMeshData {
    * номер пути, материал (0 — проезжая часть, 1 — дорожки), полуширина. Клик по покрытию выбирает ближайшую ось, выделенный путь — подсветка оси.
    */
   axes: Float32Array;
+  /** Отладочные данные (панель отладки дорог, только dev): есть, если сборку просили с debug. */
+  debug?: RoadDebugData;
   /** Рёбра полотна (solid) для LineSegments: пары вершин xyz (см. deckEdges) — считаются в воркере. */
   edges?: Float32Array;
   /** Сколько путей нарисовано. */
   ways: number;
   /** Полосы поднятого полотна для вырубки деревьев: по 5 чисел — ax, ay, bx, by (локальные м), полуширина. */
   cuts: number[];
+}
+
+/** Отладка дорог. Координаты — локальные м, z — отметка (как у полотна). */
+export interface RoadDebugData {
+  /** По 10 чисел на отрезок графа: x1, y1, z1, x2, y2, z2, путь, нарисован объёмом (1/0), высота над землёй у концов. */
+  lines: Float32Array;
+  /** Сырая лента отрезка (до разбивки): 4 угла xyz — слева у a, слева у b, справа у b, справа у a. Порядок — как у lines. */
+  ribbons: Float32Array;
+  /** Оси опор: по 5 чисел — x, y, низ, верх, путь. */
+  piers: Float32Array;
+  /** Высота пути по bridgeHeights (NaN — на земле) и номер полотна (группы слитых мостов). */
+  wayHeight: Float32Array;
+  group: Int32Array;
 }
 
 export interface RoadPart { positions: Float32Array; colors: Float32Array; ways: Int32Array; normals?: Float32Array }
@@ -440,8 +455,10 @@ function roadStage(next: string) {
   const t = performance.now();
   if (stageName) roadStages[stageName] = Math.round((roadStages[stageName] ?? 0) + t - stageAt);
   stageName = next; stageAt = t;
+  // Отладка зависаний: этап виден снаружи (воркер с globalThis.onRoadStage — см. roadHungJob в roads-layer)
+  (globalThis as { onRoadStage?: (s: string) => void }).onRoadStage?.(next);
 }
-export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionMode = 0): RoadMeshData {
+export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionMode = 0, debug = false): RoadMeshData {
   /** Разбивка поверхности: 0 — нет, 1 — настоящие цвета, 2 — цвет по владельцу (отладка). */
   for (const k in roadStages) delete roadStages[k];
   roadStage('граф');
@@ -1034,10 +1051,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return Number.isNaN(off) ? terrainAt(terrain, x, y) : off;
   };
 
+  /** Отладка (debug): оси опор — x, y, низ, верх полотна (над основанием пути, до подъёма на профиль), путь. */
+  const dbgPiers: number[] = [];
   /** Опора-параллелепипед от земли до z: центр (cx, cy), (dx, dy) — единичное направление «вдоль моста». */
   const pierBox = (cx: number, cy: number, dx: number, dy: number, along: number, across: number, z: number) => {
     // Низ — на рельефе (основание моста над долиной выше дна); z и низ — над основанием пути (см. подъём ниже)
     const z0 = terrain && cur >= 0 ? terrainAt(terrain, cx, cy) - baseOnWay(cx, cy, cur) : 0;
+    if (debug) dbgPiers.push(cx, cy, z0, z + DECK_M, cur); // верх оси — на полотне (как у линий дорог)
     const tx = dx * along / 2, ty = dy * along / 2, nx = -dy * across / 2, ny = dx * across / 2;
     const corners = [[cx + tx + nx, cy + ty + ny], [cx - tx + nx, cy - ty + ny], [cx - tx - nx, cy - ty - ny], [cx + tx - nx, cy + ty - ny]];
     for (let i = 0; i < 4; i++) {
@@ -1974,6 +1994,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     lift(solid, solidW);
     lift(glass, glassW);
+    for (let i = 0; i < dbgPiers.length; i += 5) { const v = baseOnWay(dbgPiers[i], dbgPiers[i + 1], dbgPiers[i + 4]); dbgPiers[i + 2] += v; dbgPiers[i + 3] += v; }
   }
 
   roadStage('площади');
@@ -2029,7 +2050,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // Полотно над или под землёй (мост, насыпь, выемка) рисуется объёмом: площадь под ним и на нём вырезается,
         // иначе её вершины берут высоту пандуса и треугольники косо прорезают настил
         for (const q of raisedQuads) if (q.box[0] <= x1 && q.box[2] >= x0 && q.box[1] <= y1 && q.box[3] >= y0) cut.push(q.poly);
-        if (cut.length) { try { shape = polygonClipping.difference(shape, ...cut); } catch { /* самопересечение — без вырезов */ } }
+        // На Clipper2: polygon-clipping здесь зацикливался (см. polygonDifference)
+        if (cut.length) { try { shape = polygonDifference(shape as [number, number][][][], cut as [number, number][][][]); } catch { /* без вырезов */ } }
         if (partitionDebug) {
           // Площадные покрытия важнее линейных: лента там, где уже есть площадь, не строится. Внутри — area:highway
           // (1), парковки, платформы, аэродромы (1.2), площадные проезды (1.4), пешеходные площади и place=square (1.6)
@@ -2254,7 +2276,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   if (partitionDebug) { areaTris.length = 0; for (const v of pieceTris) areaTris.push(v); }
 
   roadStage('');
+  let dbg: RoadDebugData | undefined;
+  if (debug) {
+    // Оси и сырые ленты (до разбивки) по каждому отрезку: отметка — верх профиля (основание + высота)
+    const lines = new Float32Array(edges.length * 10), ribbons = new Float32Array(edges.length * 12);
+    /** Высота над землёй: над рельефом (с ним) или над нулём. */
+    const overGround = (v: number, z: number) => z - (terrain ? terrainAt(terrain, xs[v], ys[v]) : 0);
+    edges.forEach((e, ei) => {
+      const za = base[e.a] + height[e.a], zb = base[e.b] + height[e.b];
+      lines.set([xs[e.a], ys[e.a], za, xs[e.b], ys[e.b], zb, e.way, drawn[ei] ? 1 : 0, overGround(e.a, za), overGround(e.b, zb)], ei * 10);
+      const [lax, lay] = leftAt(ei, e.a), [lbx, lby] = leftAt(ei, e.b);
+      ribbons.set([xs[e.a] + lax, ys[e.a] + lay, za, xs[e.b] + lbx, ys[e.b] + lby, zb, xs[e.b] - lbx, ys[e.b] - lby, zb, xs[e.a] - lax, ys[e.a] - lay, za], ei * 12);
+    });
+    dbg = { lines, ribbons, piers: new Float32Array(dbgPiers), wayHeight: Float32Array.from(wayHeight, (h) => h ?? NaN), group: Int32Array.from(group) };
+  }
   return {
+    debug: dbg,
     corridors: new Float32Array(corridors),
     areaTris: new Float32Array(areaTris),
     solid: { positions: new Float32Array(solid), colors: new Float32Array(solidC), ways: new Int32Array(solidW) },

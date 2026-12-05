@@ -7,6 +7,8 @@ import { pointWallRings, insertWallPoint } from './edit/point-wall-rings';
 import { roomDoorway, dropSpikes, DOOR_ON_FACE, solidWall, wallLocalPolygons, cutSolidWall, findSolidDoorBinding, restoreSolidDoor, nearestSolidFace, type WallPolygon, normalizeSolidDoorEdits, projectedOpeningIndoor } from './edit/solid-wall-doors';
 import { addFacadeDoors } from './edit/facade-doors';
 import { indoorAnchor } from './edit/indoor-anchor';
+import { COMPLEX_PREFIX, computeDetached, indoorComponents, nearRing, orphanComplexesOf } from './view/indoor-compute';
+import { indoorWorkerDetached, indoorWorkerComplexes } from './view/indoor-worker-client';
 import { levelDetachNodes } from './edit/level-detach';
 import { isIndoorCutPolygon, isIndoorUnionPolygon, indoorUnionSignature, indoorUnionGeometry, indoorUnionHoleEdits } from './edit/indoor-union';
 import { finiteCutPieces } from './edit/finite-cut';
@@ -11720,16 +11722,6 @@ function withSessionIndoor(all: Map<string, IndoorFeature>, bbox?: Bbox): Indoor
 }
 
 /** Точка не дальше tol метров от какой-либо стороны кольца. */
-function nearRing([x, y]: LonLat, ring: LonLat[], tol: number): boolean {
-  const metresPerLon = 111_320 * Math.cos(y * Math.PI / 180);
-  return ring.some((a, i) => {
-    const b = ring[(i + 1) % ring.length];
-    const dx = (b[0] - a[0]) * metresPerLon, dy = (b[1] - a[1]) * 111_320;
-    const px = (x - a[0]) * metresPerLon, py = (y - a[1]) * 111_320;
-    const t = Math.max(0, Math.min(1, (px * dx + py * dy) / (dx * dx + dy * dy || 1)));
-    return Math.hypot(px - t * dx, py - t * dy) <= tol;
-  });
-}
 
 /** Узел двери внутри контура здания, достаточно далеко от наружной стены для безопасного автофикса entrance=yes. */
 function isInteriorDoor(f: IndoorFeature, g: BuildingGroup): boolean {
@@ -11969,7 +11961,7 @@ function orphanOutlines(bbox: Bbox): { key: string; rings: LonLat[][] }[] {
   // (polygon-clipping по сотням полигонов) было главным рывком после каждого движения карты
   const out: { key: string; rings: LonLat[][] }[] = [];
   const seen = new Set<string>();
-  for (const c of orphanComplexes(bbox)) {
+  for (const c of orphanComplexes(bbox, true)) {
     const orphans = c.features.filter((f) => INDOOR_PLAN_KINDS.has(f.kind) && !f.line && f.polygons.length);
     if (!orphans.length) continue;
     const sig = orphans.map((f) => f.key + ':' + (f.polygons[0]?.outer.length ?? 0)).sort().join(',');
@@ -12031,16 +12023,34 @@ const indoorBadges = new IndoorBadges(map, overpassLayer, ICON_PLAN, (key) => {
 });
 
 let badgeTimer: ReturnType<typeof setTimeout> | undefined;
-/** Пересчитать значки чуть позже: тайлы приходят пачками, движение карты — частое. */
+/** Сколько длился прошлый пересчёт значков, мс. */
+let badgeCost = 0;
+/** С какого момента ждёт отложенный пересчёт (0 — не ждёт). */
+let badgeWaitSince = 0;
+/** Дольше этого пересчёт не откладываем, мс: значки не должны застревать, пока тайлы идут непрерывно. */
+const BADGE_MAX_WAIT_MS = 4000;
+/**
+ * Пересчитать значки чуть позже: тайлы приходят пачками, движение карты — частое. Тишина перед пересчётом — по его
+ * цене: на зум-ауте тайлы зданий и DEM идут каждые 100–300 мс, и пересчёт за сотни мс повторялся бы на каждый.
+ */
 function scheduleIndoorBadges() {
   clearTimeout(badgeTimer);
+  const now = performance.now();
+  if (!badgeWaitSince) badgeWaitSince = now;
+  const quiet = Math.min(1500, Math.max(150, badgeCost * 3));
+  const delay = Math.max(0, Math.min(quiet, badgeWaitSince + BADGE_MAX_WAIT_MS - now));
   badgeTimer = setTimeout(() => {
     // Пересчёт при новых данных — сотни мс (комплексы indoor без здания, отнесение к зданиям): не во время жеста
     // и в простое браузера, а не посреди кадров догрузки
     if (map.isMoving()) { map.once('moveend', scheduleIndoorBadges); return; }
-    const run = () => timed('значки планов', updateIndoorBadges);
+    const run = () => {
+      badgeWaitSince = 0;
+      const t = performance.now();
+      timed('значки планов', updateIndoorBadges);
+      badgeCost = performance.now() - t;
+    };
     if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 1000 }); else run();
-  }, 150);
+  }, delay);
 }
 
 /** Здания в видимой области, у которых есть indoor-полигоны (помещения, коридоры…), — значок над верхом. */
@@ -12119,7 +12129,7 @@ function updateIndoorBadges() {
   // Комплексы indoor без здания (вестибюль, переход, станция) — свой значок на земле
   // Комплекс целиком, а не обрезанный кадром: станция при разных кадрах распадалась бы на разные куски
   const R = COMPLEX_REACH;
-  for (const c of timed('комплексы indoor без здания', () => orphanComplexes([bbox[0] - R, bbox[1] - R, bbox[2] + R, bbox[3] + R]))) {
+  for (const c of timed('комплексы indoor без здания', () => orphanComplexes([bbox[0] - R, bbox[1] - R, bbox[2] + R, bbox[3] + R], true))) {
     if (c.box[2] < bbox[0] || c.box[0] > bbox[2] || c.box[3] < bbox[1] || c.box[1] > bbox[3]) continue;
     const n = c.features.filter((f) => INDOOR_PLAN_KINDS.has(f.kind) && !f.line && f.polygons.length).length;
     if (n < BADGE_MIN_POLYGONS) continue;
@@ -12136,7 +12146,6 @@ function updateIndoorBadges() {
   indoorBadges.set(badges);
 }
 
-const COMPLEX_PREFIX = 'indoor-complex:';
 /** Запас вокруг кадра при сборке комплексов, градусы (~1 км): комплекс собирается по загруженным данным целиком. */
 const COMPLEX_REACH = 0.01;
 
@@ -12156,44 +12165,36 @@ function indoorRegion(bbox: Bbox): Bbox {
 }
 /** Последние результаты по подписи: вернулись в прежнюю ячейку — без пересчёта. */
 const complexCache = new Map<string, { key: string; features: IndoorFeature[]; box: Bbox }[]>();
-function orphanComplexes(bbox: Bbox): { key: string; features: IndoorFeature[]; box: Bbox }[] {
-  const fs = orphanIndoor(indoorRegion(bbox));
+/** Последние комплексы по области — для карты, пока воркер считает новые. */
+const complexLast = new Map<string, Complex[]>();
+type Complex = { key: string; features: IndoorFeature[]; box: Bbox };
+/** bg — для карты: связность считается в воркере, пока — прежние комплексы области. */
+function orphanComplexes(bbox: Bbox, bg = false): Complex[] {
+  const region = indoorRegion(bbox), regionKey = region.join(',');
+  const fs = orphanIndoor(region, bg);
   // Тот же набор объектов (кадр сдвинулся, пришёл тайл в стороне) — те же комплексы
   let hsh = 0;
   for (const f of fs) { const k = f.key + (f.polygons[0]?.outer.length ?? 0) + f.levels.join(); for (let i = 0; i < k.length; i++) hsh = (Math.imul(hsh, 31) + k.charCodeAt(i)) | 0; }
   const sig = `${fs.length}|${hsh}`;
   const hit = complexCache.get(sig);
-  if (hit) return hit;
+  if (hit) { complexLast.set(regionKey, hit); return hit; }
+  if (bg) {
+    indoorWorkerComplexes(sig, fs).then((groups) => {
+      if (!groups) return;
+      const out = groups.map((g) => ({ key: g.key, box: g.box, features: g.idx.map((i) => fs[i]) }));
+      complexCache.set(sig, out);
+      if (complexCache.size > 6) complexCache.delete(complexCache.keys().next().value!);
+      complexLast.set(regionKey, out);
+      scheduleIndoorBadges();
+    });
+    return complexLast.get(regionKey) ?? [];
+  }
   const out = timed('indoor: комплексы (компоненты)', () => orphanComplexesOf(fs), () => `${fs.length}`);
   complexCache.set(sig, out);
   if (complexCache.size > 6) complexCache.delete(complexCache.keys().next().value!);
+  complexLast.set(regionKey, out);
   return out;
 }
-/**
- * Постоянный ключ комплекса без здания — его самый старый объект OSM: отношение с наименьшим id, иначе путь, иначе
- * точка. Новые объекты получают бóльшие id, так что ключ не меняется, пока комплекс дополняют или делят;
- * меняется, только если удалят сам якорь. Правленные в сессии (отрицательные id) якорем не бывают, пока есть другие.
- */
-function complexAnchor(features: IndoorFeature[]): string {
-  const rank = { relation: 0, way: 1, node: 2 } as Record<string, number>;
-  const parse = (k: string) => { const [type, id] = k.replace('#poi', '').split('/'); return { k: `${type}/${id}`, type, id: Number(id) }; };
-  const all = features.map((f) => parse(f.key)).filter((x) => Number.isFinite(x.id));
-  const pool = all.some((x) => x.id > 0) ? all.filter((x) => x.id > 0) : all;
-  pool.sort((a, b) => (rank[a.type] ?? 3) - (rank[b.type] ?? 3) || Math.abs(a.id) - Math.abs(b.id));
-  return pool[0]?.k ?? features.map((f) => f.key).sort()[0];
-}
-
-function orphanComplexesOf(fs: IndoorFeature[]): { key: string; features: IndoorFeature[]; box: Bbox }[] {
-  const find = indoorComponents(fs);
-  const groups = new Map<number, IndoorFeature[]>();
-  fs.forEach((f, i) => { const r = find(i); (groups.get(r) ?? groups.set(r, []).get(r)!).push(f); });
-  return [...groups.values()].map((features) => {
-    let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
-    for (const f of features) for (const p of f.polygons) for (const [x, y] of p.outer) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
-    return { key: COMPLEX_PREFIX + complexAnchor(features), features, box: [w, s, e, n] as Bbox };
-  }).filter((c) => Number.isFinite(c.box[0]));
-}
-
 /** Доля площади этажа, покрытая indoor-полигонами, начиная с которой у этажа есть план. */
 const PLAN_COVERAGE = 0.3;
 
@@ -19107,7 +19108,7 @@ function buildMapPlan(key: string, sig: string) {
 }
 
 function mapIndoorPlans(bbox: Bbox): ContextPlan[] {
-  const cs = orphanComplexes([bbox[0] - COMPLEX_REACH, bbox[1] - COMPLEX_REACH, bbox[2] + COMPLEX_REACH, bbox[3] + COMPLEX_REACH]);
+  const cs = orphanComplexes([bbox[0] - COMPLEX_REACH, bbox[1] - COMPLEX_REACH, bbox[2] + COMPLEX_REACH, bbox[3] + COMPLEX_REACH], true);
   const list: ContextPlan[] = [];
   for (const c of cs) {
     if (c.box[2] < bbox[0] || c.box[0] > bbox[2] || c.box[3] < bbox[1] || c.box[1] > bbox[3]) continue;
@@ -19170,8 +19171,8 @@ let contextBuildingsCache: { sig: string; buildings: Map<string, BuildingGroup> 
  * и проверки всех объектов — сотни мс. Сбрасывается при смене тайлов, видимости, правок indoor и отнесения.
  */
 let orphanState: { sig: string; detached: Set<string>; grid?: Map<string, Feature3D[]>; verdict: Map<IndoorFeature, boolean> } | undefined;
-function orphanIndoor(bbox: Bbox): IndoorFeature[] {
-  const detached = detachedIndoor(bbox);
+function orphanIndoor(bbox: Bbox, bg = false): IndoorFeature[] {
+  const detached = detachedIndoor(bbox, bg);
   // Здания рисуются позже прихода тайла: сетка по нарисованным — с их счётчиком, иначе план под ещё не
   // показанным зданием так и остался бы «без здания»
   const sig = `${overpass.revision}|${overpass.renderRevision}|${overpass.visibilityRevision}|${indoorEditRev}|${hiddenUnderground().length}`;
@@ -19210,63 +19211,6 @@ function orphanIndoor(bbox: Bbox): IndoorFeature[] {
   }));
 }
 
-/**
- * Связные компоненты indoor-объектов: общие узлы (кроме skip — узлов контуров зданий: граница здания разрывает
- * связность) и вложение в помещение, площадку, коридор или этаж на общем уровне. Возвращает find(i) → корень.
- */
-function indoorComponents(fs: IndoorFeature[], skip?: Set<number>, apart?: (a: number, b: number) => boolean): (i: number) => number {
-  const parent = fs.map((_, i) => i);
-  const find = (i: number): number => { while (parent[i] !== i) i = parent[i] = parent[parent[i]]; return i; };
-  // apart — связь через границу здания: не склеивает (её видит вызывающий)
-  const join = (a: number, b: number) => { if (apart?.(a, b)) return; const x = find(a), y = find(b); if (x !== y) parent[x] = y; };
-  const byNode = new Map<number, number>();
-  // Точки (двери, кассы, магазины) не связывают: дверь — общий узел стен по обе стороны, через неё склеились бы
-  // соседние здания и метро; точка лишь присоединяется к тому, в чём лежит (ниже)
-  fs.forEach((f, i) => {
-    if (f.point) return;
-    for (const p of f.polygons) for (const id of [...(p.outerIds ?? []), ...(p.innerIds ?? []).flat()]) {
-      if (skip?.has(id)) continue;
-      const j = byNode.get(id);
-      if (j === undefined) byNode.set(id, i); else join(i, j);
-    }
-  });
-  const CELL = 0.0005, grid = new Map<string, number[]>(), boxes: Bbox[] = [];
-  fs.forEach((f, i) => {
-    if (f.line || f.point || !f.polygons.length || !(f.kind === 'level' || f.kind === 'room' || f.kind === 'area' || f.kind === 'corridor')) return;
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const p of f.polygons) for (const [x, y] of p.outer) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-    boxes[i] = [x0, y0, x1, y1];
-    for (let a = Math.floor(x0 / CELL); a <= Math.floor(x1 / CELL); a++) for (let b = Math.floor(y0 / CELL); b <= Math.floor(y1 / CELL); b++) {
-      const k = `${a},${b}`; const l = grid.get(k); if (l) l.push(i); else grid.set(k, [i]);
-    }
-  });
-  fs.forEach((f, i) => {
-    const p = indoorAnchor(f);
-    if (!p) return;
-    // Рамка — до точной проверки: в ячейке десятки помещений, а pointInRing по этажу в сотни вершин дорог
-    const j = (grid.get(`${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)}`) ?? []).find((j) => {
-      if (j === i) return false;
-      const b = boxes[j];
-      return p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3]
-        && fs[j].levels.some((n) => f.levels.includes(n)) && fs[j].polygons.some((q) => pointInRingFast(p, q.outer));
-    });
-    if (j !== undefined) join(i, j);
-  });
-  // Стены-линии вокруг неразмеченного помещения: замкнуты сами на себя, без общих узлов с соседями, а первая
-  // точка — в щели толщины стены, ни в чьём полигоне. Их место — по любой вершине внутри полигона или у его
-  // края (до толщины стены); иначе они уходят в отдельный «комплекс» и пропадают с плана
-  const WALL_REACH = 1.5;
-  fs.forEach((f, i) => {
-    if (!f.line || f.kind !== 'wall') return;
-    for (const p of f.polygons[0]?.outer ?? []) {
-      const j = (grid.get(`${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)}`) ?? []).find((j) => j !== i
-        && fs[j].levels.some((n) => f.levels.includes(n))
-        && fs[j].polygons.some((q) => pointInRingFast(p, q.outer) || nearRing(p, q.outer, WALL_REACH)));
-      if (j !== undefined) { join(i, j); return; }
-    }
-  });
-  return find;
-}
 
 const detachedCache = new Map<string, Set<string>>();
 const detachedQuick = new Map<string, { rev: number; out: Set<string> }>();
@@ -19276,10 +19220,14 @@ const detachedQuick = new Map<string, { rev: number; out: Set<string> }>();
  * под вокзалом), и кусок внутри здания, связанный через его границу с внешним комплексом втрое больше себя
  * (колонны той платформы). Граница здания связность разрывает: вокзал не склеивается со станцией под площадью.
  */
-function detachedIndoor(bbox: Bbox): Set<string> {
+/** Последний ответ по области (без ревизии и правок) — для карты, пока воркер считает новый. */
+const detachedLast = new Map<string, Set<string>>();
+const EMPTY_DETACHED = new Set<string>();
+function detachedIndoor(bbox: Bbox, bg = false): Set<string> {
   // Сетка 0,02° с запасом 0,01°: кадр, кадр с запасом комплексов и рамка здания попадают в одну область
   const q = 0.02, m = 0.01, b: Bbox = [Math.floor((bbox[0] - m) / q) * q, Math.floor((bbox[1] - m) / q) * q, Math.ceil((bbox[2] + m) / q) * q, Math.ceil((bbox[3] + m) / q) * q];
-  const region = `${b.map((x) => x.toFixed(2)).join(',')}|${overpass.visibilityRevision}|${indoorEditRev}`;
+  const regionKey = b.map((x) => x.toFixed(2)).join(',');
+  const region = `${regionKey}|${overpass.visibilityRevision}|${indoorEditRev}`;
   // Тайлы с прошлого раза не менялись — тот же ответ без подсчёта подписи (она сама — сотни мс на 30 тыс. объектов)
   const quick = detachedQuick.get(region);
   if (quick && quick.rev === overpass.revision) return quick.out;
@@ -19296,115 +19244,25 @@ function detachedIndoor(bbox: Bbox): Set<string> {
   for (const f of buildingsAll) mix(f.key + (f.version ?? '') + f.polygons.length);
   const sig = `${region}|${fsAll.length}|${buildingsAll.length}|${hsh}`;
   const hit = detachedCache.get(sig);
-  if (hit) { detachedQuick.set(region, { rev: overpass.revision, out: hit }); return hit; }
-  const out = timed('indoor: отнесение к зданиям', () => {
-    // Все загруженные объёмы с контурами: голый контур отношения (вокзал) не рисуется, но indoor в нём — его
-    const buildings = buildingsAll;
-    const CELL = 0.0005, grid = new Map<string, Feature3D[]>(), wall = new Set<number>();
-    for (const f of buildings) {
-      for (const p of f.polygons) for (const id of [...(p.outerIds ?? []), ...(p.innerIds ?? []).flat()]) wall.add(id);
-      const [x0, y0, x1, y1] = featureBox(f);
-      for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(y0 / CELL); j <= Math.floor(y1 / CELL); j++) {
-        const k = `${i},${j}`; const a = grid.get(k); if (a) a.push(f); else grid.set(k, [f]);
-      }
-    }
-    const fs = fsAll.filter((f) => !isBareTransit(f));
-    // Рамки колец зданий — точка проверяется только кольцами, в рамку которых попала; ключ здания — один раз на объект
-    const ringBoxes = new Map<Feature3D, { r: LonLat[]; b: Bbox }[]>();
-    const ringsOf = (x: Feature3D) => {
-      let v = ringBoxes.get(x);
-      if (!v) ringBoxes.set(x, v = x.polygons.map((q) => {
-        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const [a, c] of q.outer) { x0 = Math.min(x0, a); x1 = Math.max(x1, a); y0 = Math.min(y0, c); y1 = Math.max(y1, c); }
-        return { r: q.outer, b: [x0, y0, x1, y1] as Bbox };
-      }));
-      return v;
-    };
-    const inside = (x: Feature3D, p: LonLat) => ringsOf(x).some(({ r, b: bb }) => p[0] >= bb[0] && p[0] <= bb[2] && p[1] >= bb[1] && p[1] <= bb[3] && pointInRingFast(p, r));
-    // Дом — группа (отношение), иначе контур здания, иначе сама часть: часть без отношения лежит в своём контуре,
-    // так что точка в ней попадёт и в него. implicitBuilding (поиск частей вокруг контура) на тысячи зданий — секунды
-    const rank = (x: Feature3D) => groupOf(x.key) ? 0 : x.tags.building && x.tags.building !== 'no' && !x.tags['building:part'] ? 1 : 2;
-    const buildingAt = (p: LonLat) => {
-      let best: Feature3D | undefined, br = 3;
-      for (const x of grid.get(`${Math.floor(p[0] / CELL)},${Math.floor(p[1] / CELL)}`) ?? []) {
-        const rx = rank(x);
-        if (rx < br && inside(x, p)) { best = x; br = rx; if (!rx) break; }
-      }
-      return best;
-    };
-    const keys = new Map<string, string>();
-    const keyOf = (x: Feature3D) => {
-      let k = keys.get(x.key);
-      if (k === undefined) keys.set(x.key, k = groupOf(x.key)?.key ?? x.key);
-      return k;
-    };
-    const keyAt = (p: LonLat) => { const x = buildingAt(p); return x && keyOf(x); };
-    // Дом объекта — здание, где хотя бы половина его вершин (и якорь); платформа под вокзалом краем — не его
-    const anchorAt = fs.map((f) => { const p = indoorAnchor(f); return p ? buildingAt(p) : undefined; });
-    const anchorIn = anchorAt.map((x) => x && keyOf(x));
-    const home = fs.map((f, i) => {
-      const own = anchorIn[i], first = anchorAt[i];
-      if (!own || !first || f.line || f.point || !f.polygons.length) return own;
-      // Сначала — кольца того же объёма, что и у якоря (почти всегда он); счёт обрывается, как только исход ясен
-      const pts = [...f.polygons.flatMap((p) => p.outer), indoorAnchor(f)!], need = pts.length / 2;
-      let yes = 0, no = 0;
-      for (const q of pts) {
-        // Вершина на стене (контур этажа по контуру здания) — внутри: точка ровно на границе даёт случайный ответ
-        if (inside(first, q) || keyAt(q) === own || ringsOf(first).some(({ r }) => nearRing(q, r, 0.3))) yes++; else no++;
-        if (yes >= need) return own;
-        if (no > pts.length - need) return undefined;
-      }
-      return yes >= need ? own : undefined;
+  if (hit) { detachedQuick.set(region, { rev: overpass.revision, out: hit }); detachedLast.set(regionKey, hit); return hit; }
+  const groupKeys = new Map<string, string>();
+  for (const f of buildingsAll) { const k = groupOf(f.key)?.key; if (k) groupKeys.set(f.key, k); }
+  // Для карты (bg) — в воркере: пока считается, прежний ответ области (или пусто); готов — значки и контуры заново
+  if (bg) {
+    const prev = detachedLast.get(regionKey);
+    const rev = overpass.revision;
+    indoorWorkerDetached(sig, fsAll, buildingsAll, groupKeys).then((res) => {
+      if (!res) return;
+      detachedQuick.set(region, { rev, out: res });
+      if (detachedCache.size > 8) detachedCache.delete(detachedCache.keys().next().value!);
+      detachedCache.set(sig, res);
+      detachedLast.set(regionKey, res);
+      scheduleIndoorBadges();
     });
-    const area = fs.map((f) => f.line || f.point ? 0 : f.polygons.reduce((a, p) => a + polyArea(p), 0));
-    const cut: [number, number][] = [];
-    const find = indoorComponents(fs, wall, (a, c) => { if (home[a] === home[c]) return false; cut.push([a, c]); return true; });
-    const compArea = new Map<number, number>();
-    fs.forEach((_, i) => compArea.set(find(i), (compArea.get(find(i)) ?? 0) + area[i]));
-    // Кусок в здании, связанный через его границу с внешним комплексом втрое больше себя (колонны станции под
-    // вокзалом), — часть того комплекса
-    const outsideLinked = new Map<number, Set<number>>();
-    for (const [a, c] of cut) {
-      const [inn, out] = home[a] && !home[c] ? [a, c] : home[c] && !home[a] ? [c, a] : [-1, -1];
-      if (inn < 0) continue;
-      const r = find(inn);
-      (outsideLinked.get(r) ?? outsideLinked.set(r, new Set()).get(r)!).add(find(out));
-    }
-    const candidates = new Set<number>();
-    for (const [r, outs] of outsideLinked) {
-      const outArea = [...outs].reduce((a, o) => a + (compArea.get(o) ?? 0), 0);
-      if (outArea > 3 * (compArea.get(r) ?? 0)) candidates.add(r);
-    }
-    // …и только если на всех его уровнях у здания больше ничего нет: двери и стены вокзала на 0 связаны с площадью
-    // снаружи, но этаж 0 — его; колонны станции на -4 — нет
-    const levelsOf = new Map<string, Set<number>>();
-    fs.forEach((f, i) => { const h = home[i]; if (h && !candidates.has(find(i))) for (const n of f.levels) (levelsOf.get(h) ?? levelsOf.set(h, new Set()).get(h)!).add(n); });
-    const members = new Map<number, number[]>();
-    fs.forEach((_, i) => { const r = find(i); if (candidates.has(r)) (members.get(r) ?? members.set(r, []).get(r)!).push(i); });
-    const moved = new Set<number>();
-    for (const [r, idx] of members) {
-      const kept = levelsOf.get(home[idx[0]]!);
-      if (!kept || idx.every((i) => fs[i].levels.every((n) => !kept.has(n)))) moved.add(r);
-    }
-    const detached = new Set<string>();
-    // Не принадлежит ни одному зданию — тоже: выгрузка здания (его собственный запрос) даёт ту же платформу
-    // с другой геометрией мультиполигона, и по ней она «в здании»
-    // Точки и линии (двери и стены по контуру) лежат на самой границе — по ним дом не определить, их не трогаем
-    // Контур этажа (indoor=level) в здании — этаж этого здания, внешнему комплексу его не отдаём; вместе с ним —
-    // объекты того же этажа, целиком лежащие в нём
-    const outlines = fs.map((f, i) => i).filter((i) => fs[i].kind === 'level' && home[i] && !fs[i].line && fs[i].polygons.length);
-    const within = (f: IndoorFeature, o: IndoorFeature) => {
-      const pts = f.point ? [f.point] : f.polygons.flatMap((p) => p.outer);
-      return pts.length > 0 && pts.every((q) => o.polygons.some((p) => pointInRingFast(q, p.outer) || nearRing(q, p.outer, 0.05)));
-    };
-    const kept = new Set(outlines);
-    if (outlines.length) fs.forEach((f, i) => {
-      if (kept.has(i) || !moved.has(find(i))) return;
-      if (outlines.some((o) => (home[o] === home[i] || f.point || f.line) && fs[o].levels.some((n) => f.levels.includes(n)) && within(f, fs[o]))) kept.add(i);
-    });
-    fs.forEach((f, i) => { if ((!home[i] && !f.point && !f.line) || (moved.has(find(i)) && !kept.has(i))) detached.add(f.key); });
-    return detached;
-  });
+    return prev ?? EMPTY_DETACHED;
+  }
+  const out = timed('indoor: отнесение к зданиям', () => computeDetached(fsAll, buildingsAll, groupKeys));
+  detachedLast.set(regionKey, out);
   if (detachedCache.size > 8) detachedCache.delete(detachedCache.keys().next().value!);
   detachedCache.set(sig, out);
   if (detachedQuick.size > 8) detachedQuick.delete(detachedQuick.keys().next().value!);
@@ -20029,9 +19887,44 @@ async function syncMapPassageEdits(keys: string[]) {
 }
 
 // Перекрытия стеклянных частей — на высотах полов из той же раскладки, что у панели «Этажи»; с пустотами второго света
+/**
+ * Сетка плит за стеклом — по зданию; считается не в сборке зданий, а отложенно в простое: на здании с планом это
+ * сотни мс (этажи indoor, второй свет), а ревизия тайлов меняется с каждым тайлом — при догрузке пересчёт шёл бы
+ * посреди кадров на каждый. Пока нет свежей — прежняя (или плиты по этажам без пустот), готова новая — здание
+ * перерисовывается.
+ */
+type SlabGrid = ReturnType<typeof levelGridOf>;
+const slabGrids = new Map<string, { rev: number; grid: SlabGrid; json: string }>();
+const slabQueue = new Set<string>();
+let slabIdle = false;
+function runSlabQueue() {
+  if (slabIdle || !slabQueue.size) return;
+  slabIdle = true;
+  const idle = window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 50));
+  idle(() => {
+    slabIdle = false;
+    // Пока тайлы догружаются, ревизия меняется на каждый — считать будем после
+    if (!overpass.settled()) { setTimeout(runSlabQueue, 1000); return; }
+    const key = slabQueue.values().next().value!;
+    slabQueue.delete(key);
+    const g = groupOf(key);
+    if (g) {
+      const grid = levelGridOf(g), json = JSON.stringify(grid ?? null), prev = slabGrids.get(key);
+      slabGrids.set(key, { rev: overpass.revision, grid, json });
+      if (slabGrids.size > 64) slabGrids.delete(slabGrids.keys().next().value!);
+      if (prev?.json !== json && json !== 'null') overpass.rerenderFeatures(g.members);
+    }
+    runSlabQueue();
+  }, { timeout: 2000 });
+}
 setLevelGrid((f) => {
   const g = groupOf(f.key);
   if (!g || g.key === f.key) return;
+  const hit = slabGrids.get(g.key);
+  if (hit?.rev !== overpass.revision) { slabQueue.add(g.key); runSlabQueue(); }
+  return hit?.grid;
+});
+function levelGridOf(g: BuildingGroup) {
   const indoor = buildingIndoor(g);
   const levels = buildingLevels(g, indoor);
   if (!levels.length) return;
@@ -20043,7 +19936,7 @@ setLevelGrid((f) => {
     const at = levels.filter((l) => Math.abs(l.floor - z) < 0.01);
     return { z, holes: at.flatMap((l) => voids.get(l.n) ?? []).flatMap((v) => v.polygon) };
   });
-});
+}
 
 /** Откуда часть наследует теги в форме: контур здания, затем само отношение. Контур сам ни от кого не наследует. */
 function inheritSources(key: string): InheritSource[] {

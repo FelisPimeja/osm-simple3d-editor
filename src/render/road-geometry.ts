@@ -56,6 +56,8 @@ const PIER_STEP_MIN_M = 18;
 const PIER_STEP_MAX_M = 45;
 /** Опору, всё же вставшую на путь внизу, можно подвинуть на столько, м. */
 const PIER_NUDGE_M = 3;
+/** У концов моста опор нет (там устой), м. */
+const PIER_END_M = 4;
 const TUNNEL_CLEARANCE_M = 5;
 const RAIL_CLEARANCE_M = 6.5;
 const ROAD_CLEARANCE_M = 5;
@@ -215,6 +217,8 @@ const RAIL_JUNCTION_GROUND_M = 1.5;
  */
 const ROAD_JUNCTION_GROUND_M = 2.5;
 const ROAD_MAX_GRADE = 0.1;
+/** Как далеко от вершины над пересечением берёт её высоту параллельное полотно того же моста, м. */
+const BRIDGE_SHARE_M = 20;
 /** У такого перекрёстка подход последние метры идёт ровно (к стыку — по прямой, без перелома)… */
 const JUNCTION_FLAT_M = 8;
 /** …а затем уклон нарастает плавно (дуга) на этой длине, м. */
@@ -885,6 +889,28 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
   }
+  // Параллельные полотна одного моста (проезжая часть и тротуары — отдельные несвязанные пути): пересечение найдено
+  // под одним из них, а держать высоту над ним должны все — вершина другого полотна рядом с вершиной над
+  // пересечением (не дальше BRIDGE_SHARE_M) получает ту же высоту
+  if (coreHeight.size) {
+    const comp = new Map<number, number>();
+    const cFind = (v: number): number => { let r = v; while (comp.get(r) !== undefined && comp.get(r) !== r) r = comp.get(r)!; return r; };
+    for (const v of deckAdj.keys()) comp.set(v, v);
+    edges.forEach((e) => { if (comp.has(e.a) && comp.has(e.b) && raised(e.way) && crossedGroups.has(group[e.way])) comp.set(cFind(e.a), cFind(e.b)); });
+    const gOf = (v: number) => group[edges[deckAdj.get(v)![0]].way];
+    const cores = [...coreHeight].filter(([v]) => deckAdj.has(v)).map(([v, h]) => ({ v, h, c: cFind(v), g: gOf(v) }));
+    const add = new Map<number, number>();
+    for (const v of deckAdj.keys()) {
+      const c = cFind(v), g = gOf(v);
+      let best = -Infinity;
+      for (const k of cores) {
+        if (k.g !== g || k.c === c || k.h <= best) continue;
+        if (Math.hypot(xs[k.v] - xs[v], ys[k.v] - ys[v]) <= BRIDGE_SHARE_M) best = k.h;
+      }
+      if (best > (coreHeight.get(v) ?? -Infinity)) add.set(v, best);
+    }
+    for (const [v, h] of add) coreHeight.set(v, h);
+  }
   // Отдельный пешеходный мост над железной дорогой — прямой, без горба: всё полотно на высоте самого высокого
   // пересечения (лестницы и пандусы к нему — отдельные пути)
   {
@@ -1084,6 +1110,29 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // перед ним дотягивается до нуля круче (не круче ROAD_MAX_GRADE от перекрёстка)
   {
     const groundJ: number[] = [];
+    /** Ровный участок, дуга, затем прямая ROAD_MAX_GRADE: наибольшая высота на расстоянии d от перекрёстка. */
+    const junctionLim = (d: number) => {
+      const x = Math.max(0, d - JUNCTION_FLAT_M);
+      return ROAD_MAX_GRADE * (x < JUNCTION_EASE_M ? (x * x) / (2 * JUNCTION_EASE_M) : x - JUNCTION_EASE_M / 2);
+    };
+    // Перекрёсток на земле — только если подход успевает к нему спуститься: каждая закреплённая высота (край моста,
+    // тоннеля) не выше предела на своём расстоянии. Иначе (мост в паре метров) — обрыв: перекрёсток часть подъёма
+    const reachable = (v0: number) => {
+      const dist = new Map<number, number>([[v0, 0]]), heap = new MinHeap();
+      heap.push(v0, 0);
+      while (heap.size) {
+        const [v, k] = heap.pop();
+        if (k > dist.get(v)!) continue;
+        for (const ei of adj[v]) {
+          const u = other(edges[ei], v), d = k + len(edges[ei]);
+          if (d >= (dist.get(u) ?? Infinity) || d > 150) continue;
+          if (pinned[u]) { if (Math.abs(height[u]) > junctionLim(d) + 0.05) return false; continue; }
+          dist.set(u, d);
+          heap.push(u, d);
+        }
+      }
+      return true;
+    };
     for (let v = 0; v < n; v++) {
       if (pinned[v] || height[v] === 0 || Math.abs(height[v]) >= ROAD_JUNCTION_GROUND_M) continue;
       let roads = 0, ok = true;
@@ -1092,7 +1141,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (wayHeight[w] !== undefined || isRailTags(tags)) { ok = false; break; }
         if (!PATHS.has(tags.highway)) roads++;
       }
-      if (ok && roads >= 3) groundJ.push(v);
+      if (ok && roads >= 3 && reachable(v)) groundJ.push(v);
     }
     if (groundJ.length) {
       for (const v of groundJ) { pinned[v] = 1; height[v] = 0; }
@@ -1113,9 +1162,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       junctionCap = () => { for (let v = 0; v < n; v++) {
         if (pinned[v] || dist[v] === Infinity) continue;
-        // Ровный участок у стыка, затем дуга (уклон растёт от нуля), затем прямая ROAD_MAX_GRADE
-        const x = Math.max(0, dist[v] - JUNCTION_FLAT_M);
-        const lim = ROAD_MAX_GRADE * (x < JUNCTION_EASE_M ? (x * x) / (2 * JUNCTION_EASE_M) : x - JUNCTION_EASE_M / 2);
+        const lim = junctionLim(dist[v]);
         height[v] = Math.max(-lim, Math.min(lim, height[v]));
       } };
       junctionCap();
@@ -1127,6 +1174,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const capUnder = () => {
     if (!underPairs.length) return;
     const lim = new Float64Array(n).fill(Infinity);
+    /** Нижний путь, от которого пришёл предел: на полотно другого моста (поднятый путь) предел не переходит —
+     * иначе ограничение от дорожки под эстакадой через общий узел опускало соседний мост (излом у стыка) */
+    const seedWay = new Int32Array(n).fill(-1);
     const heap = new MinHeap();
     for (const { ei, ej, te, tf, dBase } of underPairs) {
       const e = edges[ei], f = edges[ej];
@@ -1135,16 +1185,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const lf = len(f);
       for (const [v, d] of [[f.a, tf * lf], [f.b, (1 - tf) * lf]] as const) {
         const c = cap + grade[ej] / RAMP_EASE * d;
-        if (c < lim[v]) { lim[v] = c; heap.push(v, c); }
+        if (c < lim[v]) { lim[v] = c; seedWay[v] = f.way; heap.push(v, c); }
       }
     }
     while (heap.size) {
       const [v, c] = heap.pop();
       if (c > lim[v]) continue;
       for (const ei of adj[v]) {
-        const u = other(edges[ei], v), nc = c + grade[ei] / RAMP_EASE * len(edges[ei]);
+        const u = other(edges[ei], v), nc = c + grade[ei] / RAMP_EASE * len(edges[ei]), w = edges[ei].way;
         if (pinned[u] || nc >= lim[u]) continue;
+        // (лестница-переход с моста на землю — не полотно)
+        const deck = (x: number) => (wayHeight[x] ?? 0) > 0 && !transitionSteps.has(x) && x !== seedWay[v];
+        if (deck(w) || adj[u].some((ej) => deck(edges[ej].way))) continue;
         lim[u] = nc;
+        seedWay[u] = seedWay[v];
         heap.push(u, nc);
       }
     }
@@ -1912,22 +1966,26 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     // Шаг (одинаковый в пределах моста) и сдвиг первой опоры — с наименьшим числом опор на путях внизу; при
     // равенстве — шаг ближе к PIER_STEP_M, затем больший наименьший запас
-    let best: { step: number; phase: number; bad: number; dev: number; min: number } | undefined;
+    let best: { step: number; phase: number; bad: number; dev: number; min: number; asym: number } | undefined;
     for (let step = PIER_STEP_MIN_M; step <= PIER_STEP_MAX_M; step++) {
       for (let phase = 0; phase < step; phase++) {
-        let bad = 0, min = Infinity;
+        let bad = 0, min = Infinity, first = -1, last = -1;
         for (let i = phase; i < n1; i += step) {
-          if (Number.isNaN(clr[i])) continue;
+          if (Number.isNaN(clr[i]) || i < PIER_END_M || i > n1 - 1 - PIER_END_M) continue;
           if (clr[i] < 0) bad++;
           min = Math.min(min, clr[i]);
+          if (first < 0) first = i;
+          last = i;
         }
+        // Опоры — симметрично по мосту (одна — посередине), а не от его начала
+        const asym = first < 0 ? Infinity : Math.abs(first - (n1 - 1 - last));
         const dev = Math.abs(step - PIER_STEP_M);
-        if (!best || bad < best.bad || (bad === best.bad && (dev < best.dev || (dev === best.dev && min > best.min)))) best = { step, phase, bad, dev, min };
+        if (!best || bad < best.bad || (bad === best.bad && (dev < best.dev || (dev === best.dev && (asym < best.asym || (asym === best.asym && min > best.min)))))) best = { step, phase, bad, dev, min, asym };
       }
     }
     if (!best) continue;
     for (let i = best.phase; i < n1; i += best.step) {
-      if (Number.isNaN(clr[i])) continue;
+      if (Number.isNaN(clr[i]) || i < PIER_END_M || i > n1 - 1 - PIER_END_M) continue;
       // Опора на пути внизу — подвинуть на пару метров, если рядом свободнее
       let j = i;
       for (let d = 1; d <= PIER_NUDGE_M && clr[j] < 0; d++) for (const k of [i - d, i + d]) if (k >= 0 && k < n1 && !Number.isNaN(clr[k]) && clr[k] > clr[j]) j = k;

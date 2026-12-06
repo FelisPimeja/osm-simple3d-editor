@@ -124,9 +124,21 @@ function dotTexture(): THREE.Texture {
   return (dot = new THREE.CanvasTexture(c));
 }
 /** Точки концов путей: белая подложка и цвет поверх. */
+/** Точки концов линий — только в этом радиусе от центра карты, м (дальше они сливаются в сплошную рябь). */
+const END_RADIUS_M = 1000;
+/** Центр карты в локальных метрах сборки — общий для всех материалов точек концов. */
+const endCenter = { value: new THREE.Vector2(0, 0) };
 function endPoints(pos: Float32Array, col: Float32Array, px0 = END_PX): THREE.Group {
   const g = new THREE.Group(), px = devicePixelRatio || 1;
-  const mat = (size: number, o: THREE.PointsMaterialParameters) => new THREE.PointsMaterial({ ...o, size: size * px, sizeAttenuation: false, map: dotTexture(), alphaTest: 0.5, depthTest: true, depthWrite: false });
+  const mat = (size: number, o: THREE.PointsMaterialParameters) => {
+    const m = new THREE.PointsMaterial({ ...o, size: size * px, sizeAttenuation: false, map: dotTexture(), alphaTest: 0.5, depthTest: true, depthWrite: false });
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.endCenter = endCenter;
+      sh.vertexShader = sh.vertexShader.replace('void main() {', `uniform vec2 endCenter;\nvoid main() {`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\nif (distance(position.xy, endCenter) > ${END_RADIUS_M}.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }`);
+    };
+    return m;
+  };
   const under = new THREE.Points(geometry(pos), mat(px0 + 3, { color: 0xffffff }));
   const over = new THREE.Points(geometry(pos, col), mat(px0, { vertexColors: true }));
   under.renderOrder = 14; over.renderOrder = 15;
@@ -164,6 +176,8 @@ export class RoadsDebug implements RoadsDebugHook {
   constructor(private readonly view: { viewProjection: THREE.Matrix4; repaint(): void; canvas(): HTMLCanvasElement }) {
     this.group.renderOrder = 10;
   }
+
+  setCenter(x: number, y: number) { endCenter.value.set(x, y); }
 
   hideModel() { return this.hideRoads || this.modes.ramps; }
 

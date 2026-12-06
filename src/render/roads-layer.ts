@@ -82,6 +82,8 @@ export interface RoadsDebugHook {
   hideModel(): boolean;
   /** Ключ фильтра модели по видам путей ('' — без фильтра) и сам фильтр по метке треугольника (RoadPart.ways). */
   filterKey(): string;
+  /** Центр карты в локальных метрах сборки (каждый кадр): по нему прячутся дальние точки концов линий. */
+  setCenter?(x: number, y: number): void;
   modelFilter(): ((label: number) => boolean) | undefined;
 }
 
@@ -230,6 +232,10 @@ export class RoadsLayer implements CustomLayerInterface {
     const main = new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]);
     this.camera.projectionMatrix = main.multiply(this.model);
     const model = !this.modelHidden;
+    if (this.debugHook?.setCenter && this.map) {
+      const c = MercatorCoordinate.fromLngLat(this.map.getCenter(), 0);
+      this.debugHook.setCenter((c.x - this.origin.x) / this.metre, -(c.y - this.origin.y) / this.metre);
+    }
     const fk = this.debugHook?.filterKey() ?? '';
     if (fk !== this.filterKey) { this.filterKey = fk; this.applyFilter(this.debugHook?.modelFilter()); }
     // Рёбра полотна путям не принадлежат — при фильтре видов их не показываем

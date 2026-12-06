@@ -1281,7 +1281,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const cap = deck - DECK_M - clearance(ways[f.way].tags) - dBase;
       const lf = len(f);
       for (const [v, d] of [[f.a, tf * lf], [f.b, (1 - tf) * lf]] as const) {
-        const c = cap + grade[ej] / RAMP_EASE * d;
+        const c = cap + (railE0[ej] ? grade[ej] : grade[ej] / RAMP_EASE) * d;
         if (c < lim[v]) { lim[v] = c; seedWay[v] = f.way; heap.push(v, c); }
       }
     }
@@ -1289,7 +1289,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const [v, c] = heap.pop();
       if (c > lim[v]) continue;
       for (const ei of adj[v]) {
-        const u = other(edges[ei], v), nc = c + grade[ei] / RAMP_EASE * len(edges[ei]), w = edges[ei].way;
+        // Рельсы — полным уклоном, как их подход (см. cone)
+        const u = other(edges[ei], v), nc = c + (railE0[ei] ? grade[ei] : grade[ei] / RAMP_EASE) * len(edges[ei]), w = edges[ei].way;
         if (pinned[u] || nc >= lim[u]) continue;
         // (лестница-переход с моста на землю — не полотно)
         const deck = (x: number) => (wayHeight[x] ?? 0) > 0 && !transitionSteps.has(x) && x !== seedWay[v];
@@ -1510,7 +1511,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (let round = 0; round < 2; round++) {
       target.set(height);
       for (let v = 0; v < n; v++) {
-        if (pinned[v] || !adj[v].length) continue;
+        // Рельсы — без этого: соседние пути у стрелки шли бы общей площадкой (их выравнивает свой блок выше)
+        if (pinned[v] || !adj[v].length || railVertex[v]) continue;
         const wv = edges[adj[v][0]].way;
         // На земле поднимается только тротуар вдоль проезжей части: его отдельный путь не связан с подходом по сети
         const onGround = height[v] <= GROUND_EPS;
@@ -1521,6 +1523,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of grid.get(gk(gx + ax, gy + ay)) ?? []) {
           const f = edges[fj];
           if (adj[v].some((ei) => edges[ei].way === f.way)) continue;
+          if (isRailTags(ways[f.way].tags)) continue;
           // Тротуар на земле поднимается только к подходу проезжей части, не к отдельному пешеходному мосту рядом
           if (onGround && PATHS.has(ways[f.way].tags.highway)) continue;
           const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;

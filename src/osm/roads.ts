@@ -53,8 +53,10 @@ export function roadLevel(tags: Record<string, string>): number {
   let l = Number.parseFloat(tags.layer ?? '');
   // Indoor-путь без layer: уровень — из level (нижний из перечисленных), как его кладёт план этажа
   if (!Number.isFinite(l) && tags.indoor && tags.indoor !== 'no' && tags.level) l = Math.min(...tags.level.split(';').map(Number.parseFloat).filter(Number.isFinite));
-  // Отрицательный layer без тоннеля и навеса — путь на земле (layer лишь порядок отрисовки, а не глубина)
-  if (Number.isFinite(l) && l < 0 && !isTunnel(tags) && !(tags.covered && tags.covered !== 'no')) return 0;
+  // Отрицательный layer без тоннеля и навеса — путь на земле (layer лишь порядок отрисовки, а не глубина). Под землёй
+  // (location=underground, indoor: вестибюль метро) — это уровень, даже без tunnel
+  const below = isTunnel(tags) || (tags.covered && tags.covered !== 'no') || tags.location === 'underground' || (tags.indoor && tags.indoor !== 'no');
+  if (Number.isFinite(l) && l < 0 && !below) return 0;
   if (Number.isFinite(l)) return Math.max(-5, Math.min(5, Math.round(l)));
   if (isBridge(tags)) return 1;
   if (isTunnel(tags)) return -1;

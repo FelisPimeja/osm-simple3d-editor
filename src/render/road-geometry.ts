@@ -208,6 +208,17 @@ const RAIL_FILL_MIN_M = 0.5;
 const RAIL_PARALLEL_M = 15;
 /** Стрелка, до которой подъём к мосту дошёл ниже этого, остаётся на земле, м. */
 const RAIL_JUNCTION_GROUND_M = 1.5;
+/**
+ * Перекрёсток наземных дорог, до которого подход (съезд из тоннеля, с моста) не успел дойти к земле с обычным уклоном
+ * (осталось меньше этого, м), — на земле: улица не проседает, а подход перед ним становится круче, но не круче
+ * ROAD_MAX_GRADE. Выше — перекрёсток часть подъёма (примыкание к насыпи у моста).
+ */
+const ROAD_JUNCTION_GROUND_M = 2.5;
+const ROAD_MAX_GRADE = 0.1;
+/** У такого перекрёстка подход последние метры идёт ровно (к стыку — по прямой, без перелома)… */
+const JUNCTION_FLAT_M = 8;
+/** …а затем уклон нарастает плавно (дуга) на этой длине, м. */
+const JUNCTION_EASE_M = 16;
 /** Слияние веток: угол между ними не больше, °; участок вровень с основной (и столько же — переход), м. */
 const MERGE_ANGLE = 30;
 const MERGE_M = 40;
@@ -915,6 +926,35 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     if (steps[ei] && count > 0 && wayLenAll[e.way] > 0) return Math.max(0.1, Math.min(1.2, (count * STEP_RISE_M) / wayLenAll[e.way]));
     return steps[ei] ? STEPS_GRADE : isRailTags(tags) ? RAIL_GRADE : PATHS.has(tags.highway) ? PATH_GRADE : ROAD_GRADE;
   });
+  // Стык тоннелей разной глубины (layer -1 → -2) — пандус, а не ступенька: у мелкого тоннеля вершины у стыка
+  // откреплены на длину спуска (с уклоном конуса), и конус от глубокого ведёт полотно вниз плавно
+  {
+    const tunnelH = (ei: number) => { const h = wayHeight[edges[ei].way]; return h !== undefined && h < 0 && pinnedEdge[ei] ? h : undefined; };
+    const free: number[] = [];
+    for (let v = 0; v < n; v++) {
+      if (!pinCount[v] || coreHeight.has(v) || humpHeight.has(v)) continue;
+      const hs = adj[v].map(tunnelH).filter((h): h is number => h !== undefined);
+      if (hs.length < 2) continue;
+      const deep = Math.min(...hs), shallow = Math.max(...hs);
+      if (shallow - deep < 0.5) continue;
+      const reach = new Map<number, number>([[v, 0]]), queue = [v];
+      free.push(v);
+      while (queue.length) {
+        const u = queue.shift()!;
+        for (const ei of adj[u]) {
+          if (tunnelH(ei) !== shallow) continue;
+          const w = other(edges[ei], u), d = reach.get(u)! + len(edges[ei]);
+          if (d >= (reach.get(w) ?? Infinity) || d > (shallow - deep) / (grade[ei] / RAMP_EASE)) continue;
+          // дальше — вершина с другой глубиной или над пересечением: не трогаем
+          if (coreHeight.has(w) || adj[w].some((ej) => { const h = tunnelH(ej); return h !== undefined && h !== shallow; })) continue;
+          reach.set(w, d);
+          free.push(w);
+          queue.push(w);
+        }
+      }
+    }
+    for (const v of free) pinned[v] = 0;
+  }
   // Полотно моста над пересечениями: (1) участки с разной нужной высотой — без обрывов: низкий поднимаем так, чтобы
   // уклон к высокому вдоль моста был не круче уклона подходов; (2) без провалов между ними — свободные вершины
   // полотна только поднимаем к среднему соседей (полотно тянется прямой от горба к горбу)
@@ -1036,8 +1076,51 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (let v = 0; v < n; v++) if (!pinned[v] && best[v] > 0) { const t = best[v] / src[v]; best[v] = src[v] * t * t * (3 - 2 * t); }
     return best;
   };
-  const up = cone(1), down = cone(-1);
+  let up = cone(1), down = cone(-1);
+  /** Предел высоты от наземного перекрёстка (см. ниже); держится и после сглаживания. */
+  let junctionCap: (() => void) | undefined;
   for (let v = 0; v < n; v++) if (!pinned[v]) height[v] = up[v] - down[v];
+  // Перекрёсток наземных дорог (≥ 3 ветвей проезжей части), куда подход дошёл почти до земли, — на земле; подход
+  // перед ним дотягивается до нуля круче (не круче ROAD_MAX_GRADE от перекрёстка)
+  {
+    const groundJ: number[] = [];
+    for (let v = 0; v < n; v++) {
+      if (pinned[v] || height[v] === 0 || Math.abs(height[v]) >= ROAD_JUNCTION_GROUND_M) continue;
+      let roads = 0, ok = true;
+      for (const ei of adj[v]) {
+        const w = edges[ei].way, tags = ways[w].tags;
+        if (wayHeight[w] !== undefined || isRailTags(tags)) { ok = false; break; }
+        if (!PATHS.has(tags.highway)) roads++;
+      }
+      if (ok && roads >= 3) groundJ.push(v);
+    }
+    if (groundJ.length) {
+      for (const v of groundJ) { pinned[v] = 1; height[v] = 0; }
+      up = cone(1); down = cone(-1);
+      for (let v = 0; v < n; v++) if (!pinned[v]) height[v] = up[v] - down[v];
+      // Предел от перекрёстка: |h| ≤ ROAD_MAX_GRADE × путь до него (по свободным вершинам)
+      const dist = new Float64Array(n).fill(Infinity), heap = new MinHeap();
+      for (const v of groundJ) { dist[v] = 0; heap.push(v, 0); }
+      while (heap.size) {
+        const [v, k] = heap.pop();
+        if (k > dist[v]) continue;
+        for (const ei of adj[v]) {
+          const u = other(edges[ei], v), d = k + len(edges[ei]);
+          if (pinned[u] || d >= dist[u] || PATHS.has(ways[edges[ei].way].tags.highway)) continue;
+          dist[u] = d;
+          heap.push(u, d);
+        }
+      }
+      junctionCap = () => { for (let v = 0; v < n; v++) {
+        if (pinned[v] || dist[v] === Infinity) continue;
+        // Ровный участок у стыка, затем дуга (уклон растёт от нуля), затем прямая ROAD_MAX_GRADE
+        const x = Math.max(0, dist[v] - JUNCTION_FLAT_M);
+        const lim = ROAD_MAX_GRADE * (x < JUNCTION_EASE_M ? (x * x) / (2 * JUNCTION_EASE_M) : x - JUNCTION_EASE_M / 2);
+        height[v] = Math.max(-lim, Math.min(lim, height[v]));
+      } };
+      junctionCap();
+    }
+  }
 
   // Путь под мостом не выше «полотно − настил − габарит»: подъём к своему мосту (насыпь, развязка) начинается после
   // эстакады над ним. Ограничение расходится от места пересечения с уклоном подхода — профиль без ступеньки
@@ -1078,6 +1161,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (let v = 0; v < n; v++) { const p = nb[v]; tmp[v] = p ? height[v] * 0.5 + (height[p[0]] + height[p[1]]) * 0.25 : height[v]; }
     height.set(tmp);
   }
+  junctionCap?.();
 
   // --- Железная дорога между близкими мостами не ныряет на землю: перегон между двумя поднятыми точками (не дальше
   // RAIL_FILL_MAX_M) поднимается до прямой между ними. Горб моста без пересечений тут не остановка — он тоже на прямой
@@ -1305,6 +1389,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   roadStage('ширины');
   // --- Какие отрезки рисуем: неплоские пути целиком, подходы — пока они над (под) землёй
+  // Ровный выход к наземному перекрёстку — после всех сглаживаний
+  junctionCap?.();
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
   edges.forEach((e, i) => { if (drawn[i]) { drawnAdj[e.a].push(i); drawnAdj[e.b].push(i); } });

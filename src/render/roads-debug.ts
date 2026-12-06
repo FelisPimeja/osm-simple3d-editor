@@ -81,10 +81,11 @@ const PATH_END_PX = 5;
 /** Точки концов — чуть выше линии: в её плоскости они спорили бы с ней по глубине, м. */
 const END_LIFT = 0.2;
 const FOOT = new Set(['footway', 'path', 'steps', 'cycleway', 'bridleway', 'corridor']);
-/** Виды линий для раздельного показа: автодороги, пешеходные (и вело) дорожки, железные дороги, трамвай, метро. */
-export type RoadLineKind = 'road' | 'foot' | 'rail' | 'tram' | 'subway';
-export const ROAD_LINE_KINDS: RoadLineKind[] = ['road', 'foot', 'rail', 'tram', 'subway'];
+/** Виды линий для раздельного показа: автодороги, пешеходные (и вело) дорожки, железные дороги, трамвай, метро, indoor. */
+export type RoadLineKind = 'road' | 'foot' | 'rail' | 'tram' | 'subway' | 'indoor';
+export const ROAD_LINE_KINDS: RoadLineKind[] = ['road', 'foot', 'rail', 'tram', 'subway', 'indoor'];
 function lineKindOf(tags: Record<string, string>): RoadLineKind {
+  if (tags.indoor && tags.indoor !== 'no' && !isRailTags(tags)) return 'indoor';
   if (tags.railway === 'tram') return 'tram';
   if (tags.railway === 'subway') return 'subway';
   if (isRailTags(tags)) return 'rail';
@@ -138,7 +139,7 @@ export class RoadsDebug implements RoadsDebugHook {
   readonly group = new THREE.Group();
   readonly modes: Record<RoadDebugMode, boolean> = { lines: true, piers: false, ribbons: false, ramps: false };
   /** Какие виды путей показаны — во всех слоях отладки и в модели дорог. */
-  readonly lineKinds: Record<RoadLineKind, boolean> = { road: true, foot: true, rail: true, tram: true, subway: true };
+  readonly lineKinds: Record<RoadLineKind, boolean> = { road: true, foot: true, rail: true, tram: true, subway: true, indoor: true };
   /** Группы каждого вида во всех слоях (линии, опоры, ленты, рампы) — видимость по lineKinds. */
   private kindGroups = new Map<RoadLineKind, THREE.Group[]>();
   /** Меняется при переключении видов: слой дорог по нему перестраивает фильтр модели. */
@@ -154,7 +155,9 @@ export class RoadsDebug implements RoadsDebugHook {
   private rampWays = new Int32Array(0);
   private objects: Partial<Record<RoadDebugMode, THREE.Object3D>> = {};
   private highlight?: THREE.Object3D;
-  picked?: RoadDebugPick;
+  /** Выбранные (Shift+клик добавляет и убирает); последний — основной. */
+  picks: RoadDebugPick[] = [];
+  get picked(): RoadDebugPick | undefined { return this.picks[this.picks.length - 1]; }
   /** Сборка поменялась (выбор снят) или вид переключён — перерисовать карту и панель свойств. */
   onChange?: () => void;
 
@@ -168,7 +171,7 @@ export class RoadsDebug implements RoadsDebugHook {
     this.modes[mode] = on;
     const o = this.objects[mode];
     if (o) o.visible = on;
-    if (!on && this.picked?.mode === mode) this.select(undefined);
+    if (!on && this.picks.some((p) => p.mode === mode)) this.setPicks(this.picks.filter((p) => p.mode !== mode));
     this.view.repaint();
   }
 
@@ -176,7 +179,7 @@ export class RoadsDebug implements RoadsDebugHook {
     this.lineKinds[kind] = on;
     for (const g of this.kindGroups.get(kind) ?? []) g.visible = on;
     this.kindRev++;
-    if (!on && this.picked && this.kindOf[this.picked.wi] === kind) this.select(undefined);
+    if (!on && this.picks.some((p) => this.kindOf[p.wi] === kind)) this.setPicks(this.picks.filter((p) => this.kindOf[p.wi] !== kind));
     this.view.repaint();
   }
 
@@ -238,7 +241,7 @@ export class RoadsDebug implements RoadsDebugHook {
     // Начертание: ж/д — двойная линия, тоннель — пунктир, мост — с тёмной обводкой
     const L = d.lines, nl = L.length / LS;
     const kind = ways.map((w) => {
-      const cat = lineKindOf(w.tags), rail = cat === 'rail' || cat === 'tram' || cat === 'subway', path = cat === 'foot';
+      const cat = lineKindOf(w.tags), rail = cat === 'rail' || cat === 'tram' || cat === 'subway', path = cat === 'foot' || cat === 'indoor';
       return { cat, rail, path, steps: w.tags.highway === 'steps', tunnel: isTunnel(w.tags), bridge: isBridge(w.tags), px: rail ? RAIL_PX : w.tags.highway === 'steps' ? STEPS_PX : path ? PATH_PX : LINE_PX };
     });
     this.kindOf = kind.map((k) => k.cat);
@@ -289,7 +292,7 @@ export class RoadsDebug implements RoadsDebugHook {
       if (i === 0 || L[(i - 1) * LS + 6] !== wi) end(wi, L[j], L[j + 1], L[j + 2], L[j + 8]);
       if (i === nl - 1 || L[(i + 1) * LS + 6] !== wi) end(wi, L[j + 3], L[j + 4], L[j + 5], L[j + 9]);
     }
-    for (const [cat, e] of ends) if (e.p.length) this.kindGroup(lines, cat).add(endPoints(new Float32Array(e.p), new Float32Array(e.c), cat === 'foot' ? PATH_END_PX : END_PX));
+    for (const [cat, e] of ends) if (e.p.length) this.kindGroup(lines, cat).add(endPoints(new Float32Array(e.p), new Float32Array(e.c), cat === 'foot' || cat === 'indoor' ? PATH_END_PX : END_PX));
     this.add('lines', lines, 12);
 
     // Опоры
@@ -372,9 +375,11 @@ export class RoadsDebug implements RoadsDebugHook {
     this.add('ramps', ramps, 5);
 
     // Выбор держится, если путь остался (по id)
-    if (this.picked) {
-      const wi = ways.findIndex((w) => w.id === this.picked!.way.id);
-      this.select(wi >= 0 ? { mode: this.picked.mode, wi, way: ways[wi] } : undefined);
+    if (this.picks.length) {
+      this.setPicks(this.picks.flatMap((p) => {
+        const wi = ways.findIndex((w) => w.id === p.way.id);
+        return wi >= 0 ? [{ mode: p.mode, wi, way: ways[wi] }] : [];
+      }));
     } else this.onChange?.();
     this.view.repaint();
   }
@@ -473,13 +478,20 @@ export class RoadsDebug implements RoadsDebugHook {
     return { mode, wi, way: this.ways[wi], ...extra };
   }
 
-  /** Выбрать (подсветить) или снять выбор. */
-  select(p: RoadDebugPick | undefined) {
-    this.picked = p;
+  /** Выбрать (подсветить) или снять выбор; add — Shift: добавить путь к выбранным или убрать его. */
+  select(p: RoadDebugPick | undefined, add = false) {
+    if (!p) this.setPicks([]);
+    else if (!add) this.setPicks([p]);
+    else this.setPicks(this.picks.some((q) => q.way.id === p.way.id) ? this.picks.filter((q) => q.way.id !== p.way.id) : [...this.picks, p]);
+  }
+
+  private setPicks(picks: RoadDebugPick[]) {
+    this.picks = picks;
     if (this.highlight) { this.group.remove(this.highlight); dispose(this.highlight); this.highlight = undefined; }
     const d = this.data;
-    if (p && d) {
+    if (picks.length && d) {
       const hl = new THREE.Group();
+      for (const p of picks) {
       // Весь путь — осью (при любом виде), выбранный отрезок — лентой, опора — линией
       const L = d.lines, seg: number[] = [];
       for (let i = 0; i < L.length / LS; i++) if (L[i * LS + 6] === p.wi) seg.push(L[i * LS], L[i * LS + 1], L[i * LS + 2] + LINE_LIFT * 2, L[i * LS + 3], L[i * LS + 4], L[i * LS + 5] + LINE_LIFT * 2);
@@ -504,6 +516,7 @@ export class RoadsDebug implements RoadsDebugHook {
         const T = this.rampPos, tris: number[] = [];
         for (let t = 0; t < this.rampWays.length; t++) if (this.rampWays[t] === p.wi) for (let k = 0; k < 9; k++) tris.push(T[t * 9 + k]);
         hl.add(new THREE.Mesh(geometry(new Float32Array(tris)), new THREE.MeshBasicMaterial({ color: PICKED, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthTest: false, depthWrite: false })));
+      }
       }
       hl.renderOrder = 20;
       hl.traverse((c) => { c.frustumCulled = false; c.renderOrder = Math.max(c.renderOrder, 20); });

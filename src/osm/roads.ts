@@ -33,8 +33,6 @@ export function isRailTags(tags?: Record<string, string>): boolean {
 }
 
 export function isRoadTags(tags?: Record<string, string>): boolean {
-  // Переходы и коридоры внутри зданий (indoor=*) — не мосты и не тоннели, их рисует план этажа
-  if (tags?.indoor && tags.indoor !== 'no') return false;
   if (isRailTags(tags)) return true;
   const h = tags?.highway;
   return !!h && !SKIP_HIGHWAY.has(h) && tags.area !== 'yes';
@@ -50,7 +48,9 @@ export function isTunnel(tags: Record<string, string>): boolean {
 
 /** Уровень пути: layer, а без него мост — 1, тоннель — -1, остальное — 0. */
 export function roadLevel(tags: Record<string, string>): number {
-  const l = Number.parseFloat(tags.layer ?? '');
+  let l = Number.parseFloat(tags.layer ?? '');
+  // Indoor-путь без layer: уровень — из level (нижний из перечисленных), как его кладёт план этажа
+  if (!Number.isFinite(l) && tags.indoor && tags.indoor !== 'no' && tags.level) l = Math.min(...tags.level.split(';').map(Number.parseFloat).filter(Number.isFinite));
   // Отрицательный layer без тоннеля и навеса — путь на земле (layer лишь порядок отрисовки, а не глубина)
   if (Number.isFinite(l) && l < 0 && !isTunnel(tags) && !(tags.covered && tags.covered !== 'no')) return 0;
   if (Number.isFinite(l)) return Math.max(-5, Math.min(5, Math.round(l)));

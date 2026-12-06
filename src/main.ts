@@ -1843,6 +1843,20 @@ function showRoadsDebugInfo() {
   const stat = document.getElementById('roads-debug-stat')!;
   stat.textContent = d?.stats() ?? '';
   if (!d || !p) { if (infoEl.dataset.roadDebug) { infoEl.innerHTML = ''; delete infoEl.dataset.roadDebug; } return; }
+  if (d.picks.length > 1) {
+    // Несколько путей: список и общие теги (разные значения — «разные»), как у выбора дорог
+    const all = d.picks.map((q) => q.way.tags);
+    const keys = [...new Set(all.flatMap((t) => Object.keys(t)))].sort((a, b) => a.localeCompare(b));
+    const tagRows = keys.map((k) => {
+      const vals = new Set(all.map((t) => t[k] as string | undefined));
+      return `<tr><td>${esc(k)}</td><td>${vals.size === 1 && !vals.has(undefined) ? esc(all[0][k]) : `<span class="hint">${tr('разные значения')}</span>`}</td></tr>`;
+    }).join('');
+    infoEl.dataset.roadDebug = '1';
+    infoEl.innerHTML = `<h2>${tr('Выбрано путей: {n}', { n: d.picks.length })}</h2>`
+      + `<p class="hint">${d.picks.map((q) => `<a href="${server().web}/way/${q.way.id}" target="_blank" rel="noopener">way/${q.way.id}</a>`).join(', ')} · отладка дорог · только просмотр</p>`
+      + `<details class="all-tags" open><summary>${tr('Все теги')}</summary><table>${tagRows}</table></details>`;
+    return;
+  }
   const { rows, tags } = d.info(p);
   const kind = { lines: 'Линия дороги', piers: 'Опора моста', ribbons: 'Лента полотна', ramps: 'Рампа' }[p.mode];
   const tagRows = Object.keys(tags).sort((a, b) => a.localeCompare(b)).map((k) => `<tr><td>${esc(k)}</td><td>${esc(tags[k])}</td></tr>`).join('');
@@ -3321,7 +3335,8 @@ map.on('click', (e) => {
   // Отладка дорог (dev) — тоже раньше зданий и дорог
   if (roadsDebug && gfx.roadsDebug) {
     const p = roadsDebug.pickAt(e.point.x, e.point.y);
-    if (p) { select(undefined); clearTileHighlight(); roadsDebug.select(p); return; }
+    if (p) { select(undefined); clearTileHighlight(); roadsDebug.select(p, e.originalEvent.shiftKey); return; }
+    if (e.originalEvent.shiftKey && roadsDebug.picks.length) return;
     if (roadsDebug.picked) roadsDebug.select(undefined);
   }
   if (paintTool.active) {

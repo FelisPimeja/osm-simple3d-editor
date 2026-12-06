@@ -1870,6 +1870,11 @@ function showRoadsDebugInfo() {
 }
 
 /** Проверки дорог по показанным дорогам (с правками сессии). */
+/** Проблемы дорог и рельсов в кадре. */
+function viewRoadIssues(): Issue[] {
+  const vb = map.getBounds();
+  return roadIssues().filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }));
+}
 function roadIssues(): Issue[] {
   const roads = liveRoads();
   return [...validateRoadRailNodes(roads), ...validatePathRoadNodes(roads), ...validatePathRamps(roads),
@@ -17158,8 +17163,7 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   yield;
   // Дороги, соединённые с рельсовым путём другого уровня (тоннель метро, ж/д мост) общим узлом — в кадре
   {
-    const vb = map.getBounds();
-    issues.push(...timed('проверка дорог и рельсов', () => roadIssues().filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
+    issues.push(...timed('проверка дорог и рельсов', viewRoadIssues));
   }
   yield;
   // Отдельные деревья в кадре (не входят в здания): размеры
@@ -17393,8 +17397,8 @@ function renderIssues() {
     ...indoorAll.flatMap((f) => validateIndoor(f, isInteriorDoor(f, focusedBuilding), !pairedKeys.has(f.key) && outerDoor!(f), innerEntrance(f, outerDoor!))), ...validateSolidWallDoors(indoorAll), ...validateRepeatedRooms(indoorAll), ...validateWallPerimeters(indoorAll), ...validateStackedEscalators(indoorAll), ...validateUnleveledPois(indoorAll), ...validateEscalators(indoorAll, ((ls) => (n: number) => { const l = ls.find((x) => x.n === n); return l && { floor: l.floor, explicit: !!l.explicit }; })(buildingLevels(focusedBuilding, indoorAll)))] : [];
   const duplicates = focusedBuilding && !plan ? duplicateIssues(groupFeatures(focusedBuilding), overpass.renderedFeatures().map((r) => r.feature)) : [];
   focusIssues = [...simpleIssues, ...duplicates, ...indoorIssues];
-  // Слой зданий выключен — проверку карты не считаем (пересчитаем, когда включат)
-  if (!focus && !buildingsView.shown) mapIssues = [];
+  // Слой зданий выключен — проверку зданий не считаем (пересчитаем, когда включат), дороги — как обычно
+  if (!focus && !buildingsView.shown) { if (mapIssuesDirty) { mapIssues = viewRoadIssues(); mapIssuesDirty = false; } }
   else if (!focus && mapIssuesDirty) runMapIssues();
   // Есть выбор — только проблемы выбранных объектов (в режиме здания само здание целиком не фильтрует)
   const picked = issueFilterKeys();

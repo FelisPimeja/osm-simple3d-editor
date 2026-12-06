@@ -1429,6 +1429,21 @@ export function validateRoadRailNodes(ways: RoadWay[]): Issue[] {
     const railLevels = new Set(rails.map((r) => levelKey(r.tags)));
     // Дороги другого уровня, чем все рельсовые пути узла (переезд в одном уровне — не ошибка)
     const off = roads.filter((r) => !railLevels.has(levelKey(r.tags)));
+    // Рельсы уровня, на котором в узле нет ни одной дороги, когда дорога в узле в одном уровне с другими рельсами
+    // (улица и трамвай на земле, а через их узел проходит тоннель метро): отсоединять — этот рельсовый путь
+    const roadLevels = new Set(roads.map((r) => levelKey(r.tags)));
+    const offRails = rails.filter((r) => !roadLevels.has(levelKey(r.tags)));
+    if (off.length < roads.length && offRails.length) {
+      const rail = offRails[0];
+      const kind = isTunnel(rail.tags) ? tr('тоннель') : isBridge(rail.tags) ? tr('мост') : tr('путь');
+      const name = rail.tags.name ?? `way/${rail.id}`;
+      out.push({
+        key: `way/${rail.id}`, other: `way/${roads[0].id}`, level: 'warning', code: 'road-rail-node', points: [c],
+        text: tr('Рельсовый путь другого уровня ({kind}: {name}) соединён общим узлом {node} с дорогой на земле — его утянет на её уровень.', { node, kind, name }),
+        fix: { label: tr('отсоединить рельсовый путь от узла'), tags: {}, detachNode: { node, ways: offRails.map((r) => `way/${r.id}`), at: c } },
+      });
+      continue;
+    }
     if (!off.length) continue;
     const rail = rails.find((r) => isTunnel(r.tags) || isBridge(r.tags)) ?? rails[0];
     const kind = isTunnel(rail.tags) ? tr('тоннель') : isBridge(rail.tags) ? tr('мост') : tr('путь');

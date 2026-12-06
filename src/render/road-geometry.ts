@@ -2111,6 +2111,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     if (!drawn[ei]) return;
     const tags = ways[e.way].tags;
     if (!isBridge(tags) && !((wayHeight[e.way] ?? 0) > 0)) return;
+    // Коридор внутри здания (indoor) держит само здание — опоры не нужны
+    if (tags.indoor && tags.indoor !== 'no') return;
     // Тротуар на общем полотне с проезжей частью держится на её опорах
     if (PATHS.has(tags.highway) && [0, 1].some((k) => neighbour[k][ei] >= 0 && !PATHS.has(ways[edges[neighbour[k][ei]].way].tags.highway))) return;
     const l = pierWays.get(e.way); if (l) l.push(ei); else pierWays.set(e.way, [ei]);

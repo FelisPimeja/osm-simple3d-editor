@@ -36,6 +36,8 @@ const STEP_RISE_M = 0.16;
 const STEPS_LANDING_M = 2;
 /** Наибольший уклон марша между площадками (~38°). */
 const STEPS_MAX_GRADE = 0.78;
+/** Площадка между маршами каскада лестниц — дорожки на земле не длиннее этого, м. */
+const STEPS_CASCADE_M = 15;
 /** Мост с layer=0 (через ручей и т. п.) — чуть над землёй, м. */
 const LOW_BRIDGE_M = 1.5;
 /** Пешеходный мост, под которым ничего нет, — середина не выше, м. */
@@ -1056,6 +1058,44 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const groundRoad = es.some((ei) => { const w = edges[ei].way, t = ways[w].tags; return !PATHS.has(t.highway) && !isRailTags(t) && wayHeight[w] === undefined; });
     if (!groundRoad || !es.some((ei) => wayHeight[edges[ei].way] !== undefined)) continue;
     if (es.every((ei) => wayHeight[edges[ei].way] === undefined || PATHS.has(ways[edges[ei].way].tags.highway))) { pinned[v] = 1; height[v] = 0; }
+  }
+
+  // Лестница-переход соединяет два уровня: конец на мосту (в тоннеле) держит уровень, а нижний (верхний) конец —
+  // на земле, даже если рядом дорожка-пандус, которая не успевает спуститься своим уклоном. Каскад — марш, площадка
+  // (дорожки на земле не длиннее STEPS_CASCADE_M), следующий марш — на землю выходит конец последнего марша, площадки
+  // между маршами — промежуточные уровни
+  {
+    const firstEdge = new Int32Array(ways.length).fill(-1), lastEdge = new Int32Array(ways.length).fill(-1);
+    edges.forEach((e, ei) => { if (firstEdge[e.way] < 0) firstEdge[e.way] = ei; lastEdge[e.way] = ei; });
+    const onLevel = (v: number) => adj[v].some((ei) => { const w = edges[ei].way; return wayHeight[w] !== undefined && !transitionSteps.has(w); });
+    const groundSteps = (w: number) => ways[w].tags.highway === 'steps' && wayHeight[w] === undefined;
+    const landing = (w: number) => wayHeight[w] === undefined && PATHS.has(ways[w].tags.highway) && ways[w].tags.highway !== 'steps';
+    for (const wi of transitionSteps) {
+      if (firstEdge[wi] < 0) continue;
+      const a = edges[firstEdge[wi]].a, b = edges[lastEdge[wi]].b;
+      if (onLevel(a) === onLevel(b)) continue;
+      let foot = onLevel(a) ? b : a;
+      const seen = new Set([wi]);
+      for (let hop = 0; hop < 4; hop++) {
+        const dist = new Map([[foot, 0]]), queue = [foot];
+        let next = -1, entry = -1;
+        while (queue.length && next < 0) {
+          const v = queue.shift()!;
+          for (const ei of adj[v]) {
+            const w = edges[ei].way;
+            if (groundSteps(w) && !seen.has(w)) { next = w; entry = v; break; }
+            if (!landing(w)) continue;
+            const u = other(edges[ei], v), d = dist.get(v)! + len(edges[ei]);
+            if (d <= STEPS_CASCADE_M && d < (dist.get(u) ?? Infinity)) { dist.set(u, d); queue.push(u); }
+          }
+        }
+        if (next < 0) break;
+        seen.add(next);
+        const s = edges[firstEdge[next]].a, t = edges[lastEdge[next]].b;
+        foot = entry === s ? t : s;
+      }
+      if (!pinned[foot] && !onLevel(foot)) { pinned[foot] = 1; height[foot] = 0; }
+    }
   }
 
   // Подход — S-образный (smoothstep): полого у земли, круче посередине, полого у полотна, без изломов. Наибольший

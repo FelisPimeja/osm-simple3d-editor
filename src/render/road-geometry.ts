@@ -1165,6 +1165,74 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
   }
 
+  /** Пути каскадов маршей (профиль уже задан по всей цепочке — площадки у концов маршей не делаем). */
+  const cascadeWays = new Set<number>();
+  // Каскад маршей: лестницы и эскалаторы, разбитые на сегменты, и короткие площадки между ними (без ответвлений в узлах
+  // стыка) — один спуск: перепад между крайними узлами делится между маршами по длине, площадки ровные
+  {
+    const wayEdges: number[][] = ways.map(() => []);
+    edges.forEach((e, ei) => wayEdges[e.way].push(ei));
+    const endsOf = (w: number) => { const es = wayEdges[w]; return es.length ? [edges[es[0]].a, edges[es[es.length - 1]].b] : undefined; };
+    const wayLen = (w: number) => wayEdges[w].reduce((s, ei) => s + len(edges[ei]), 0);
+    const flight = (w: number) => ways[w].tags.highway === 'steps' || transitionRamp(w);
+    const waysAt = (v: number) => [...new Set(adj[v].map((ei) => edges[ei].way))];
+    /** Сосед по каскаду через узел v: ровно два пути в узле — продолжение цепочки. */
+    const nextAt = (v: number, from: number) => { const ws = waysAt(v); return ws.length === 2 ? ws.find((w) => w !== from) : undefined; };
+    const landing = (w: number) => PATHS.has(ways[w].tags.highway) && !flight(w) && wayLen(w) <= STEPS_CASCADE_M;
+    const done = new Uint8Array(ways.length);
+    for (let w0 = 0; w0 < ways.length; w0++) {
+      if (done[w0] || !flight(w0) || !endsOf(w0)) continue;
+      // Цепочка в обе стороны от марша: [путь, вход, выход]
+      const chain: [number, number, number][] = [];
+      const [a0, b0] = endsOf(w0)!;
+      const walk = (start: number, w: number, dir: 1 | -1) => {
+        const out: [number, number, number][] = [];
+        let v = start, cur = w;
+        for (let hop = 0; hop < 12; hop++) {
+          const nw = nextAt(v, cur);
+          if (nw === undefined || done[nw] || out.some((x) => x[0] === nw) || nw === w0) break;
+          const e = endsOf(nw);
+          if (!e || (e[0] !== v && e[1] !== v) || (!flight(nw) && !landing(nw))) break;
+          const far = e[0] === v ? e[1] : e[0];
+          out.push(dir === 1 ? [nw, v, far] : [nw, far, v]);
+          v = far; cur = nw;
+        }
+        // Площадка на краю — не часть каскада
+        while (out.length && !flight(out[out.length - 1][0])) out.pop();
+        return out;
+      };
+      const fwd = walk(b0, w0, 1), back = walk(a0, w0, -1);
+      chain.push(...back.reverse(), [w0, a0, b0], ...fwd);
+      for (const [w] of chain) done[w] = 1;
+      if (chain.length < 2) continue;
+      // Уровень крайнего узла: путь на земле — 0, путь уровня — его высота, тупик — уровень самого марша
+      const anchor = (v: number, own: number) => {
+        const outer = waysAt(v).filter((w) => !chain.some((c) => c[0] === w));
+        if (!outer.length) return wayHeight[own] ?? 0;
+        if (outer.some((w) => wayHeight[w] === undefined)) return 0;
+        return Math.max(...outer.map((w) => wayHeight[w]!));
+      };
+      const start = chain[0][1], end = chain[chain.length - 1][2];
+      const h0 = anchor(start, chain[0][0]), h1 = anchor(end, chain[chain.length - 1][0]);
+      if (Math.abs(h1 - h0) < 0.1) continue;
+      const total = chain.reduce((s, [w]) => s + (flight(w) ? wayLen(w) : 0), 0);
+      if (!(total > 0)) continue;
+      for (const [w] of chain) cascadeWays.add(w);
+      let run = 0;
+      for (const [w, from] of chain) {
+        const es = wayEdges[w], fwdDir = edges[es[0]].a === from;
+        const order = fwdDir ? es : [...es].reverse();
+        let v = from;
+        pinned[v] = 1; height[v] = h0 + (h1 - h0) * run / total;
+        for (const ei of order) {
+          if (flight(w)) run += len(edges[ei]);
+          v = other(edges[ei], v);
+          pinned[v] = 1; height[v] = h0 + (h1 - h0) * run / total;
+        }
+      }
+    }
+  }
+
   // Подход — S-образный (smoothstep): полого у земли, круче посередине, полого у полотна, без изломов. Наибольший
   // уклон smoothstep — в 1,5 раза больше среднего, поэтому конус идёт с уклоном / 1,5 (подход длиннее), а высота —
   // по доле пройденного спуска от вершины, откуда он начат
@@ -1492,7 +1560,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const firstEdge = new Int32Array(ways.length).fill(-1), lastEdge = new Int32Array(ways.length).fill(-1);
     edges.forEach((e, ei) => { if (firstEdge[e.way] < 0) firstEdge[e.way] = ei; lastEdge[e.way] = ei; });
     ways.forEach((w, wi) => {
-      if (w.tags.highway !== 'steps' || firstEdge[wi] < 0) return;
+      if (w.tags.highway !== 'steps' || firstEdge[wi] < 0 || cascadeWays.has(wi)) return;
       const vs = [edges[firstEdge[wi]].a], ds = [0];
       for (let ei = firstEdge[wi]; ei <= lastEdge[wi]; ei++) { vs.push(edges[ei].b); ds.push(ds[ds.length - 1] + len(edges[ei])); }
       const total = ds[ds.length - 1];

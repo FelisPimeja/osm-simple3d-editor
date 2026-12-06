@@ -1178,7 +1178,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const waysAt = (v: number) => [...new Set(adj[v].map((ei) => edges[ei].way))];
     /** Сосед по каскаду через узел v: ровно два пути в узле — продолжение цепочки. */
     const nextAt = (v: number, from: number) => { const ws = waysAt(v); return ws.length === 2 ? ws.find((w) => w !== from) : undefined; };
-    const landing = (w: number) => PATHS.has(ways[w].tags.highway) && !flight(w) && wayLen(w) <= STEPS_CASCADE_M;
+    /** Путь на нескольких уровнях (level=-1;0) — часть перехода между ними, как марш: в каскад — любой длины. */
+    const multiLevel = (w: number) => (ways[w].tags.level ?? '').includes(';');
+    const landing = (w: number) => PATHS.has(ways[w].tags.highway) && !flight(w) && (wayLen(w) <= STEPS_CASCADE_M || multiLevel(w));
     const done = new Uint8Array(ways.length);
     for (let w0 = 0; w0 < ways.length; w0++) {
       if (done[w0] || !flight(w0) || !endsOf(w0)) continue;
@@ -1197,8 +1199,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           out.push(dir === 1 ? [nw, v, far] : [nw, far, v]);
           v = far; cur = nw;
         }
-        // Площадка на краю — не часть каскада
-        while (out.length && !flight(out[out.length - 1][0])) out.pop();
+        // Площадка на краю — не часть каскада (кроме пути на нескольких уровнях: он выводит каскад на свой уровень)
+        while (out.length && !flight(out[out.length - 1][0]) && !multiLevel(out[out.length - 1][0])) out.pop();
         return out;
       };
       const fwd = walk(b0, w0, 1), back = walk(a0, w0, -1);

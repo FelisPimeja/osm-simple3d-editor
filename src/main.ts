@@ -1845,26 +1845,40 @@ function showRoadsDebugInfo() {
   if (!d || !p) { if (infoEl.dataset.roadDebug) { infoEl.innerHTML = ''; delete infoEl.dataset.roadDebug; } return; }
   if (d.picks.length > 1) {
     // Несколько путей: список и общие теги (разные значения — «разные»), как у выбора дорог
-    const all = d.picks.map((q) => q.way.tags);
-    const keys = [...new Set(all.flatMap((t) => Object.keys(t)))].sort((a, b) => a.localeCompare(b));
-    const tagRows = keys.map((k) => {
-      const vals = new Set(all.map((t) => t[k] as string | undefined));
-      return `<tr><td>${esc(k)}</td><td>${vals.size === 1 && !vals.has(undefined) ? esc(all[0][k]) : `<span class="hint">${tr('разные значения')}</span>`}</td></tr>`;
-    }).join('');
+    const all = d.picks.map((q) => roadTags(q.way));
     infoEl.dataset.roadDebug = '1';
     infoEl.innerHTML = `<h2>${tr('Выбрано путей: {n}', { n: d.picks.length })}</h2>`
-      + `<p class="hint">${d.picks.map((q) => `<a href="${server().web}/way/${q.way.id}" target="_blank" rel="noopener">way/${q.way.id}</a>`).join(', ')} · отладка дорог · только просмотр</p>`
-      + `<details class="all-tags" open><summary>${tr('Все теги')}</summary><table>${tagRows}</table></details>`;
+      + `<p class="hint">${d.picks.map((q) => `<a href="${server().web}/way/${q.way.id}" target="_blank" rel="noopener">way/${q.way.id}</a>`).join(', ')} · отладка дорог</p>`
+      + renderMultiOtherTags(all, '').replace('data-other-key="@selection"', `data-other-key="${ROADS_KEY}"`);
     return;
   }
-  const { rows, tags } = d.info(p);
+  const { rows } = d.info(p), tags = roadTags(p.way);
   const kind = { lines: 'Линия дороги', piers: 'Опора моста', ribbons: 'Лента полотна', ramps: 'Рампа' }[p.mode];
-  const tagRows = Object.keys(tags).sort((a, b) => a.localeCompare(b)).map((k) => `<tr><td>${esc(k)}</td><td>${esc(tags[k])}</td></tr>`).join('');
   infoEl.dataset.roadDebug = '1';
   infoEl.innerHTML = objectHeading(kind, `${server().web}/way/${p.way.id}`, `way/${p.way.id}`)
-    + `<p class="hint">отладка дорог · только просмотр</p>`
+    + `<p class="hint">отладка дорог</p>`
     + `<details class="all-tags" open><summary>Сборка</summary><table>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></details>`
-    + `<details class="all-tags" open><summary>${tr('Все теги')}</summary><table>${tagRows}</table></details>`;
+    + renderOtherTags(`way/${p.way.id}`, tags);
+}
+
+/** Ключ «Других тегов» для нескольких выбранных в отладке дорог путей. */
+const ROADS_KEY = '@roads';
+/** Путь дороги в сессии правок (при первом обращении — копия из тайлов): правка тегов пересобирает дороги. */
+function trackRoad(w: RoadWay): Tagged {
+  const key = `way/${w.id}`;
+  return session.get(key) ?? session.track({ key, version: 0, tags: { ...w.tags }, line: { ids: [...w.nodes], coords: [...w.coords] } });
+}
+function roadTags(w: RoadWay): Record<string, string> {
+  return session.get(`way/${w.id}`)?.tags ?? w.tags;
+}
+/** Записать тег выбранным в отладке дорог путям (одним шагом истории). */
+function setRoadsTag(tag: string, value: string | undefined) {
+  const edits = (roadsDebug?.picks ?? []).map((q) => {
+    const tags = { ...trackRoad(q.way).tags };
+    if (value === undefined) delete tags[tag]; else tags[tag] = value;
+    return { key: `way/${q.way.id}`, tags };
+  });
+  if (edits.length) session.editMany(edits);
 }
 
 // Показ нажатых клавиш (только dev) — для записи демонстраций: крупно под панелью настроек, гаснет через секунду
@@ -20235,6 +20249,8 @@ function onSessionChange(keys: string[]) {
   syncEntranceEdits(keys);
   syncPassageEdits(keys);
   if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) { scheduleBarriers(); scheduleRoads(); }
+  // Правка тегов выбранной в отладке дорог линии — панель сразу по новым тегам (сборка догонит)
+  if (infoEl.dataset.roadDebug && roadsDebug?.picks.some((q) => keys.includes(`way/${q.way.id}`))) showRoadsDebugInfo();
   if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) { overpass.refreshTrees(); syncFloraHighlight(); }
   // Правка тегов помещения (и её отмена) — план этажа и панель свойств по новым тегам
   if (keys.some((k) => indoorEdited.has(k))) {
@@ -21561,10 +21577,17 @@ document.addEventListener('keydown', (e) => {
   el.blur();
 });
 bindOtherTags(infoEl,
-  (key, indoor) => key === ENTRANCES_KEY ? multiTagValues(selectedEntrances().map((x) => session.get(`node/${x}`)?.tags ?? entranceTags(x) ?? {})).tags
+  (key, indoor) => key === ROADS_KEY ? multiTagValues((roadsDebug?.picks ?? []).map((q) => roadTags(q.way))).tags
+    : infoEl.dataset.roadDebug && key.startsWith('way/') && !session.has(key) ? roadsDebug?.picks.find((q) => `way/${q.way.id}` === key)?.way.tags
+    : key === ENTRANCES_KEY ? multiTagValues(selectedEntrances().map((x) => session.get(`node/${x}`)?.tags ?? entranceTags(x) ?? {})).tags
     : key.startsWith(ENTRANCE_KEY_PREFIX) ? ((x) => session.get(`node/${x}`)?.tags ?? entranceTags(x))(Number(key.slice(ENTRANCE_KEY_PREFIX.length)))
     : key === '@selection' ? multiTagValues(indoor ? indoorSelection.map(f => f.tags) : selection.map(k => session.get(k)?.tags ?? entity(k)?.tags ?? {})).tags : session.get(key)?.tags ?? (indoor ? (focus ? buildingIndoor(focus) : shownIndoor).find(f => indoorKey(f.key) === key)?.tags : entity(key)?.tags),
   (key, tag, value, indoor) => {
+    if (key === ROADS_KEY) { setRoadsTag(tag, value); return; }
+    if (infoEl.dataset.roadDebug && key.startsWith('way/')) {
+      const q = roadsDebug?.picks.find((x) => `way/${x.way.id}` === key);
+      if (q) { trackRoad(q.way); session.setTags(key, { [tag]: value }); return; }
+    }
     // Входы на фасаде: теги узлов тем же путём, что их форма (одним шагом истории на все выбранные)
     if (key === ENTRANCES_KEY || key.startsWith(ENTRANCE_KEY_PREFIX)) {
       const ids = key === ENTRANCES_KEY ? selectedEntrances() : [Number(key.slice(ENTRANCE_KEY_PREFIX.length))];

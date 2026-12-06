@@ -534,6 +534,13 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   /** Пути всех показанных тайлов (с повторами — пути на границе приходят в обоих). */
+  /** Сбросить собранные ячейки: следующая сборка — с нуля (отладка). */
+  clearCache() {
+    this.cellCache.clear();
+    this.cellLast.clear();
+    this.signature = '';
+  }
+
   setRoads(all: RoadWay[], obstacles: Obstacle[] = [], allAreas: RoadArea[] = [], region?: [number, number, number, number][]) {
     if (!this.enabled) return;
     const byId = new Map<string, RoadWay>();

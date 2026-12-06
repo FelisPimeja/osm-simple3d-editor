@@ -1826,6 +1826,12 @@ function syncRoadsDebug() {
         });
       }
       d.onChange = showRoadsDebugInfo;
+      document.getElementById('roads-debug-reset')!.addEventListener('click', () => {
+        roadsLayer.clearCache();
+        const n = overpass.refreshNear();
+        scheduleRoads();
+        setStatus(tr('Кэш дорог сброшен, тайлов перезапрашивается: {n}', { n }));
+      });
       syncRoadsDebug();
     });
     return;

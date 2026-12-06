@@ -950,6 +950,17 @@ export class OverpassTiles {
     return n;
   }
 
+  /** Тайлы рядом с камерой — перезапросить в фоне (сброс кеша дорог: разбор заново). */
+  refreshNear(): number {
+    let n = 0;
+    for (const key of this.networkWanted) {
+      const e = this.cache.get(key);
+      if (e?.state === 'ready' && !e.partial && e.fetchedAt) { e.fetchedAt = 0; n++; }
+    }
+    if (n) this.update();
+    return n;
+  }
+
   async clearStore() {
     await this.store.clear();
     this.stored.clear();

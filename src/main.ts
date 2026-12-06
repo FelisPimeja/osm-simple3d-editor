@@ -523,6 +523,8 @@ if (import.meta.env.DEV && basemapCtrl) {
   // Стиль догружается и меняется (подложка, слои) — применять после каждого изменения, пока что-то выключено
   // (на первых styledata стиль ещё не загружен — поэтому и idle)
   const reapply = () => { if (!mapSymbols.text || !mapSymbols.icon) applyMapSymbols(); };
+  // style.load — сразу, как стиль разобран, до первых тайлов: подписи не успевают мелькнуть при загрузке страницы
+  map.on('style.load', reapply);
   map.on('styledata', reapply);
   map.on('idle', reapply);
   const el = document.createElement('div');

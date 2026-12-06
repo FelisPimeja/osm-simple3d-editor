@@ -24,6 +24,13 @@ export const OVERPASS_TILE_ZOOM = GRID_ZOOM;
 const CACHE_SIZE = 48;
 /** Сколько видимых тайлов показывать из готового кеша. */
 const MAX_VISIBLE = 12;
+/**
+ * Дороги собираются одной сетью по набору тайлов: ушедший из кадра тайл (поворот, сдвиг) менял бы набор — сеть
+ * пересобиралась без него, а при возврате снова. Загруженные тайлы рядом с камерой держим в сборке дорог: не дальше
+ * ROAD_KEEP_M от камеры и не больше ROAD_KEEP_MAX (дальние уходят первыми).
+ */
+const ROAD_KEEP_M = 1500;
+const ROAD_KEEP_MAX = 30;
 /** Холодные тайлы грузим только рядом с камерой, даже если у горизонта видно полгорода. */
 const API_RADIUS_METERS = 1500;
 const MAX_NETWORK_VISIBLE = 4;
@@ -75,6 +82,8 @@ const indoorBoxes = new WeakMap<IndoorFeature, Bbox>();
 export class OverpassTiles {
   private readonly cache = new Map<string, Entry>(); // порядок вставки = LRU
   private wanted: string[] = [];
+  /** Тайлы сборки дорог: показанные и недавно показанные рядом с камерой (см. ROAD_KEEP_M). */
+  private roadKeep = new Set<string>();
   private networkWanted = new Set<string>();
   pool = new RequestPool([]);
   store = new TileStore();
@@ -227,17 +236,37 @@ export class OverpassTiles {
     }
   }
 
-  /** Дороги показанных тайлов (пути на границе — по разу от каждого тайла). */
+  /** Тайлы сборки дорог: показанные плюс недавно показанные рядом с камерой, загруженные. */
+  private updateRoadKeep() {
+    if (this.mode === 'off') { this.roadKeep.clear(); return; }
+    const wanted = new Set(this.wanted);
+    const camera = cameraGroundPosition(this.map) ?? this.map.getCenter();
+    for (const k of this.wanted) this.roadKeep.add(k);
+    const rest = [...this.roadKeep].filter((k) => !wanted.has(k))
+      .map((key) => ({ key, d: distanceToTileMeters(key, camera) })).sort((a, b) => a.d - b.d);
+    let room = Math.max(0, ROAD_KEEP_MAX - wanted.size);
+    for (const { key, d } of rest) {
+      if (d > ROAD_KEEP_M || room <= 0 || this.cache.get(key)?.state !== 'ready') this.roadKeep.delete(key);
+      else room--;
+    }
+  }
+
+  /** Тайлы, по которым собираются дороги. */
+  private roadTiles(): string[] {
+    return [...new Set([...this.wanted, ...this.roadKeep])];
+  }
+
+  /** Дороги тайлов сборки (показанных и недавно показанных рядом; пути на границе — по разу от каждого тайла). */
   roads(): RoadWay[] {
     const out: RoadWay[] = [];
-    for (const k of this.wanted) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roads) out.push(...e.roads); }
+    for (const k of this.roadTiles()) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roads) out.push(...e.roads); }
     return out.filter((f) => this.visible(f));
   }
 
   /** Площади покрытия дорог показанных тайлов (на границе — по разу от каждого тайла). */
   roadAreas(): RoadArea[] {
     const out: RoadArea[] = [];
-    for (const k of this.wanted) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roadAreas) out.push(...e.roadAreas); }
+    for (const k of this.roadTiles()) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roadAreas) out.push(...e.roadAreas); }
     return out;
   }
 
@@ -520,6 +549,7 @@ export class OverpassTiles {
     this.networkWanted = new Set(near);
     this.wanted = this.mode === 'off' ? [] : [...new Set([...near, ...this.cachedVisibleTiles()])];
     const wanted = new Set(this.wanted);
+    this.updateRoadKeep();
     this.fetchMissingWoods();
 
     // И показанные, и ещё собирающиеся (их сборку removeGroup отменит)

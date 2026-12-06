@@ -1456,13 +1456,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (pinned[v] || !adj[v].length) continue;
         const wv = edges[adj[v][0]].way;
         // На земле поднимается только тротуар вдоль проезжей части: его отдельный путь не связан с подходом по сети
-        if (height[v] <= GROUND_EPS && ways[wv].tags.footway !== 'sidewalk') continue;
+        const onGround = height[v] <= GROUND_EPS;
+        if (onGround && ways[wv].tags.footway !== 'sidewalk') continue;
         const d = dirAt(v);
         if (!d) continue;
         const gx = Math.floor(xs[v] / CELL), gy = Math.floor(ys[v] / CELL);
         for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of grid.get(gk(gx + ax, gy + ay)) ?? []) {
           const f = edges[fj];
           if (adj[v].some((ei) => edges[ei].way === f.way)) continue;
+          // Тротуар на земле поднимается только к подходу проезжей части, не к отдельному пешеходному мосту рядом
+          if (onGround && PATHS.has(ways[f.way].tags.highway)) continue;
           const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
           if (Math.abs(d[0] * vx + d[1] * vy) < SIDE_BY_SIDE_COS) continue;
           const t = (xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy;

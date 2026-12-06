@@ -223,8 +223,27 @@ function mergeCells(outs: CellOut[]): { data: RoadMeshData; ways: RoadWay[]; are
   const axes = cat(outs.map((o, k) => { const a = o.data.axes.slice(); for (let i = 6; i < a.length; i += 9) a[i] = remap(a[i], k); return a; }));
   const drawn = new Set<number>();
   for (const o of outs) for (const p of [o.data.solid, o.data.glass, o.data.ground]) for (const v of p.ways) if (v >= 0 && v < MAT_ROAD) drawn.add(o.ways[v]?.id ?? -1);
+  // Отладка: номера путей отрезков и опор — в общие, высоты и полотна путей — из ячеек (у общего пути одинаковы)
+  let debug: RoadMeshData['debug'];
+  if (outs.length && outs.every((o) => o.data.debug)) {
+    const wayHeight = new Float32Array(ways.length).fill(NaN), group = new Int32Array(ways.length).fill(-1);
+    outs.forEach((o, k) => o.data.debug!.wayHeight.forEach((h, i) => {
+      const g = maps[k].w[i];
+      if (g === undefined) return;
+      if (Number.isNaN(wayHeight[g])) wayHeight[g] = h;
+      const r = o.data.debug!.group[i];
+      if (group[g] < 0 && r >= 0) group[g] = maps[k].w[r] ?? -1;
+    }));
+    debug = {
+      lines: cat(outs.map((o, k) => { const a = o.data.debug!.lines.slice(); for (let i = 6; i < a.length; i += 10) a[i] = remap(a[i], k); return a; })),
+      ribbons: cat(outs.map((o) => o.data.debug!.ribbons)),
+      piers: cat(outs.map((o, k) => { const a = o.data.debug!.piers.slice(); for (let i = 4; i < a.length; i += 5) a[i] = remap(a[i], k); return a; })),
+      wayHeight, group,
+    };
+  }
   return {
     data: {
+      debug,
       solid: part((d) => d.solid), glass: part((d) => d.glass), ground: part((d) => d.ground),
       corridors: cat(outs.map((o) => o.data.corridors)), areaTris: cat(outs.map((o) => o.data.areaTris)), axes,
       edges: cat(outs.map((o) => o.data.edges ?? new Float32Array(0))), ways: drawn.size, cuts: outs.flatMap((o) => o.data.cuts),
@@ -559,36 +578,7 @@ export class RoadsLayer implements CustomLayerInterface {
     }
     this.signature = signature;
     if (!ways.length) { this.cellPlan = undefined; this.clearMeshes(); this.onBusy?.(false); this.onBuilt?.(); return; }
-    // Отладке нужны данные всей сети с номерами путей (по ячейкам не режутся) — цельной сборкой
-    if (!this.debugHook) { this.buildCells(ways, areas, obstacles, partitionDebug, terrainKey, signature, shown, region); return; }
-    this.cellPlan = undefined;
-    let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
-    for (const r of ways) for (const [x, y] of r.coords) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
-    const origin = MercatorCoordinate.fromLngLat({ lng: (w + e) / 2, lat: (s + n) / 2 }, 0);
-    const m = origin.meterInMercatorCoordinateUnits();
-    const started = performance.now();
-    // Сборка — в воркере; старые мосты остаются на экране, пока не придут новые
-    this.onBusy?.(true);
-    const terrain = timed('дороги: отметки рельефа', () => terrainGrid(ways, origin.x, origin.y, m));
-    void buildAsync(ways, obstacles, origin.x, origin.y, m, this.ground, terrain, areas, partitionDebug, !!this.debugHook).then((data) => {
-      // Устарело в очереди воркера (сборку ждёт следующее задание) или сборка не удалась — тогда погасить индикатор
-      if (!data) { if (this.signature === signature) this.onBusy?.(false); return; }
-      if (import.meta.env.DEV) {
-        // Контрольная сумма сборки — сверять геометрию при оптимизациях
-        const sum = (a: ArrayLike<number>) => { let t = 0; for (let i = 0; i < a.length; i++) t += a[i] * ((i % 7) + 1); return a.length + ':' + t.toFixed(0); };
-        (globalThis as unknown as { roadSum: unknown }).roadSum = [data.solid, data.glass, data.ground].map((p) => sum(p.positions)).concat(sum(data.corridors), sum(data.areaTris), sum(data.edges!));
-      }
-      recordMs('дороги: ответ воркера', performance.now() - started, `${ways.length} путей${this.signature !== signature ? ', устарела' : ''}`);
-      const apply = () => {
-        if (!this.enabled) return this.onBusy?.(false);
-        if (this.signature !== signature) return; // за это время набор путей сменился — ждём новую сборку
-        // Посреди жеста камеры — после него: установка (меши, коридоры рельефа) — десятки и сотни мс в кадре
-        if (this.map?.isMoving()) { this.map.once('moveend', () => setTimeout(apply, 350)); return; }
-        timed('дороги: сборка (воркер)', () => this.install(ways, areas, data, origin, m, !!terrain, shown), () => `${data.ways} путей из ${ways.length}, ${Math.round(performance.now() - started)} мс всего`);
-        this.onBusy?.(false);
-      };
-      apply();
-    });
+    this.buildCells(ways, areas, obstacles, partitionDebug, terrainKey, signature, shown, region);
   }
 
   /** Сборка по ячейкам (см. CELL_M): собранные берутся из кэша, недостающие считаются в воркере по одной. */
@@ -635,7 +625,7 @@ export class RoadsLayer implements CustomLayerInterface {
         if (!rb.some((r) => hit(box, r))) cells.delete(cell);
       }
     }
-    const flags = `${origin.x},${origin.y}|${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey}`;
+    const flags = `${origin.x},${origin.y}|${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey}`;
     // Мосты, тоннели и всё, что связано с ними по сети (подходы, пути под мостами), — в широкий запас
     const elevated = new Set(nearElevated(ways).map((r) => r.id));
     const jobs: { key: string; box: Box; ways: RoadWay[]; areas: RoadArea[]; obstacles: Obstacle[]; name: string }[] = [];
@@ -667,7 +657,7 @@ export class RoadsLayer implements CustomLayerInterface {
     for (const job of missing) {
       this.cellPending.add(job.key);
       const terrain = terrainGrid(job.ways, origin.x, origin.y, m);
-      void buildAsync(job.ways, job.obstacles, origin.x, origin.y, m, this.ground, terrain, job.areas, partitionDebug, false, { key: job.key, box: job.box }).then((data) => {
+      void buildAsync(job.ways, job.obstacles, origin.x, origin.y, m, this.ground, terrain, job.areas, partitionDebug, !!this.debugHook, { key: job.key, box: job.box }).then((data) => {
         this.cellPending.delete(job.key);
         if (data) {
           this.cellStats.built++;

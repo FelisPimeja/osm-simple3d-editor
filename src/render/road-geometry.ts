@@ -414,7 +414,21 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
     solid: part(d.solid), glass: part(d.glass), ground: part(d.ground),
     corridors: Float32Array.from(segs(d.corridors, 7, 3)), areaTris: Float32Array.from(tris), axes: Float32Array.from(segs(d.axes, 9, 3)),
     edges: d.edges && Float32Array.from(segs(d.edges, 6, 3)), ways: d.ways, cuts: segs(d.cuts, 5, 2),
+    debug: d.debug && clipDebug(d.debug),
   };
+  /** Отладка: отрезки (и их сырые ленты, в том же порядке) — по середине, опоры — по месту; высоты путей — как есть. */
+  function clipDebug(g: RoadDebugData): RoadDebugData {
+    const L = g.lines, R = g.ribbons, lines: number[] = [], ribbons: number[] = [], piers: number[] = [];
+    for (let e = 0; e < L.length / 10; e++) {
+      const i = e * 10;
+      if (!inside((L[i] + L[i + 3]) / 2, (L[i + 1] + L[i + 4]) / 2)) continue;
+      for (let k = 0; k < 10; k++) lines.push(L[i + k]);
+      for (let k = 0; k < 12; k++) ribbons.push(R[e * 12 + k]);
+    }
+    const P = g.piers;
+    for (let i = 0; i + 5 <= P.length; i += 5) if (inside(P[i], P[i + 1])) for (let k = 0; k < 5; k++) piers.push(P[i + k]);
+    return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), wayHeight: g.wayHeight, group: g.group };
+  }
 }
 
 type Rgb = [number, number, number];

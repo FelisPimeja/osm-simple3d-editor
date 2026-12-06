@@ -568,6 +568,12 @@ function roadStage(next: string) {
   // Отладка зависаний: этап виден снаружи (воркер с globalThis.onRoadStage — см. roadHungJob в roads-layer)
   (globalThis as { onRoadStage?: (s: string) => void }).onRoadStage?.(next);
 }
+/** Путь с уклоном (incline=up/down/число, не no/0) — возможная связка между уровнями. */
+function inclined(tags: Record<string, string>): boolean {
+  const v = tags.incline;
+  return !!v && v !== 'no' && !/^[+-]?0(\.0*)?\s*(%|°)?$/.test(v);
+}
+
 export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionMode = 0, debug = false): RoadMeshData {
   /** Разбивка поверхности: 0 — нет, 1 — настоящие цвета, 2 — цвет по владельцу (отладка). */
   for (const k in roadStages) delete roadStages[k];
@@ -920,8 +926,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   ways.forEach((w, wi) => { if (wayHeight[wi] === undefined) for (const nd of w.nodes) groundNodes.add(nd); });
   const transitionSteps = new Set<number>();
   ways.forEach((w, wi) => {
-    if (w.tags.highway === 'steps' && wayHeight[wi] !== undefined && [w.nodes[0], w.nodes[w.nodes.length - 1]].some((nd) => groundNodes.has(nd))) transitionSteps.add(wi);
+    if ((w.tags.highway === 'steps' || inclined(w.tags)) && wayHeight[wi] !== undefined && [w.nodes[0], w.nodes[w.nodes.length - 1]].some((nd) => groundNodes.has(nd))) transitionSteps.add(wi);
   });
+  /** Рампы-переходы (incline, не лестница): уклон — постоянный, перепад уровня на всю длину пути. */
+  const transitionRamp = (wi: number) => transitionSteps.has(wi) && ways[wi].tags.highway !== 'steps';
   const pinnedEdge = new Uint8Array(edges.length);
   edges.forEach((e, ei) => {
     if (wayHeight[e.way] === undefined || transitionSteps.has(e.way) || (raised(e.way) && crossedGroups.has(group[e.way]))) return;
@@ -1009,6 +1017,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const grade = edges.map((e, ei) => {
     const tags = ways[e.way].tags;
     const count = Number.parseInt(tags.step_count ?? '', 10);
+    if (transitionRamp(e.way) && wayLenAll[e.way] > 0) return Math.max(PATH_GRADE, Math.abs(wayHeight[e.way]!) / wayLenAll[e.way]);
     if (steps[ei] && count > 0 && wayLenAll[e.way] > 0) return Math.max(0.1, Math.min(1.2, (count * STEP_RISE_M) / wayLenAll[e.way]));
     return steps[ei] ? STEPS_GRADE : isRailTags(tags) ? RAIL_GRADE : PATHS.has(tags.highway) ? PATH_GRADE : ROAD_GRADE;
   });
@@ -1189,7 +1198,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // ни по проезжей части, ни в узел на ней
         if (fromPath[v] && adj[u].some((ej) => !PATHS.has(ways[edges[ej].way].tags.highway))) continue;
         // Лестница — своим крутым уклоном, без растяжки
-        const cand = best[v] - (steps[ei] || railE0[ei] ? grade[ei] : grade[ei] / RAMP_EASE) * len(edges[ei]);
+        const cand = best[v] - (steps[ei] || railE0[ei] || transitionRamp(edges[ei].way) ? grade[ei] : grade[ei] / RAMP_EASE) * len(edges[ei]);
         if (cand <= best[u]) continue;
         // Стрелка у подножия подъёма остаётся на земле: подход начинается после неё (ответвление в парк не
         // задирается). Стрелка выше — часть подъёма: через неё проходит сам поднимающийся путь
@@ -1317,7 +1326,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Сглаживание вдоль линий: только подходы; полотно мостов (закреплённые вершины), развилки и концы держат
   // свою высоту — иначе короткий мост проседает к краям ниже габарита
   // Лестницу не сглаживаем: иначе её крутой уклон расплывётся на соседние дорожки
-  const nb = adj.map((es, v) => (es.length === 2 && !pinned[v] && !es.some((ei) => steps[ei]) ? [other(edges[es[0]], v), other(edges[es[1]], v)] : undefined));
+  const nb = adj.map((es, v) => (es.length === 2 && !pinned[v] && !es.some((ei) => steps[ei] || transitionRamp(edges[ei].way)) ? [other(edges[es[0]], v), other(edges[es[1]], v)] : undefined));
   const tmp = new Float64Array(n);
   for (let it = 0; it < SMOOTH_ITERATIONS; it++) {
     for (let v = 0; v < n; v++) { const p = nb[v]; tmp[v] = p ? height[v] * 0.5 + (height[p[0]] + height[p[1]]) * 0.25 : height[v]; }

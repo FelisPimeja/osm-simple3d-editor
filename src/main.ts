@@ -1849,6 +1849,7 @@ function showRoadsDebugInfo() {
     infoEl.dataset.roadDebug = '1';
     infoEl.innerHTML = `<h2>${tr('Выбрано путей: {n}', { n: d.picks.length })}</h2>`
       + `<p class="hint">${d.picks.map((q) => `<a href="${server().web}/way/${q.way.id}" target="_blank" rel="noopener">way/${q.way.id}</a>`).join(', ')} · отладка дорог</p>`
+      + roadIssuesHtml(new Set(d.picks.map((q) => `way/${q.way.id}`)))
       + renderMultiOtherTags(all, '').replace('data-other-key="@selection"', `data-other-key="${ROADS_KEY}"`);
     return;
   }
@@ -1857,8 +1858,21 @@ function showRoadsDebugInfo() {
   infoEl.dataset.roadDebug = '1';
   infoEl.innerHTML = objectHeading(kind, `${server().web}/way/${p.way.id}`, `way/${p.way.id}`)
     + `<p class="hint">отладка дорог</p>`
+    + roadIssuesHtml(new Set([`way/${p.way.id}`]))
     + `<details class="all-tags" open><summary>Сборка</summary><table>${rows.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}</table></details>`
     + renderOtherTags(`way/${p.way.id}`, tags);
+}
+
+/** Проверки дорог по показанным дорогам (с правками сессии). */
+function roadIssues(): Issue[] {
+  const roads = liveRoads();
+  return [...validateRoadRailNodes(roads), ...validatePathRoadNodes(roads), ...validatePathRamps(roads),
+    ...validateTunnelArches(roads, liveFeatures().filter((b) => b.kind === 'building' && b.polygons.length))];
+}
+/** Проблемы выбранных путей дорог — в карточке, с кнопкой «Исправить», как у зданий. */
+function roadIssuesHtml(keys: Set<string>): string {
+  cardFixIssues = [];
+  return roadIssues().filter((i) => keys.has(i.key) || (!!i.other && keys.has(i.other))).map((i) => `<p class="warn ${i.level}${i.fix ? ' warn-fix' : ''}">${icon(i.level === 'error' ? 'error' : 'warning', 14)} ${i.fix ? `<span class="warn-text">${esc(i.text)}</span>` : esc(i.text)}${i.fix ? `<button type="button" class="issue-fix" data-card-fix="${cardFixIssues.push(i) - 1}" title="${tr('Исправить: {fix}', { fix: esc(i.fix.label) })}">${tr('Исправить')}</button>` : ''}</p>`).join('');
 }
 
 /** Ключ «Других тегов» для нескольких выбранных в отладке дорог путей. */
@@ -17139,7 +17153,7 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   // Дороги, соединённые с рельсовым путём другого уровня (тоннель метро, ж/д мост) общим узлом — в кадре
   {
     const vb = map.getBounds();
-    issues.push(...timed('проверка дорог и рельсов', () => [...validateRoadRailNodes(liveRoads()), ...validatePathRoadNodes(liveRoads()), ...validatePathRamps(liveRoads()), ...validateTunnelArches(liveRoads(), liveFeatures().filter((b) => b.kind === 'building' && b.polygons.length))].filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
+    issues.push(...timed('проверка дорог и рельсов', () => roadIssues().filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
   }
   yield;
   // Отдельные деревья в кадре (не входят в здания): размеры

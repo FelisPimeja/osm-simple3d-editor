@@ -574,6 +574,12 @@ function inclined(tags: Record<string, string>): boolean {
   return !!v && v !== 'no' && !/^[+-]?0(\.0*)?\s*(%|°)?$/.test(v);
 }
 
+/** Путь на нескольких уровнях, один из которых — земля (level=-1;0): въезд, пандус между уровнем и землёй. */
+function groundLevelRange(tags: Record<string, string>): boolean {
+  const ls = (tags.level ?? '').split(';').map((x) => Number.parseFloat(x));
+  return ls.length > 1 && ls.includes(0);
+}
+
 export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, number], obstacles: Obstacle[] = [], ground = false, terrain?: TerrainGrid, areas: RoadArea[] = [], partitionMode = 0, debug = false): RoadMeshData {
   /** Разбивка поверхности: 0 — нет, 1 — настоящие цвета, 2 — цвет по владельцу (отладка). */
   for (const k in roadStages) delete roadStages[k];
@@ -926,7 +932,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   ways.forEach((w, wi) => { if (wayHeight[wi] === undefined) for (const nd of w.nodes) groundNodes.add(nd); });
   const transitionSteps = new Set<number>();
   ways.forEach((w, wi) => {
-    if ((w.tags.highway === 'steps' || inclined(w.tags)) && wayHeight[wi] !== undefined && [w.nodes[0], w.nodes[w.nodes.length - 1]].some((nd) => groundNodes.has(nd))) transitionSteps.add(wi);
+    if ((w.tags.highway === 'steps' || inclined(w.tags) || groundLevelRange(w.tags)) && wayHeight[wi] !== undefined && [w.nodes[0], w.nodes[w.nodes.length - 1]].some((nd) => groundNodes.has(nd))) transitionSteps.add(wi);
+    // Пандус на нескольких подземных уровнях (спираль парковки, level=-3;-2;-1) — переход между ними, а не путь
+    // нижнего уровня: высоту не держит, она — от соседей (иначе вся сеть тянется к нижнему уровню)
+    else if (!isTunnel(w.tags) && !isBridge(w.tags) && wayHeight[wi] !== undefined && (w.tags.level ?? '').includes(';')) transitionSteps.add(wi);
   });
   /** Рампы-переходы (incline, не лестница): уклон — постоянный, перепад уровня на всю длину пути. */
   const transitionRamp = (wi: number) => transitionSteps.has(wi) && ways[wi].tags.highway !== 'steps';

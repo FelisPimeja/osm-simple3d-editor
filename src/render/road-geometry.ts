@@ -579,8 +579,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const addVertex = (x: number, y: number) => { xs.push(x); ys.push(y); return xs.length - 1; };
   const edges: Edge[] = [];
   const { heights: wayHeight, group } = bridgeHeights(ways, toLocal);
+  // Лифт (узел highway=elevator) соединяет уровни, как лестничный марш, но вертикально: у каждого уровня в нём своя
+  // вершина (дорожка на земле не тянется пандусом к тоннелю), а между ними — вертикальное ребро (в отладке)
+  const elevatorVertex = new Map<string, number>(), elevatorShafts = new Map<number, Set<number>>();
   ways.forEach((w, wi) => {
     const ids = w.nodes.map((n, k) => {
+      if (w.elevators?.includes(n)) {
+        const key = `${n}:${wayHeight[wi] ?? 0}`;
+        let v = elevatorVertex.get(key);
+        if (v === undefined) { const [x, y] = toLocal(w.coords[k]); elevatorVertex.set(key, v = addVertex(x, y)); if (!vertexOf.has(n)) vertexOf.set(n, v); }
+        const shaft = elevatorShafts.get(n); if (shaft) shaft.add(v); else elevatorShafts.set(n, new Set([v]));
+        return v;
+      }
       let v = vertexOf.get(n);
       if (v === undefined) { const [x, y] = toLocal(w.coords[k]); vertexOf.set(n, v = addVertex(x, y)); }
       return v;
@@ -2873,7 +2883,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const [lax, lay] = leftAt(ei, e.a), [lbx, lby] = leftAt(ei, e.b);
       ribbons.set([xs[e.a] + lax, ys[e.a] + lay, za, xs[e.b] + lbx, ys[e.b] + lby, zb, xs[e.b] - lbx, ys[e.b] - lby, zb, xs[e.a] - lax, ys[e.a] - lay, za], ei * 12);
     });
-    dbg = { lines, ribbons, piers: new Float32Array(dbgPiers), wayHeight: Float32Array.from(wayHeight, (h) => h ?? NaN), group: Int32Array.from(group) };
+    // Шахты лифтов — вертикальные рёбра между вершинами уровней (по высоте, соседние)
+    const shaftLines: number[] = [], shaftRibbons: number[] = [];
+    for (const vs of elevatorShafts.values()) {
+      const zs = [...vs].map((v) => [v, base[v] + height[v]]).sort((p, q) => p[1] - q[1]);
+      const way = edges.find((e) => e.a === zs[0][0] || e.b === zs[0][0])?.way ?? 0;
+      for (let k = 1; k < zs.length; k++) {
+        const [a, za] = zs[k - 1], [b, zb] = zs[k];
+        shaftLines.push(xs[a], ys[a], za, xs[b], ys[b], zb, way, 0, overGround(a, za), overGround(b, zb));
+        shaftRibbons.push(xs[a], ys[a], za, xs[b], ys[b], zb, xs[b], ys[b], zb, xs[a], ys[a], za);
+      }
+    }
+    const allLines = new Float32Array(lines.length + shaftLines.length), allRibbons = new Float32Array(ribbons.length + shaftRibbons.length);
+    allLines.set(lines); allLines.set(shaftLines, lines.length); allRibbons.set(ribbons); allRibbons.set(shaftRibbons, ribbons.length);
+    dbg = { lines: allLines, ribbons: allRibbons, piers: new Float32Array(dbgPiers), wayHeight: Float32Array.from(wayHeight, (h) => h ?? NaN), group: Int32Array.from(group) };
   }
   return {
     debug: dbg,

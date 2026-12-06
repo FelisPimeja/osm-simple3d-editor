@@ -13,6 +13,8 @@ export interface RoadWay {
   /** id узлов (параллельно coords): по ним пути связываются в сеть. */
   nodes: number[];
   coords: LonLat[];
+  /** Узлы-лифты (highway=elevator) на пути: в них уровни не сливаются — лифт соединяет их вертикально. */
+  elevators?: number[];
   /** Путь правлен в сессии: номер правки (для подписи сборки — узлы сменились при том же id). */
   rev?: number;
 }
@@ -73,7 +75,8 @@ export function parseRoads(elements: OsmElement[]): RoadWay[] {
     if (e.type !== 'way' || !isRoadTags(e.tags)) continue;
     const coords: LonLat[] = [], ids: number[] = [];
     for (const n of e.nodes) { const p = nodes.get(n); if (p) { coords.push([p.lon, p.lat]); ids.push(n); } }
-    if (coords.length >= 2) out.push({ id: e.id, tags: e.tags!, nodes: ids, coords });
+    const elevators = ids.filter((n) => nodes.get(n)!.tags?.highway === 'elevator');
+    if (coords.length >= 2) out.push({ id: e.id, tags: e.tags!, nodes: ids, coords, ...(elevators.length ? { elevators } : {}) });
   }
   return out;
 }

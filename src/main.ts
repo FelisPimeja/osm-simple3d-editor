@@ -27,7 +27,7 @@ import './style.css';
 import { IndoorPois, poiSvg } from './view/indoor-pois';
 import { EntranceLabels } from './view/entrance-labels';
 import { Toasts } from './view/toasts';
-import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, validatePathRoadNodes, validatePathRamps, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
+import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, validatePathRoadNodes, validatePathRamps, validateTunnelArches, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
 import { IndoorBadges, type IndoorBadge } from './view/indoor-badges';
 import { buildPlans, findVoids, voidCaps } from './view/indoor-voids';
 import { completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
@@ -17139,7 +17139,7 @@ function* visibleMapIssues(): Generator<void, Issue[]> {
   // Дороги, соединённые с рельсовым путём другого уровня (тоннель метро, ж/д мост) общим узлом — в кадре
   {
     const vb = map.getBounds();
-    issues.push(...timed('проверка дорог и рельсов', () => [...validateRoadRailNodes(liveRoads()), ...validatePathRoadNodes(liveRoads()), ...validatePathRamps(liveRoads())].filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
+    issues.push(...timed('проверка дорог и рельсов', () => [...validateRoadRailNodes(liveRoads()), ...validatePathRoadNodes(liveRoads()), ...validatePathRamps(liveRoads()), ...validateTunnelArches(liveRoads(), liveFeatures().filter((b) => b.kind === 'building' && b.polygons.length))].filter((i) => vb.contains({ lng: i.points![0][0], lat: i.points![0][1] }))));
   }
   yield;
   // Отдельные деревья в кадре (не входят в здания): размеры
@@ -17736,6 +17736,11 @@ function applyFixes(list: Issue[]) {
   const additions = new Map<string, Set<string>>();
   for (const i of list) {
     let f = entity(i.key);
+    // Путь дороги (не здания) — в сессию из данных дорог
+    if (!f && i.key.startsWith('way/')) {
+      const w = overpass.roads().find((r) => `way/${r.id}` === i.key);
+      if (w) f = session.track({ key: i.key, version: 0, tags: { ...w.tags }, line: { ids: [...w.nodes], coords: [...w.coords] } });
+    }
     if (!f && focus) {
       const indoor = buildingIndoorFor(i.key);
       if (indoor) { trackIndoor(i.key, indoor); f = session.get(i.key); }

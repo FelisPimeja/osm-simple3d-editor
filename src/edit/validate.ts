@@ -1441,3 +1441,52 @@ export function validateRoadRailNodes(ways: RoadWay[]): Issue[] {
   }
   return out;
 }
+
+/** Доля длины тоннеля внутри зданий, с которой он — проезд под домом (арка), а не тоннель. */
+const ARCH_INSIDE_SHARE = 0.5;
+/** Тоннель длиннее этого — настоящий тоннель, не арка, м. */
+const ARCH_MAX_M = 150;
+
+/**
+ * Тоннель уровня ниже земли (tunnel=yes + layer<0), большей частью идущий внутри здания, — почти всегда арка в доме,
+ * обозначенная как тоннель: проезд на уровне земли под зданием. Правильно — tunnel=building_passage без layer
+ * (0 — по умолчанию); иначе построитель уводит дорогу под землю.
+ */
+export function validateTunnelArches(ways: RoadWay[], buildings: Feature3D[]): Issue[] {
+  const metres = (a: LonLat, b: LonLat) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos((a[1] * Math.PI) / 180), (b[1] - a[1]) * 110540);
+  const boxes = buildings.map((b) => {
+    const box = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const p of b.polygons) for (const c of p.outer) { box[0] = Math.min(box[0], c[0]); box[1] = Math.min(box[1], c[1]); box[2] = Math.max(box[2], c[0]); box[3] = Math.max(box[3], c[1]); }
+    return box;
+  });
+  const out: Issue[] = [], seen = new Set<number>();
+  for (const w of ways) {
+    const t = w.tags;
+    if (seen.has(w.id) || !t.highway || isRailTags(t) || !isTunnel(t) || t.tunnel === 'building_passage' || !(roadLevel(t) < 0)) continue;
+    seen.add(w.id);
+    let total = 0;
+    for (let i = 1; i < w.coords.length; i++) total += metres(w.coords[i - 1], w.coords[i]);
+    if (!(total > 0) || total > ARCH_MAX_M) continue;
+    const wb = [Infinity, Infinity, -Infinity, -Infinity];
+    for (const c of w.coords) { wb[0] = Math.min(wb[0], c[0]); wb[1] = Math.min(wb[1], c[1]); wb[2] = Math.max(wb[2], c[0]); wb[3] = Math.max(wb[3], c[1]); }
+    const near = buildings.filter((_, i) => boxes[i][0] <= wb[2] && boxes[i][2] >= wb[0] && boxes[i][1] <= wb[3] && boxes[i][3] >= wb[1]);
+    if (!near.length) continue;
+    // Доля длины внутри зданий — по точкам через ~1 м
+    let inside = 0, host: Feature3D | undefined;
+    for (let i = 1; i < w.coords.length; i++) {
+      const a = w.coords[i - 1], b = w.coords[i], l = metres(a, b), k = Math.max(1, Math.round(l));
+      for (let j = 0; j < k; j++) {
+        const s = (j + 0.5) / k, c: LonLat = [a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s];
+        const h = near.find((f) => f.polygons.some((p) => pointInRing(c, p.outer) && !p.inners.some((r) => pointInRing(c, r))));
+        if (h) { inside += l / k; host ??= h; }
+      }
+    }
+    if (!host || inside < ARCH_INSIDE_SHARE * total) continue;
+    out.push({
+      key: `way/${w.id}`, other: host.key, level: 'warning', code: 'tunnel-arch', points: [w.coords[Math.floor(w.coords.length / 2)]],
+      text: tr('Тоннель (tunnel={tunnel}, layer={layer}) проходит внутри здания: скорее всего, это арка — проезд под домом на уровне земли.', { tunnel: t.tunnel, layer: t.layer ?? '' }),
+      fix: { label: tr('сделать аркой (tunnel=building_passage, без layer)'), tags: { tunnel: 'building_passage', layer: undefined } },
+    });
+  }
+  return out;
+}

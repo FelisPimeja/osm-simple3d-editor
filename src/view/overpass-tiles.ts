@@ -251,6 +251,11 @@ export class OverpassTiles {
     }
   }
 
+  /** Рамки тайлов сборки дорог (w, s, e, n): за их пределами сеть не строится — там длинные пути без окружения. */
+  roadBoxes(): Bbox[] {
+    return this.roadTiles().filter((k) => this.cache.get(k)?.state === 'ready').map(tileBbox);
+  }
+
   /** Тайлы, по которым собираются дороги. */
   private roadTiles(): string[] {
     return [...new Set([...this.wanted, ...this.roadKeep])];

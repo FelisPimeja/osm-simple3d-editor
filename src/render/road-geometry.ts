@@ -383,6 +383,40 @@ export function finishRoadMesh(d: RoadMeshData): RoadMeshData {
   return d;
 }
 
+/**
+ * Часть сборки внутри ячейки [x0, x1) × [y0, y1) (локальные м): треугольники — по центру, отрезки — по середине.
+ * Ячейку собирают с запасом вокруг (соседние пути влияют на профиль) — так соседние ячейки стыкуются без щелей
+ * и наложений: каждый треугольник достаётся ровно одной. Отладочные данные не режутся (ячейки без отладки).
+ */
+export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number, number, number]): RoadMeshData {
+  const inside = (x: number, y: number) => x >= x0 && x < x1 && y >= y0 && y < y1;
+  const part = (p: RoadPart): RoadPart => {
+    const P = p.positions, keep: number[] = [];
+    for (let t = 0; t < P.length / 9; t++) {
+      const i = t * 9;
+      if (inside((P[i] + P[i + 3] + P[i + 6]) / 3, (P[i + 1] + P[i + 4] + P[i + 7]) / 3)) keep.push(t);
+    }
+    const take = (a: Float32Array) => { const o = new Float32Array(keep.length * 9); keep.forEach((t, k) => o.set(a.subarray(t * 9, t * 9 + 9), k * 9)); return o; };
+    return { positions: take(P), colors: take(p.colors), normals: p.normals && take(p.normals), ways: Int32Array.from(keep, (t) => p.ways[t]) };
+  };
+  /** Отрезки по stride чисел: середина — из (ax, ay) со смещения 0 и (bx, by) со смещения b. */
+  const segs = (a: ArrayLike<number>, stride: number, b: number) => {
+    const out: number[] = [];
+    for (let i = 0; i + stride <= a.length; i += stride) {
+      if (!inside((a[i] + a[i + b]) / 2, (a[i + 1] + a[i + b + 1]) / 2)) continue;
+      for (let k = 0; k < stride; k++) out.push(a[i + k]);
+    }
+    return out;
+  };
+  const tris: number[] = [], T = d.areaTris;
+  for (let i = 0; i + 9 <= T.length; i += 9) if (inside((T[i] + T[i + 3] + T[i + 6]) / 3, (T[i + 1] + T[i + 4] + T[i + 7]) / 3)) for (let k = 0; k < 9; k++) tris.push(T[i + k]);
+  return {
+    solid: part(d.solid), glass: part(d.glass), ground: part(d.ground),
+    corridors: Float32Array.from(segs(d.corridors, 7, 3)), areaTris: Float32Array.from(tris), axes: Float32Array.from(segs(d.axes, 9, 3)),
+    edges: d.edges && Float32Array.from(segs(d.edges, 6, 3)), ways: d.ways, cuts: segs(d.cuts, 5, 2),
+  };
+}
+
 type Rgb = [number, number, number];
 const hex = (h: number): Rgb => [(h >> 16 & 255) / 255, (h >> 8 & 255) / 255, (h & 255) / 255];
 const ASPHALT = hex(0x6f7378);

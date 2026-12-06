@@ -3018,7 +3018,7 @@ function scheduleRoads() {
     }));
     const roads = timed('дороги: сбор путей тайлов', () => liveRoads());
     const areas = timed('дороги: сбор площадей', () => overpass.roadAreas());
-    timed('дороги: setRoads (главный поток)', () => roadsLayer.setRoads(roads, obstacles, areas));
+    timed('дороги: setRoads (главный поток)', () => roadsLayer.setRoads(roads, obstacles, areas, overpass.roadBoxes()));
   }), 300);
 }
 applyGraphics();

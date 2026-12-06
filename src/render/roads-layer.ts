@@ -6,7 +6,7 @@ import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWa
 import { perfMark, recordMs, timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, finishRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, clipRoadMesh, finishRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
@@ -99,18 +99,24 @@ let nextJob = 1;
 const jobs = new Map<number, (data: RoadMeshData | undefined) => void>();
 /** Как пересобрать задание без разбиения поверхности (если воркер завис). */
 const retries = new Map<number, () => void>();
+/** Запуск таймера зависания задания — когда воркер за него взялся (задания ячеек стоят в очереди друг за другом). */
+const starts = new Map<number, () => void>();
 
 /** Сборка в воркере (без воркера или при его ошибке — в главном потоке). ox, oy — начало, m — метр (Меркатор). */
-function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number, debug = false): Promise<RoadMeshData | undefined> {
-  const local = () => finishRoadMesh(buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
+function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: number, m: number, ground: boolean, terrain: TerrainGrid | undefined, areas: RoadArea[], partitionDebug: number, debug = false, cell?: CellJob): Promise<RoadMeshData | undefined> {
+  const clip = (d: RoadMeshData, c?: CellJob) => (c ? clipRoadMesh(d, c.box) : d);
+  const local = () => clip(finishRoadMesh(buildRoadMesh(ways, ([lng, lat]: LonLat): [number, number] => {
     const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
     return [(c.x - ox) / m, -(c.y - oy) / m];
-  }, obstacles, ground, terrain, areas, partitionDebug, debug));
+  }, obstacles, ground, terrain, areas, partitionDebug, debug)), cell);
   // Без воркера или после его ошибки — в главном потоке (новый воркер после ошибки падал бы так же — по кругу)
   if (typeof Worker === 'undefined' || workerFailed) return Promise.resolve(local());
   if (!worker) {
     worker = new Worker(new URL('./road-geometry-worker.ts', import.meta.url), { type: 'module' });
-    worker.onmessage = (e: MessageEvent<{ id: number; data?: RoadMeshData; ms?: number; stages?: Record<string, number>; skipped?: boolean }>) => {
+    // Нужные ячейки — сразу: список, посланный до создания воркера, иначе потерялся бы (задания ячеек пропускались)
+    worker.postMessage({ wanted: wantedCells });
+    worker.onmessage = (e: MessageEvent<{ id: number; data?: RoadMeshData; ms?: number; stages?: Record<string, number>; skipped?: boolean; started?: boolean }>) => {
+      if (e.data.started) { starts.get(e.data.id)?.(); starts.delete(e.data.id); return; }
       // skipped — задание устарело до начала (за ним уже новое): ответа-сборки нет
       if (!e.data.skipped) recordMs('дороги: сборка в воркере', e.data.ms!, JSON.stringify(e.data.stages));
       jobs.get(e.data.id)?.(e.data.data);
@@ -123,7 +129,7 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
       workerFailed = true;
       // Задания этого воркера — заново (без разбиения): иначе их ответ не придёт и индикатор сборки не погаснет
       const stuck = [...retries.values()];
-      jobs.clear();
+      jobs.clear(); starts.clear();
       retries.clear();
       for (const r of stuck) r();
     };
@@ -133,8 +139,9 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
     // Страховка: разбиение поверхности (Clipper2) на редких сочетаниях краёв зацикливается — воркер не отвечает.
     // Через BUILD_TIMEOUT_MS он останавливается, это и стоявшие за ним задания — заново без разбиения (ленты внахлёст).
     // Без разбиения тоже не уложилась — сдаёмся (undefined: индикатор гаснет), иначе слой ждал бы ответа вечно
-    const retry = () => { void buildAsync(ways, obstacles, ox, oy, m, ground, terrain, areas, 0, debug).then(resolve); };
-    const timer = setTimeout(() => {
+    const retry = () => { void buildAsync(ways, obstacles, ox, oy, m, ground, terrain, areas, 0, debug, cell).then(resolve); };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    starts.set(id, () => { timer = setTimeout(() => {
       if (!jobs.has(id)) return;
       // Задание для разбора (dev): globalThis.roadHungJob — повторить в отдельном воркере
       if (import.meta.env.DEV) (globalThis as unknown as { roadHungJob: unknown }).roadHungJob = { ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug, debug };
@@ -144,17 +151,87 @@ function buildAsync(ways: RoadWay[], obstacles: Obstacle[], ox: number, oy: numb
       worker?.terminate();
       worker = undefined;
       const stuck = [...retries.values()];
-      jobs.clear();
+      jobs.clear(); starts.clear();
       retries.clear();
       for (const r of stuck) r();
-    }, BUILD_TIMEOUT_MS);
+    }, BUILD_TIMEOUT_MS); });
     retries.set(id, retry);
-    jobs.set(id, (data) => { clearTimeout(timer); retries.delete(id); resolve(data); });
-    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug, debug });
+    jobs.set(id, (data) => { clearTimeout(timer); starts.delete(id); retries.delete(id); resolve(data); });
+    worker!.postMessage({ id, ways, obstacles, ox, oy, m, ground, terrain, areas, partitionDebug, debug, cell });
   });
 }
+/** Задание ячейки: ключ (по нему воркер узнаёт, нужна ли она ещё) и её рамка в локальных м. */
+interface CellJob { key: string; box: [number, number, number, number] }
+/** Ячейки, нужные сейчас: воркер не считает задания ушедших до начала. */
+let wantedCells: string[] = [];
+function postWanted(keys: string[]) { wantedCells = keys; worker?.postMessage({ wanted: keys }); }
+
+/**
+ * Сборка по ячейкам: сеть режется на квадраты CELL_M, каждый собирается по путям в нём и в запасе HALO_M вокруг
+ * (профиль моста зависит от путей в сотнях метров — при запасе 300 м ячейка совпадала с цельной сборкой треугольник
+ * в треугольник), из результата берётся только своё. Собранные ячейки — в кэше по хешу их входов: возврат к уже
+ * собранному месту, подгрузка соседнего тайла вдали — без пересборки. Все ячейки — в одной системе с началом на
+ * сетке ANCHOR_M (координаты кэша не зависят от охвата сети).
+ */
+const CELL_M = 1000;
+const HALO_M = 400;
+/** Запас для наземной сети (разбивка поверхности локальна: на замерах хватало 75 м); мосты и подходы — HALO_M. */
+const GROUND_HALO_M = 100;
+const ANCHOR_M = 20_000;
+/** Сколько собранных ячеек держать в памяти (ячейка — единицы МБ). */
+const CELL_CACHE = 40;
+interface CellOut { data: RoadMeshData; ways: RoadWay[]; areas: RoadArea[] }
+/** Хеш строки (FNV-1a, два 32-битных прохода) — ключ кэша ячейки. */
+function strHash(s: string): string {
+  let a = 0x811c9dc5, b = 0x01000193 ^ s.length;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x5bd1e995); }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+/** Хеш пути: теги и координаты (тайл перезагрузили с правкой с сервера — тот же id, другой путь). */
+const wayHashes = new WeakMap<object, string>();
+function wayHash(w: RoadWay): string {
+  let h = wayHashes.get(w);
+  if (!h) { h = strHash(JSON.stringify(w.tags) + w.nodes.join(',') + w.coords.map((c) => `${c[0].toFixed(7)},${c[1].toFixed(7)}`).join(';')); wayHashes.set(w, h); }
+  return h;
+}
+function areaHash(a: RoadArea): string {
+  let h = wayHashes.get(a);
+  if (!h) { h = strHash(JSON.stringify(a)); wayHashes.set(a, h); }
+  return h;
+}
+
 /** Сколько ждать воркер с разбиением поверхности, мс (обычная сборка — около секунды). */
 const BUILD_TIMEOUT_MS = 15_000;
+
+/** Сшить ячейки: части — подряд, номера путей и площадей (у треугольников и осей) — в общие списки. */
+function mergeCells(outs: CellOut[]): { data: RoadMeshData; ways: RoadWay[]; areas: RoadArea[] } {
+  const ways: RoadWay[] = [], areas: RoadArea[] = [], wayIdx = new Map<number, number>(), areaIdx = new Map<string, number>();
+  const maps = outs.map((o) => ({
+    w: o.ways.map((r) => { let i = wayIdx.get(r.id); if (i === undefined) { wayIdx.set(r.id, i = ways.length); ways.push(r); } return i; }),
+    a: o.areas.map((r) => { const k = `${r.type}/${r.id}`; let i = areaIdx.get(k); if (i === undefined) { areaIdx.set(k, i = areas.length); areas.push(r); } return i; }),
+  }));
+  /** Номер пути (≥ 0), площади (−(i + 1)) или материал (≥ MAT_ROAD) — в общий. */
+  const remap = (v: number, k: number) => (v >= MAT_ROAD ? v : v >= 0 ? maps[k].w[v] ?? v : -((maps[k].a[-v - 1] ?? -v - 1) + 1));
+  const cat = (arrs: Float32Array[]) => { const o = new Float32Array(arrs.reduce((n, a) => n + a.length, 0)); let at = 0; for (const a of arrs) { o.set(a, at); at += a.length; } return o; };
+  const part = (pick: (d: RoadMeshData) => RoadPart): RoadPart => {
+    const ps = outs.map((o) => pick(o.data));
+    const ids = new Int32Array(ps.reduce((n, p) => n + p.ways.length, 0));
+    let at = 0;
+    ps.forEach((p, k) => { for (let t = 0; t < p.ways.length; t++) ids[at++] = remap(p.ways[t], k); });
+    return { positions: cat(ps.map((p) => p.positions)), colors: cat(ps.map((p) => p.colors)), normals: cat(ps.map((p) => p.normals!)), ways: ids };
+  };
+  const axes = cat(outs.map((o, k) => { const a = o.data.axes.slice(); for (let i = 6; i < a.length; i += 9) a[i] = remap(a[i], k); return a; }));
+  const drawn = new Set<number>();
+  for (const o of outs) for (const p of [o.data.solid, o.data.glass, o.data.ground]) for (const v of p.ways) if (v >= 0 && v < MAT_ROAD) drawn.add(o.ways[v]?.id ?? -1);
+  return {
+    data: {
+      solid: part((d) => d.solid), glass: part((d) => d.glass), ground: part((d) => d.ground),
+      corridors: cat(outs.map((o) => o.data.corridors)), areaTris: cat(outs.map((o) => o.data.areaTris)), axes,
+      edges: cat(outs.map((o) => o.data.edges ?? new Float32Array(0))), ways: drawn.size, cuts: outs.flatMap((o) => o.data.cuts),
+    },
+    ways, areas,
+  };
+}
 
 /**
  * Custom layer MapLibre: мосты, тоннели и развязки из дорог загруженных тайлов (эксперимент).
@@ -183,6 +260,17 @@ export class RoadsLayer implements CustomLayerInterface {
   private areas: RoadArea[] = [];
   /** Набор путей последней сборки — чтобы не пересобирать то же самое. */
   private signature = '';
+  /** Собранные ячейки (LRU: последние использованные — в конце) и считающиеся сейчас. */
+  private cellCache = new Map<string, CellOut>();
+  private cellPending = new Set<string>();
+  /** Последняя собранная версия ячейки (по её месту и виду сборки) — замена, пока считается новая. */
+  private cellLast = new Map<string, string>();
+  /** Начало системы ячеек (см. ANCHOR_M). */
+  private cellOrigin: MercatorCoordinate | undefined;
+  /** Ячейки текущей сборки: ключи и начало системы; сколько попаданий в кэш (dev, для замеров). */
+  private cellPlan: { keys: string[]; fallback: (string | undefined)[]; origin: MercatorCoordinate; m: number; onTerrain: boolean; shown: RoadWay[]; signature: string } | undefined;
+  cellStats = { hits: 0, built: 0 };
+  private mergeTimer: ReturnType<typeof setTimeout> | undefined;
   /** Сколько путей нарисовано. */
   drawnWays = 0;
   /** Полосы поднятого полотна в координатах Меркатора: ax, ay, bx, by, полуширина — для вырубки деревьев. */
@@ -427,7 +515,7 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   /** Пути всех показанных тайлов (с повторами — пути на границе приходят в обоих). */
-  setRoads(all: RoadWay[], obstacles: Obstacle[] = [], allAreas: RoadArea[] = []) {
+  setRoads(all: RoadWay[], obstacles: Obstacle[] = [], allAreas: RoadArea[] = [], region?: [number, number, number, number][]) {
     if (!this.enabled) return;
     const byId = new Map<string, RoadWay>();
     for (const w of all) {
@@ -462,14 +550,18 @@ export class RoadsLayer implements CustomLayerInterface {
     // Отладке нужны и пути вне сборки (все дороги) — их набор тоже в подписи
     const shown = [...byId.values()];
     const debugKey = this.debugHook ? `d${shown.map((w) => w.id).sort((a, b) => a - b).join(',')}` : '';
-    const signature = `${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',') + debugKey;
+    const regionKey = region ? region.map((b) => b.map((v) => v.toFixed(5)).join(',')).sort().join(';') : '';
+    const signature = `${regionKey}${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',') + debugKey;
     if (signature === this.signature) return;
     if (import.meta.env.DEV) {
       const [o, n] = [this.signature.split(':'), signature.split(':')];
       perfMark('дороги: новая сборка', ['вид', 'рельеф', 'препятствия', 'пути'].filter((_, i) => o[i] !== n[i]).join(', ') + ` (препятствий ${n[2]}, рельеф ${n[1]})`);
     }
     this.signature = signature;
-    if (!ways.length) { this.clearMeshes(); this.onBusy?.(false); this.onBuilt?.(); return; }
+    if (!ways.length) { this.cellPlan = undefined; this.clearMeshes(); this.onBusy?.(false); this.onBuilt?.(); return; }
+    // Отладке нужны данные всей сети с номерами путей (по ячейкам не режутся) — цельной сборкой
+    if (!this.debugHook) { this.buildCells(ways, areas, obstacles, partitionDebug, terrainKey, signature, shown, region); return; }
+    this.cellPlan = undefined;
     let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
     for (const r of ways) for (const [x, y] of r.coords) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
     const origin = MercatorCoordinate.fromLngLat({ lng: (w + e) / 2, lat: (s + n) / 2 }, 0);
@@ -497,6 +589,121 @@ export class RoadsLayer implements CustomLayerInterface {
       };
       apply();
     });
+  }
+
+  /** Сборка по ячейкам (см. CELL_M): собранные берутся из кэша, недостающие считаются в воркере по одной. */
+  private buildCells(ways: RoadWay[], areas: RoadArea[], obstacles: Obstacle[], partitionDebug: number, terrainKey: string, signature: string, shown: RoadWay[], region?: [number, number, number, number][]) {
+    let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+    for (const r of ways) for (const [x, y] of r.coords) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+    const c = MercatorCoordinate.fromLngLat({ lng: (w + e) / 2, lat: (s + n) / 2 }, 0);
+    // Начало — постоянное, пока сеть рядом с ним: иначе при сдвиге карты номера и ключи всех ячеек менялись бы
+    const step = ANCHOR_M * c.meterInMercatorCoordinateUnits();
+    if (!this.cellOrigin || Math.max(Math.abs(c.x - this.cellOrigin.x), Math.abs(c.y - this.cellOrigin.y)) > 1.5 * step) this.cellOrigin = new MercatorCoordinate(Math.round(c.x / step) * step, Math.round(c.y / step) * step, 0);
+    const origin = this.cellOrigin;
+    const m = origin.meterInMercatorCoordinateUnits();
+    const toLocal = ([lng, lat]: LonLat): [number, number] => { const q = MercatorCoordinate.fromLngLat({ lng, lat }, 0); return [(q.x - origin.x) / m, -(q.y - origin.y) / m]; };
+    type Box = [number, number, number, number];
+    const boxOf = (pts: LonLat[], into: Box = [Infinity, Infinity, -Infinity, -Infinity]): Box => {
+      for (const p of pts) { const [x, y] = toLocal(p); into[0] = Math.min(into[0], x); into[1] = Math.min(into[1], y); into[2] = Math.max(into[2], x); into[3] = Math.max(into[3], y); }
+      return into;
+    };
+    const wayBox = ways.map((r) => boxOf(r.coords));
+    const areaBox = areas.map((a) => { const b: Box = [Infinity, Infinity, -Infinity, -Infinity]; for (const p of a.polygons) boxOf(p.outer, b); return b; });
+    const obstBox = obstacles.map((o) => { const b: Box = [Infinity, Infinity, -Infinity, -Infinity]; for (const r of o.rings) boxOf(r, b); return b; });
+    // Ячейки под путями (по отрезкам с шагом в четверть ячейки: длинный путь без узлов внутри ячейки — тоже её) и под площадями
+    const cells = new Set<string>();
+    const add = (x: number, y: number) => cells.add(`${Math.floor(x / CELL_M)},${Math.floor(y / CELL_M)}`);
+    for (const r of ways) {
+      let prev: [number, number] | undefined;
+      for (const p of r.coords) {
+        const q = toLocal(p);
+        if (prev) { const k = Math.ceil(Math.hypot(q[0] - prev[0], q[1] - prev[1]) / (CELL_M / 4)); for (let i = 1; i < k; i++) add(prev[0] + (q[0] - prev[0]) * i / k, prev[1] + (q[1] - prev[1]) * i / k); }
+        add(q[0], q[1]);
+        prev = q;
+      }
+    }
+    for (const b of areaBox) for (let i = Math.floor(b[0] / CELL_M); i <= Math.floor(b[2] / CELL_M); i++) for (let j = Math.floor(b[1] / CELL_M); j <= Math.floor(b[3] / CELL_M); j++) cells.add(`${i},${j}`);
+    const obstKeys = new Map<number, string>();
+    const obstKey = (o: Obstacle, k: number) => { let h = obstKeys.get(k); if (h === undefined) obstKeys.set(k, h = strHash(`${o.min},${o.top},${o.rings.map((r) => r.map((p) => `${p[0].toFixed(7)},${p[1].toFixed(7)}`).join(';')).join('/')}`)); return h; };
+    const hit = (b: Box, h: Box) => b[0] <= h[2] && b[2] >= h[0] && b[1] <= h[3] && b[3] >= h[1];
+    // Только ячейки над загруженными тайлами: длинный путь уходит за них на километры, строить его там — без окружения
+    if (region) {
+      const rb = region.map(([rw, rs, re, rn]) => { const p = toLocal([rw, rs]), q = toLocal([re, rn]); return [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[0], q[0]), Math.max(p[1], q[1])] as Box; });
+      for (const cell of [...cells]) {
+        const [i, j] = cell.split(',').map(Number);
+        const box: Box = [i * CELL_M, j * CELL_M, (i + 1) * CELL_M, (j + 1) * CELL_M];
+        if (!rb.some((r) => hit(box, r))) cells.delete(cell);
+      }
+    }
+    const flags = `${origin.x},${origin.y}|${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey}`;
+    // Мосты, тоннели и всё, что связано с ними по сети (подходы, пути под мостами), — в широкий запас
+    const elevated = new Set(nearElevated(ways).map((r) => r.id));
+    const jobs: { key: string; box: Box; ways: RoadWay[]; areas: RoadArea[]; obstacles: Obstacle[]; name: string }[] = [];
+    for (const cell of cells) {
+      const [i, j] = cell.split(',').map(Number);
+      const box: Box = [i * CELL_M, j * CELL_M, (i + 1) * CELL_M, (j + 1) * CELL_M];
+      const halo: Box = [box[0] - HALO_M, box[1] - HALO_M, box[2] + HALO_M, box[3] + HALO_M];
+      const near: Box = [box[0] - GROUND_HALO_M, box[1] - GROUND_HALO_M, box[2] + GROUND_HALO_M, box[3] + GROUND_HALO_M];
+      // Входы — в постоянном порядке: порядок тайлов зависит от камеры, а ключ и сборка от него зависеть не должны
+      const cw = ways.filter((r, k) => hit(wayBox[k], near) || (elevated.has(r.id) && hit(wayBox[k], halo))).sort((a, b) => a.id - b.id);
+      const ca = areas.filter((_, k) => hit(areaBox[k], near)).sort((a, b) => (a.type === b.type ? a.id - b.id : a.type < b.type ? -1 : 1));
+      const co = obstacles.map((o, k) => ({ o, k })).filter(({ k }) => hit(obstBox[k], halo)).map(({ o, k }) => ({ o, h: obstKey(o, k) })).sort((a, b) => (a.h < b.h ? -1 : a.h > b.h ? 1 : 0));
+      const key = strHash(`${flags}|${cell}|${cw.map((r) => `${r.id}.${r.rev ?? ''}.${wayHash(r)}`).join(',')}|${ca.map(areaHash).join(',')}|${co.map((x) => x.h).join('|')}`);
+      jobs.push({ key, box, ways: cw, areas: ca, obstacles: co.map((x) => x.o), name: cell });
+    }
+    const keys = jobs.map((j) => j.key);
+    // Пока ячейка с новыми входами считается — на её месте прежняя сборка (иначе дыра на секунды)
+    const fallback = jobs.map((j) => (this.cellCache.has(j.key) ? undefined : this.cellLast.get(`${flags}|${j.name}`)));
+    for (const j of jobs) if (this.cellCache.has(j.key)) this.cellLast.set(`${flags}|${j.name}`, j.key);
+    this.cellPlan = { keys, fallback, origin, m, onTerrain: terrainKey !== '-', shown, signature };
+    postWanted(keys);
+    const missing = jobs.filter((j) => !this.cellCache.has(j.key) && !this.cellPending.has(j.key));
+    this.cellStats.hits += jobs.length - missing.length - jobs.filter((j) => this.cellPending.has(j.key)).length;
+    if (import.meta.env.DEV) perfMark('дороги: ячейки', `${jobs.length} ячеек, из кэша ${jobs.length - missing.length}, считать ${missing.length}`);
+    // Ближние к центру — первыми
+    const mid = [(boxOf([[w, s]])[0] + boxOf([[e, n]])[0]) / 2, (boxOf([[w, s]])[1] + boxOf([[e, n]])[1]) / 2];
+    missing.sort((a, b) => Math.hypot((a.box[0] + a.box[2]) / 2 - mid[0], (a.box[1] + a.box[3]) / 2 - mid[1]) - Math.hypot((b.box[0] + b.box[2]) / 2 - mid[0], (b.box[1] + b.box[3]) / 2 - mid[1]));
+    if (missing.length || this.cellPending.size) this.onBusy?.(true);
+    for (const job of missing) {
+      this.cellPending.add(job.key);
+      const terrain = terrainGrid(job.ways, origin.x, origin.y, m);
+      void buildAsync(job.ways, job.obstacles, origin.x, origin.y, m, this.ground, terrain, job.areas, partitionDebug, false, { key: job.key, box: job.box }).then((data) => {
+        this.cellPending.delete(job.key);
+        if (data) {
+          this.cellStats.built++;
+          this.cellCache.set(job.key, { data, ways: job.ways, areas: job.areas });
+          this.cellLast.set(`${flags}|${job.name}`, job.key);
+          // Старые — вон (нужные сейчас не выбрасываем)
+          const now = new Set([...(this.cellPlan?.keys ?? []), ...(this.cellPlan?.fallback ?? []).filter((k): k is string => !!k)]);
+          for (const k of this.cellCache.keys()) { if (this.cellCache.size <= CELL_CACHE) break; if (!now.has(k)) this.cellCache.delete(k); }
+        }
+        this.scheduleMerge();
+      });
+    }
+    this.scheduleMerge();
+  }
+
+  /** Поставить готовые ячейки текущей сборки (не чаще раза в 300 мс; посреди жеста камеры — после него). */
+  private scheduleMerge() {
+    if (this.mergeTimer) return;
+    this.mergeTimer = setTimeout(() => {
+      this.mergeTimer = undefined;
+      const plan = this.cellPlan;
+      if (!plan || !this.enabled || plan.signature !== this.signature) return;
+      if (this.map?.isMoving()) { this.map.once('moveend', () => this.scheduleMerge()); return; }
+      const outs = plan.keys.map((k, i) => {
+        const key = this.cellCache.has(k) ? k : plan.fallback[i];
+        const o = key === undefined ? undefined : this.cellCache.get(key);
+        if (o) { this.cellCache.delete(key!); this.cellCache.set(key!, o); }
+        return o;
+      }).filter((o): o is CellOut => !!o);
+      const pending = plan.keys.some((k) => this.cellPending.has(k));
+      timed('дороги: ячейки (сшивка)', () => {
+        const { data, ways, areas } = mergeCells(outs);
+        this.install(ways, areas, data, plan.origin, plan.m, plan.onTerrain, plan.shown);
+      }, () => `${outs.length} из ${plan.keys.length} ячеек`);
+      if (!pending) this.onBusy?.(false);
+    }, 300);
   }
 
   /** Поставить собранные меши (вместо прежних). */

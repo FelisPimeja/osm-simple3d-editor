@@ -1156,6 +1156,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     edges.forEach((e) => { if (isRailTags(ways[e.way].tags)) { deg[e.a]++; deg[e.b]++; } });
     for (let v = 0; v < n; v++) if (deg[v] >= 3) railJunction[v] = 1;
   }
+  /** Рельсовые отрезки и вершины только рельсов (их подход — линейный, см. cone). */
+  const railE0 = edges.map((e) => isRailTags(ways[e.way].tags));
+  const railVertex = adj.map((es) => es.length > 0 && es.every((ei) => railE0[ei]));
   const cone = (sign: 1 | -1) => {
     const best = new Float64Array(n), src = new Float64Array(n);
     // Подъём или спуск от пешеходного моста или перехода идёт только по дорожкам: проезжую часть и рельсы, с которыми
@@ -1176,7 +1179,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // ни по проезжей части, ни в узел на ней
         if (fromPath[v] && adj[u].some((ej) => !PATHS.has(ways[edges[ej].way].tags.highway))) continue;
         // Лестница — своим крутым уклоном, без растяжки
-        const cand = best[v] - (steps[ei] ? grade[ei] : grade[ei] / RAMP_EASE) * len(edges[ei]);
+        const cand = best[v] - (steps[ei] || railE0[ei] ? grade[ei] : grade[ei] / RAMP_EASE) * len(edges[ei]);
         if (cand <= best[u]) continue;
         // Стрелка у подножия подъёма остаётся на земле: подход начинается после неё (ответвление в парк не
         // задирается). Стрелка выше — часть подъёма: через неё проходит сам поднимающийся путь
@@ -1187,7 +1190,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         heap.push(u, -cand);
       }
     }
-    for (let v = 0; v < n; v++) if (!pinned[v] && best[v] > 0) { const t = best[v] / src[v]; best[v] = src[v] * t * t * (3 - 2 * t); }
+    // Рельсы — постоянным уклоном (поезду нужен ровный подъём; S-кривая давала площадки на стыках подходов):
+    // конус для них — с полным уклоном, а не / RAMP_EASE
+    for (let v = 0; v < n; v++) {
+      if (pinned[v] || !(best[v] > 0)) continue;
+      if (railVertex[v]) continue;
+      const t = best[v] / src[v]; best[v] = src[v] * t * t * (3 - 2 * t);
+    }
     return best;
   };
   let up = cone(1), down = cone(-1);

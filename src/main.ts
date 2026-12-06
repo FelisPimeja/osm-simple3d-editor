@@ -17504,9 +17504,9 @@ function syncIssueFilter() {
 const issuePointsEl = document.createElement('div');
 issuePointsEl.className = 'issue-points';
 map.getContainer().appendChild(issuePointsEl);
-let issuePoints: { p: [number, number]; key: string; level: 'error' | 'warning' }[] = [];
+let issuePoints: { p: [number, number]; key: string; level: 'error' | 'warning'; alt?: number }[] = [];
 function setIssuePoints(active: Issue[]) {
-  issuePoints = active.flatMap((i) => (i.points ?? []).map((p) => ({ p, key: i.key, level: i.level })));
+  issuePoints = active.flatMap((i) => (i.points ?? []).map((p) => ({ p, key: i.key, level: i.level, alt: i.pointsAlt })));
   issuePointsEl.innerHTML = issuePoints.map((x) => `<div class="issue-point ${x.level}"></div>`).join('');
   placeIssuePoints();
 }
@@ -17516,7 +17516,8 @@ function placeIssuePoints() {
     if (!el) return;
     const local = focus ? overpassLayer.focusToLocal(x.p) : undefined;
     const at = local ? overpassLayer.focusProject(new THREE.Vector3(local[0], local[1], shapeWalls(x.key)?.min ?? 0))
-      : (({ x: px, y: py }) => [px, py] as [number, number])(map.project(x.p));
+      : x.alt ? roadsLayer.projectAt({ lng: x.p[0], lat: x.p[1] }, x.alt) ?? (({ x: px, y: py }) => [px, py] as [number, number])(map.project(x.p))
+        : (({ x: px, y: py }) => [px, py] as [number, number])(map.project(x.p));
     el.hidden = !at;
     if (at) { el.style.left = `${at[0]}px`; el.style.top = `${at[1]}px`; }
   });

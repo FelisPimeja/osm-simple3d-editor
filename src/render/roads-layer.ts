@@ -809,6 +809,16 @@ export class RoadsLayer implements CustomLayerInterface {
     return p.applyMatrix4(this.camera.projectionMatrix).z;
   }
 
+  /** Точка (lngLat, высота над землёй, м) на экране, px; undefined — за камерой или слой не готов. */
+  projectAt(lngLat: { lng: number; lat: number }, altitude: number): [number, number] | undefined {
+    if (!this.map) return undefined;
+    const c = MercatorCoordinate.fromLngLat(lngLat, 0);
+    const v = new THREE.Vector4((c.x - this.origin.x) / this.metre, -(c.y - this.origin.y) / this.metre, altitude, 1).applyMatrix4(this.camera.projectionMatrix);
+    if (v.w <= 0) return undefined;
+    const canvas = this.map.getCanvas();
+    return [(v.x / v.w + 1) / 2 * canvas.clientWidth, (1 - v.y / v.w) / 2 * canvas.clientHeight];
+  }
+
   clear() {
     this.clearMeshes();
     this.onCorridors?.(new Float64Array(0), new Float64Array(0));

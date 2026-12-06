@@ -8,6 +8,7 @@ import { floatingParts } from '../osm/floating';
 import { escalatorLanding } from '../render/escalator-openings';
 import { jitterVertices, JITTER_TOL } from '../render/jitter';
 import { isBridge, isRailTags, isTunnel, roadLevel, type RoadWay } from '../osm/roads';
+import { bridgeHeights } from '../render/road-geometry';
 
 /**
  * Проверка здания по схеме Simple 3D: теги объёма (числа, противоречия высот и этажей), геометрия
@@ -29,6 +30,8 @@ export interface Issue {
   area?: Polygon[];
   /** Точки проблемы для подсветки кружком (где стороны контура пересекаются), [lon, lat]. */
   points?: [number, number][];
+  /** Высота точек над землёй, м (пересечение под землёй или на мосту); без неё — на земле. */
+  pointsAlt?: number;
   /** Однозначное исправление: новые значения тегов объекта key (undefined — удалить тег). */
   fix?: Fix;
 }
@@ -1438,7 +1441,7 @@ export function validateRoadRailNodes(ways: RoadWay[]): Issue[] {
       const kind = isTunnel(rail.tags) ? tr('тоннель') : isBridge(rail.tags) ? tr('мост') : tr('путь');
       const name = rail.tags.name ?? `way/${rail.id}`;
       out.push({
-        key: `way/${rail.id}`, other: `way/${roads[0].id}`, level: 'warning', code: 'road-rail-node', points: [c],
+        key: `way/${rail.id}`, other: `way/${roads[0].id}`, level: 'warning', code: 'road-rail-node', points: [c], pointsAlt: bridgeHeights([rail], (p) => p).heights[0],
         text: tr('Рельсовый путь другого уровня ({kind}: {name}) соединён общим узлом {node} с дорогой на земле — его утянет на её уровень.', { node, kind, name }),
         fix: { label: tr('отсоединить рельсовый путь от узла'), tags: {}, detachNode: { node, ways: offRails.map((r) => `way/${r.id}`), at: c } },
       });
@@ -1449,7 +1452,7 @@ export function validateRoadRailNodes(ways: RoadWay[]): Issue[] {
     const kind = isTunnel(rail.tags) ? tr('тоннель') : isBridge(rail.tags) ? tr('мост') : tr('путь');
     const name = rail.tags.name ?? `way/${rail.id}`;
     out.push({
-      key: `way/${off[0].id}`, other: `way/${rail.id}`, level: 'warning', code: 'road-rail-node', points: [c],
+      key: `way/${off[0].id}`, other: `way/${rail.id}`, level: 'warning', code: 'road-rail-node', points: [c], pointsAlt: bridgeHeights([rail], (p) => p).heights[0],
       text: tr('Дорога соединена общим узлом {node} с рельсовым путём другого уровня ({kind}: {name}) — дорогу утянет на его уровень.', { node, kind, name }),
       fix: { label: tr('отсоединить дорогу от узла'), tags: {}, detachNode: { node, ways: off.map((r) => `way/${r.id}`), at: c } },
     });

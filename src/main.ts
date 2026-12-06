@@ -27,7 +27,7 @@ import './style.css';
 import { IndoorPois, poiSvg } from './view/indoor-pois';
 import { EntranceLabels } from './view/entrance-labels';
 import { Toasts } from './view/toasts';
-import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, validatePathRoadNodes, validatePathRamps, validateTunnelArches, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
+import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, validatePathRoadNodes, validatePathRamps, validateRepeatedLevels, validateTunnelArches, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
 import { IndoorBadges, type IndoorBadge } from './view/indoor-badges';
 import { buildPlans, findVoids, voidCaps } from './view/indoor-voids';
 import { completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
@@ -1879,7 +1879,7 @@ function viewRoadIssues(): Issue[] {
 }
 function roadIssues(): Issue[] {
   const roads = liveRoads();
-  return [...validateRoadRailNodes(roads), ...validatePathRoadNodes(roads), ...validatePathRamps(roads),
+  return [...validateRoadRailNodes(roads), ...validatePathRoadNodes(roads), ...validatePathRamps(roads), ...validateRepeatedLevels(roads),
     ...validateTunnelArches(roads, liveFeatures().filter((b) => b.kind === 'building' && b.polygons.length))];
 }
 /** Проблемы выбранных путей дорог — в карточке, с кнопкой «Исправить», как у зданий. */

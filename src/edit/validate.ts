@@ -1413,6 +1413,30 @@ export function validatePathRamps(ways: RoadWay[]): Issue[] {
   return out;
 }
 
+/**
+ * Путь (не лестница и не пандус с incline) сразу на трёх и более уровнях — повторение на этажах (проезд парковки на
+ * каждом уровне), а не путь между ними: так его ставят на нижний уровень и тянут к нему сеть. Правильно — level
+ * одного уровня и repeat_on с остальными (или отдельные пути). Исправление: level — ближайший к земле.
+ */
+export function validateRepeatedLevels(ways: RoadWay[]): Issue[] {
+  const out: Issue[] = [];
+  const seen = new Set<number>();
+  for (const w of ways) {
+    if (seen.has(w.id) || !w.tags.highway || w.tags.highway === 'steps' || w.tags.conveying || (w.tags.incline && w.tags.incline !== 'no')) continue;
+    seen.add(w.id);
+    const ls = parseLevels(w.tags.level);
+    if (ls.length < 3) continue;
+    const base = ls.reduce((a, b) => (Math.abs(b) < Math.abs(a) ? b : a));
+    const rest = ls.filter((l) => l !== base).concat(parseLevels(w.tags.repeat_on)).filter((l, i, a) => l !== base && a.indexOf(l) === i).sort((a, b) => a - b);
+    out.push({
+      key: `way/${w.id}`, level: 'warning', code: 'repeat-levels', points: [w.coords[Math.floor(w.coords.length / 2)]],
+      text: tr('Путь на {n} уровнях (level={level}) — скорее всего, повторение на этажах: тогда в level — один уровень, остальные — в repeat_on (или отдельными путями). Если это пандус между уровнями — поставьте incline.', { n: ls.length, level: w.tags.level! }),
+      fix: { label: `level=${base} + repeat_on=${rest.join(';')}`, tags: { level: String(base), repeat_on: rest.join(';') } },
+    });
+  }
+  return out;
+}
+
 export function validateRoadRailNodes(ways: RoadWay[]): Issue[] {
   const at = new Map<number, { roads: RoadWay[]; rails: RoadWay[]; c: LonLat }>();
   for (const w of ways) {

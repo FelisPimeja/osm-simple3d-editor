@@ -1899,6 +1899,6 @@
   "тоннель": "tunnel",
   "мост": "bridge",
   "путь": "track",
-  "Тоннель (tunnel={tunnel}, layer={layer}) проходит внутри здания: скорее всего, это арка — проезд под домом на уровне земли.": "Tunnel (tunnel={tunnel}, layer={layer}) runs inside a building: most likely an archway — a ground-level passage under the building.",
+  "Тоннель ({tags}) проходит внутри здания: скорее всего, это арка — проезд под домом на уровне земли.": "Tunnel ({tags}) runs inside a building: most likely an archway — a ground-level passage under the building.",
   "сделать аркой (tunnel=building_passage, без layer)": "make it an archway (tunnel=building_passage, no layer)"
 }

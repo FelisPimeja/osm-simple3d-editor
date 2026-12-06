@@ -1484,7 +1484,7 @@ export function validateTunnelArches(ways: RoadWay[], buildings: Feature3D[]): I
     if (!host || inside < ARCH_INSIDE_SHARE * total) continue;
     out.push({
       key: `way/${w.id}`, other: host.key, level: 'warning', code: 'tunnel-arch', points: [w.coords[Math.floor(w.coords.length / 2)]],
-      text: tr('Тоннель (tunnel={tunnel}, layer={layer}) проходит внутри здания: скорее всего, это арка — проезд под домом на уровне земли.', { tunnel: t.tunnel, layer: t.layer ?? '' }),
+      text: tr('Тоннель ({tags}) проходит внутри здания: скорее всего, это арка — проезд под домом на уровне земли.', { tags: [`tunnel=${t.tunnel}`, ...(t.layer ? [`layer=${t.layer}`] : [])].join(', ') }),
       fix: { label: tr('сделать аркой (tunnel=building_passage, без layer)'), tags: { tunnel: 'building_passage', layer: undefined } },
     });
   }

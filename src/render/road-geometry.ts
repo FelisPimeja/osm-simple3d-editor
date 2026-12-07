@@ -250,8 +250,12 @@ const SIDE_BY_SIDE_MIN_M = 10;
  */
 const MEDIAN_MAX_M = 4;
 const MEDIAN_MAX_ANGLE = 35;
+/** Заливка разделительной продлевается за свой отрезок на столько (перекрытие с соседней), м. */
+const MEDIAN_OVERLAP_M = 0.05;
 /** Дыры меньше этой площади в объединении с заливкой разделительной полосы — щёлки, закрываются, м². */
 const MEDIAN_HOLE_M2 = 4;
+/** Дыры объединения уже этого (2·площадь/периметр) — щели стыка, закрываются, м. */
+const HOLE_MIN_WIDTH_M = 0.5;
 
 /**
  * Налегающие встречные проезжие части (оси в OSM ближе суммы полуширин): обращённые друг к другу края обеих
@@ -457,17 +461,22 @@ export function medianFills(rib: [number, number][][], dirs: [number, number][],
     const n = (c: [number, number]) => (c[0] - p[0]) * uy - (c[1] - p[1]) * ux;
     const [a, b] = si, ta = t(a), tb = t(b);
     if (Math.abs(tb - ta) < 0.1) continue;
-    const lo = Math.max(Math.min(ta, tb), 0), hi = Math.min(Math.max(ta, tb), l);
-    if (hi - lo < 0.5) continue;
+    // Узлы двух путей не друг напротив друга: кусок у стыка отрезков бывает в сантиметры — его не терять, а каждую
+    // заливку чуть продлить за края (иначе между соседними — щёлки поперёк полосы, «расчёска»)
+    const lo = Math.max(Math.min(ta, tb), 0) - MEDIAN_OVERLAP_M, hi = Math.min(Math.max(ta, tb), l) + MEDIAN_OVERLAP_M;
+    if (hi - lo < 2 * MEDIAN_OVERLAP_M + 0.01) continue;
     const at = (tt: number): [number, number] => { const k = (tt - ta) / (tb - ta); return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]; };
     const c0 = at(lo), c1 = at(hi);
-    // Зазор: край i по ту сторону края j, что и ось i (иначе ленты налегают — сольются и так)
+    // Зазор: край i по ту сторону края j, что и ось i. Налегание на концах не повод пропустить: края, сдвинутые к
+    // середине (trimCarriageways), ломаются на узлах каждого своего пути и между ними — щёлки («расчёска»)
     const axis = mid([[(ri[0][0] + ri[3][0]) / 2, (ri[0][1] + ri[3][1]) / 2], [(ri[1][0] + ri[2][0]) / 2, (ri[1][1] + ri[2][1]) / 2]]);
     const side = Math.sign(n(axis)), g0 = n(c0) * side, g1 = n(c1) * side;
-    if (g0 <= 0 && g1 <= 0) continue;
     if (Math.max(g0, g1) > MEDIAN_MAX_M) continue;
     const pr = (c: [number, number]): [number, number] => { const tt = t(c); return [p[0] + ux * tt, p[1] + uy * tt]; };
-    out.push([c0, c1, pr(c1), pr(c0)]);
+    // Заходит на обе ленты на MEDIAN_OVERLAP_M: стык встык давал вырожденные щели в объединении («расчёска»)
+    const ox = side * uy * MEDIAN_OVERLAP_M, oy = -side * ux * MEDIAN_OVERLAP_M;
+    const inI = (c: [number, number]): [number, number] => [c[0] + ox, c[1] + oy], inJ = (c: [number, number]): [number, number] => [c[0] - ox, c[1] - oy];
+    out.push([inI(c0), inI(c1), inJ(pr(c1)), inJ(pr(c0))]);
   }
   return out;
 }
@@ -3601,10 +3610,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const extra = [...fills, ...(nodePatches.get(k) ?? [])];
       try { pols = unionRings(extra.length ? [...rings, ...extra] : rings); } catch { continue; }
       // Заливки соседних отрезков у изломов края оставляют щёлки — мелкие дыры внутри полосы закрываются
-      if (extra.length) for (const pl of pols) pl.holes = pl.holes.filter((h) => {
-        let a = 0;
-        h.forEach((p, i) => { const q = h[(i + 1) % h.length]; a += p[0] * q[1] - q[0] * p[1]; });
-        return Math.abs(a) / 2 >= MEDIAN_HOLE_M2;
+      // Тонкие щели (ширина 2·площадь/периметр) — тоже: вырожденная дыра вдоль стыка заливки с лентой ломает
+      // триангуляцию (пропадали целые треугольники)
+      for (const pl of pols) pl.holes = pl.holes.filter((h) => {
+        let a = 0, per = 0;
+        h.forEach((p, i) => { const q = h[(i + 1) % h.length]; a += p[0] * q[1] - q[0] * p[1]; per += Math.hypot(q[0] - p[0], q[1] - p[1]); });
+        a = Math.abs(a) / 2;
+        return (!extra.length || a >= MEDIAN_HOLE_M2) && 2 * a / (per || 1) >= HOLE_MIN_WIDTH_M;
       });
       const G = 16, grid = new Map<number, number[]>(), gk2 = (gx: number, gy: number) => gx * 1_000_003 + gy;
       list.forEach((ei, li) => {

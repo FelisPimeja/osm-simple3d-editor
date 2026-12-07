@@ -2446,6 +2446,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
      * ствола; дальше сдвиг убывает по мере того, как ветви сами расходятся. Сдвиг — по отрезку и его концу.
      */
     const forkShift = new Map<number, [number, number]>();
+    /** Торец ветви в узле развилки — поперёк ствола (своим поперёк — клиновидные щели с торцом ствола): нормаль влево по ходу. */
+    const forkCap = new Map<number, [number, number]>();
     const shiftKey = (ei: number, v: number) => ei * 2 + (edges[ei].a === v ? 0 : 1);
     for (let v = 0; v < n; v++) {
       const rs = fAdj[v].filter((ei) => !isPath(edges[ei].way));
@@ -2473,6 +2475,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const way = edges[be].way;
         let ei = be, at = v, walked = 0;
         forkShift.set(shiftKey(ei, at), [nx * target, ny * target]);
+        forkCap.set(shiftKey(ei, at), [nx, ny]);
         for (;;) {
           const u = other(edges[ei], at);
           walked += len(edges[ei]);
@@ -2489,7 +2492,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     edges.forEach((e, ei) => {
       if (!flat[ei]) return;
-      const z = zOf(e.way), za = base[e.a] + z + kerbRaise[e.a], zb = base[e.b] + z + kerbRaise[e.b], [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
+      const z = zOf(e.way), za = base[e.a] + z + kerbRaise[e.a], zb = base[e.b] + z + kerbRaise[e.b];
+      const leftEnd = (v: number): [number, number] => {
+        const cap = forkCap.get(shiftKey(ei, v));
+        if (!cap) return flatLeft(ei, v);
+        // Влево по ходу ствола = влево по отрезку, если он идёт от узла; иначе — вправо
+        const k = (v === e.a ? 1 : -1) * widths[e.way] / 2;
+        return [cap[0] * k, cap[1] * k];
+      };
+      const [lax, lay] = leftEnd(e.a), [lbx, lby] = leftEnd(e.b);
       const [sax, say] = forkShift.get(shiftKey(ei, e.a)) ?? [0, 0], [sbx, sby] = forkShift.get(shiftKey(ei, e.b)) ?? [0, 0];
       const ax = xs[e.a] + sax, ay = ys[e.a] + say, bx = xs[e.b] + sbx, by = ys[e.b] + sby;
       const p0 = onGround(ax + lax, ay + lay, za), p1 = onGround(bx + lbx, by + lby, zb);

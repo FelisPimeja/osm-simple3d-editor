@@ -114,10 +114,31 @@ export function polygonDifference(subject: [number, number][][][], clip: [number
   return pols.map((pol) => pol.map((r) => close(fromPath(r))));
 }
 
+/**
+ * Без шипов: вершина, где контур разворачивается назад по той же прямой (ленты касаются по ребру, но их углы не
+ * совпали — объединение оставляет нулевой ширины «туда и обратно» вдоль шва).
+ */
+function despike(p: IPath): IPath {
+  const q = p.slice();
+  for (let changed = true; changed && q.length >= 3;) {
+    changed = false;
+    for (let i = 0; i < q.length && q.length >= 3; i++) {
+      const a = q[(i + q.length - 1) % q.length], b = q[i], c = q[(i + 1) % q.length];
+      const ux = b.x - a.x, uy = b.y - a.y, vx = c.x - b.x, vy = c.y - b.y;
+      const cross = ux * vy - uy * vx, l = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+      // Почти совпавшие точки (до 5 мм) — одна: у шипа вершина бывает из двух таких
+      const same = Math.hypot(c.x - b.x, c.y - b.y) <= 5;
+      // Разворот: почти коллинеарно (до 1 мм отклонения на мм длины) и назад
+      if (same || (Math.abs(cross) <= l * 1e-3 && ux * vx + uy * vy < 0)) { q.splice(i, 1); changed = true; i--; }
+    }
+  }
+  return q;
+}
+
 /** Объединение колец (отладка: слитые ленты): многоугольники — внешнее кольцо и дыры, кольца не замкнуты. */
 export function unionRings(rings: [number, number][][]): { outer: [number, number][]; holes: [number, number][][] }[] {
   const paths = rings.map((r) => dedupe(toPath(r, true))).filter((p) => p.length >= 3 && area(p) !== 0);
-  const out = ops.union(paths).map(dedupe).filter((p) => p.length >= 3);
+  const out = ops.union(paths).map((p) => despike(dedupe(p))).filter((p) => p.length >= 3);
   const outers = out.filter((p) => area(p) > 0), holes = out.filter((p) => area(p) < 0);
   const pols = outers.map((o) => ({ o, outer: fromPath(o), holes: [] as [number, number][][] }));
   for (const h of holes) {

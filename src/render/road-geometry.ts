@@ -185,6 +185,10 @@ const DIVIDER_W_M = 0.6;
 const DIVIDER_H_M = 0.8;
 /** Подходы рядом сливаются в одно полотно, если их высоты различаются не больше, м. */
 const RAMP_JOIN_DH_M = 1;
+/** Развилка полос: наибольший угол между ветвями (и между каждой ветвью и продолжением ствола), рад. */
+const FORK_MAX_ANGLE = (50 * Math.PI) / 180;
+/** Развилка полос: дальше этого по ветви, м, сдвиг ленты не тянется. */
+const FORK_REACH_M = 150;
 /** Ленты, разошедшиеся по высоте, с зазором меньше этого сходятся встык по шву со стенкой, м. */
 const STEP_SEAM_GAP_M = 3;
 /** Наибольший зазор, который шов закрывает, если в нём проезжая часть (area:highway), м. */
@@ -2436,11 +2440,60 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const k = half / Math.max(mx * nx + my * ny, 0.3);
       return [mx * k, my * k];
     };
+    /**
+     * Развилка полос (4 полосы → 3 + 1): ленты ветвей из одного узла по своим осям ложатся друг на друга, и общий
+     * профиль у узла сужается («горлышко»). Ветви сдвигаются поперёк ствола и встают рядом, внешними краями — по краям
+     * ствола; дальше сдвиг убывает по мере того, как ветви сами расходятся. Сдвиг — по отрезку и его концу.
+     */
+    const forkShift = new Map<number, [number, number]>();
+    const shiftKey = (ei: number, v: number) => ei * 2 + (edges[ei].a === v ? 0 : 1);
+    for (let v = 0; v < n; v++) {
+      const rs = fAdj[v].filter((ei) => !isPath(edges[ei].way));
+      if (rs.length !== 3 || new Set(rs.map((ei) => edges[ei].way)).size !== 3) continue;
+      const dir = (ei: number) => { const u = other(edges[ei], v), l = Math.hypot(xs[u] - xs[v], ys[u] - ys[v]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };
+      // Ствол — отрезок напротив двух ветвей, ветви — под острым углом друг к другу
+      let found: { t: number; br: number[] } | undefined;
+      for (const t of rs) {
+        const br = rs.filter((ei) => ei !== t), [d1, d2, dt] = [dir(br[0]), dir(br[1]), dir(t)];
+        if (d1[0] * d2[0] + d1[1] * d2[1] < Math.cos(FORK_MAX_ANGLE)) continue;
+        if (-(dt[0] * d1[0] + dt[1] * d1[1]) < Math.cos(FORK_MAX_ANGLE) || -(dt[0] * d2[0] + dt[1] * d2[1]) < Math.cos(FORK_MAX_ANGLE)) continue;
+        found = { t, br };
+      }
+      if (!found) continue;
+      const wt = widths[edges[found.t].way], ws = found.br.map((ei) => widths[edges[ei].way]), sum = ws[0] + ws[1];
+      // Ширины ветвей вместе — примерно ствол (полосы делятся), а не съезд с широкой дороги на узкую
+      if (sum < wt * 0.7 || sum > wt * 1.6) continue;
+      const [tx, ty] = dir(found.t), fx = -tx, fy = -ty, nx = -fy, ny = fx; // по ходу через узел и влево
+      const side = found.br.map((ei) => { const [bx, by] = dir(ei); return fx * by - fy * bx; });
+      const left = side[0] >= side[1] ? 0 : 1;
+      found.br.forEach((be, k) => {
+        // Боковое положение оси ветви: левая — у левого края, правая — у правого. Края — по стволу (ветви шире него
+        // вместе — налегают посередине; уже — встык)
+        const half = Math.min(sum, wt) / 2, target = k === left ? half - ws[k] / 2 : -(half - ws[k] / 2);
+        const way = edges[be].way;
+        let ei = be, at = v, walked = 0;
+        forkShift.set(shiftKey(ei, at), [nx * target, ny * target]);
+        for (;;) {
+          const u = other(edges[ei], at);
+          walked += len(edges[ei]);
+          const sep = (xs[u] - xs[v]) * nx + (ys[u] - ys[v]) * ny;
+          const extra = target > 0 ? Math.max(0, target - sep) : Math.min(0, target - sep);
+          if (extra === 0) break;
+          forkShift.set(shiftKey(ei, u), [nx * extra, ny * extra]);
+          const next = fAdj[u].length === 2 ? fAdj[u].find((ej) => ej !== ei) : undefined;
+          if (next === undefined || edges[next].way !== way || walked > FORK_REACH_M) break;
+          forkShift.set(shiftKey(next, u), [nx * extra, ny * extra]);
+          ei = next; at = u;
+        }
+      });
+    }
     edges.forEach((e, ei) => {
       if (!flat[ei]) return;
       const z = zOf(e.way), za = base[e.a] + z + kerbRaise[e.a], zb = base[e.b] + z + kerbRaise[e.b], [lax, lay] = flatLeft(ei, e.a), [lbx, lby] = flatLeft(ei, e.b);
-      const p0 = onGround(xs[e.a] + lax, ys[e.a] + lay, za), p1 = onGround(xs[e.b] + lbx, ys[e.b] + lby, zb);
-      const p2 = onGround(xs[e.b] - lbx, ys[e.b] - lby, zb), p3 = onGround(xs[e.a] - lax, ys[e.a] - lay, za);
+      const [sax, say] = forkShift.get(shiftKey(ei, e.a)) ?? [0, 0], [sbx, sby] = forkShift.get(shiftKey(ei, e.b)) ?? [0, 0];
+      const ax = xs[e.a] + sax, ay = ys[e.a] + say, bx = xs[e.b] + sbx, by = ys[e.b] + sby;
+      const p0 = onGround(ax + lax, ay + lay, za), p1 = onGround(bx + lbx, by + lby, zb);
+      const p2 = onGround(bx - lbx, by - lby, zb), p3 = onGround(ax - lax, ay - lay, za);
       if (debug) dbgFlatRib.set(ei, { q: [...p0, ...p1, ...p2, ...p3], mat: matOf(e.way) });
       // Против часовой сверху: нормаль вверх
       // Разбивка: четырёхугольник отрезка (в ячейке Clipper объединит их заливкой; длинный контур участка пересекался

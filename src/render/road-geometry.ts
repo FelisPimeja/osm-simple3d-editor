@@ -988,6 +988,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     // нижнего уровня: высоту не держит, она — от соседей (иначе вся сеть тянется к нижнему уровню)
     else if (!isTunnel(w.tags) && !isBridge(w.tags) && wayHeight[wi] !== undefined && (w.tags.level ?? '').includes(';')) transitionSteps.add(wi);
   });
+  // Въезд на эстакаду: мост без путей под ним одним концом на земле, другим — у моста выше (layer=1 между землёй и
+  // layer=2) — пандус от земли до верхнего моста, а не ровное полотно своего уровня со ступеньками на обоих концах
+  {
+    const heightsAt = new Map<number, number[]>();
+    ways.forEach((w, wi) => { const h = wayHeight[wi]; if (h !== undefined && h > 0) for (const nd of [w.nodes[0], w.nodes[w.nodes.length - 1]]) { const l = heightsAt.get(nd); if (l) l.push(h); else heightsAt.set(nd, [h]); } });
+    ways.forEach((w, wi) => {
+      const h = wayHeight[wi];
+      if (h === undefined || h <= 0 || !isBridge(w.tags) || transitionSteps.has(wi) || crossedGroups.has(group[wi])) return;
+      const a = w.nodes[0], b = w.nodes[w.nodes.length - 1];
+      const top = (nd: number) => Math.max(...(heightsAt.get(nd) ?? [0]));
+      const up = groundNodes.has(a) && top(b) > h ? top(b) : groundNodes.has(b) && top(a) > h ? top(a) : undefined;
+      if (up === undefined) return;
+      wayHeight[wi] = up;
+      transitionSteps.add(wi);
+    });
+  }
   /** Рампы-переходы (incline, не лестница): уклон — постоянный, перепад уровня на всю длину пути. */
   const transitionRamp = (wi: number) => transitionSteps.has(wi) && ways[wi].tags.highway !== 'steps';
   const pinnedEdge = new Uint8Array(edges.length);
@@ -1468,8 +1484,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
      * иначе ограничение от дорожки под эстакадой через общий узел опускало соседний мост (излом у стыка) */
     const seedWay = new Int32Array(n).fill(-1);
     const heap = new MinHeap();
+    // Нижний путь, который сам вливается в этот мост (въезд на эстакаду, пересекающий в плане её соседнее полотно у
+    // слияния), — не проходит под ним: не ограничиваем
+    const groupNodes = new Map<number, Set<number>>();
+    ways.forEach((w, wi) => { if (!raised(wi)) return; const s = groupNodes.get(group[wi]); if (s) for (const nd of w.nodes) s.add(nd); else groupNodes.set(group[wi], new Set(w.nodes)); });
     for (const { ei, ej, te, tf, dBase } of underPairs) {
       const e = edges[ei], f = edges[ej];
+      const gn = groupNodes.get(group[e.way]);
+      if (gn && ways[f.way].nodes.some((nd) => gn.has(nd))) continue;
       const deck = height[e.a] + (height[e.b] - height[e.a]) * te;
       const cap = deck - DECK_M - clearance(ways[f.way].tags) - dBase;
       const lf = len(f);
@@ -1717,6 +1739,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           const f = edges[fj];
           if (adj[v].some((ei) => edges[ei].way === f.way)) continue;
           if (isRailTags(ways[f.way].tags)) continue;
+          // Мосты разных уровней рядом (въезд layer=1 вдоль эстакады layer=2) — разные полотна, не одна насыпь
+          if (isBridge(ways[wv].tags) && isBridge(ways[f.way].tags) && roadLevel(ways[wv].tags) !== roadLevel(ways[f.way].tags)) continue;
           // Тротуар на земле поднимается только к подходу проезжей части, не к отдельному пешеходному мосту рядом
           if (onGround && PATHS.has(ways[f.way].tags.highway)) continue;
           const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;

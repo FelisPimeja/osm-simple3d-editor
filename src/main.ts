@@ -1292,7 +1292,7 @@ if (import.meta.env.DEV) {
   if (on) osmWire.setEnabled(true);
 }
 
-/** Объект каркаса OSM в панели свойств (только просмотр): теги после правок сессии, изменения — с прежним значением. */
+/** Объект каркаса OSM в панели свойств: теги правятся («Прочие теги», как в отладке дорог), изменения сессии — с прежним значением. */
 function showWireInfo() {
   const key = osmWire?.picked, info = key ? osmWire!.info(key) : undefined;
   if (!key || !info) { if (infoEl.dataset.wire) { infoEl.innerHTML = ''; delete infoEl.dataset.wire; } return; }
@@ -1303,22 +1303,20 @@ function showWireInfo() {
     o.nodes !== undefined ? tr('{n} узлов', { n: o.nodes }) + (o.closed ? `, ${tr('замкнута')}` : '') : '',
     o.members ? tr('{n} участников', { n: o.members.length }) : '',
     o.status ? `<b class="osm-wire-${o.status}">${esc(label[o.status])}</b>` : '',
-    tr('каркас OSM · только просмотр'),
+    tr('каркас OSM'),
   ].filter(Boolean);
-  const changed = new Map((o.diff ?? []).filter((d) => !d.tag.startsWith('(')).map((d) => [d.tag, d]));
-  const keys = [...new Set([...Object.keys(o.tags ?? {}), ...changed.keys()])].sort((a, b) => a.localeCompare(b));
-  const rows = keys.map((k) => {
-    const d = changed.get(k);
-    if (!d) return `<tr><td>${esc(k)}</td><td>${esc(o.tags?.[k] ?? '')}</td></tr>`;
+  // Изменения сессии — отдельной таблицей с прежним значением; сами теги — правкой
+  const rows = (o.diff ?? []).filter((d) => !d.tag.startsWith('(')).map((d) => {
     const v = [d.from !== undefined ? `<del>${esc(d.from)}</del>` : '', d.to !== undefined ? esc(d.to) : ''].filter(Boolean).join(' → ');
-    return `<tr class="osm-wire-diff"><td>${esc(k)}</td><td>${v}</td></tr>`;
+    return `<tr class="osm-wire-diff"><td>${esc(d.tag)}</td><td>${v}</td></tr>`;
   });
   for (const d of o.diff ?? []) if (d.tag.startsWith('(') && o.status !== 'deleted') rows.push(`<tr class="osm-wire-diff"><td>${esc(d.tag)}</td><td>${esc(d.from ? `${d.from} → ${d.to ?? ''}` : d.to ?? '')}</td></tr>`);
   const rels = parents.map((p) => `<li><a href="#" data-wire-key="${esc(p.key)}">${esc(p.key)}</a>${p.type ? ` (${esc(p.type)})` : ''}${p.role ? ` — ${esc(p.role)}` : ''}</li>`).join('');
   infoEl.dataset.wire = key;
   infoEl.innerHTML = objectHeading(kind, `${server().web}/${key}`, key, o.version)
     + `<p class="hint">${meta.join(' · ')}</p>`
-    + `<details class="all-tags" open><summary>${tr('Все теги')}</summary>${rows.length ? `<table>${rows.join('')}</table>` : `<p class="hint">${tr('без тегов')}</p>`}</details>`
+    + (rows.length ? `<details class="all-tags" open><summary>${tr('Изменения')}</summary><table>${rows.join('')}</table></details>` : '')
+    + (o.status === 'deleted' ? '' : renderOtherTags(key, session.get(key)?.tags ?? o.tags ?? {}))
     + (rels ? `<details class="all-tags" open><summary>${tr('Состоит в отношениях')}</summary><ul class="osm-wire-rels">${rels}</ul></details>` : '');
 }
 infoEl.addEventListener('click', (e) => {
@@ -21609,13 +21607,20 @@ document.addEventListener('keydown', (e) => {
   el.blur();
 });
 bindOtherTags(infoEl,
-  (key, indoor) => key === ROADS_KEY ? multiTagValues((roadsDebug?.picks ?? []).map((q) => roadTags(q.way))).tags
+  (key, indoor) => infoEl.dataset.wire === key ? session.get(key)?.tags ?? osmWire?.info(key)?.obj.tags ?? {}
+    : key === ROADS_KEY ? multiTagValues((roadsDebug?.picks ?? []).map((q) => roadTags(q.way))).tags
     : infoEl.dataset.roadDebug && key.startsWith('way/') && !session.has(key) ? roadsDebug?.picks.find((q) => `way/${q.way.id}` === key)?.way.tags
     : key === ENTRANCES_KEY ? multiTagValues(selectedEntrances().map((x) => session.get(`node/${x}`)?.tags ?? entranceTags(x) ?? {})).tags
     : key.startsWith(ENTRANCE_KEY_PREFIX) ? ((x) => session.get(`node/${x}`)?.tags ?? entranceTags(x))(Number(key.slice(ENTRANCE_KEY_PREFIX.length)))
     : key === '@selection' ? multiTagValues(indoor ? indoorSelection.map(f => f.tags) : selection.map(k => session.get(k)?.tags ?? entity(k)?.tags ?? {})).tags : session.get(key)?.tags ?? (indoor ? (focus ? buildingIndoor(focus) : shownIndoor).find(f => indoorKey(f.key) === key)?.tags : entity(key)?.tags),
   (key, tag, value, indoor) => {
     if (key === ROADS_KEY) { setRoadsTag(tag, value); return; }
+    // Каркас OSM: объект — в сессию (только теги, без геометрии), правка тега — как у остальных
+    if (infoEl.dataset.wire === key) {
+      if (!session.has(key)) session.track({ key, version: osmWire?.info(key)?.obj.version ?? 0, tags: { ...(osmWire?.info(key)?.obj.tags ?? {}) } });
+      session.setTags(key, { [tag]: value });
+      return;
+    }
     if (infoEl.dataset.roadDebug && key.startsWith('way/')) {
       const q = roadsDebug?.picks.find((x) => `way/${x.way.id}` === key);
       if (q) { trackRoad(q.way); session.setTags(key, { [tag]: value }); return; }

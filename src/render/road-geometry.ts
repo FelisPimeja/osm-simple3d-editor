@@ -928,6 +928,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   }
   // Лестница-тоннель (мост), одним концом примыкающая к пути на земле, — переход между уровнями: не держит высоту
   // уровня, а поднимается от тоннеля (спускается с моста) к земле своим уклоном
+  // Рампа с incline без layer/level, одним концом у пути на уровне (тоннель парковки), другим — у земли: переход,
+  // уровень — от соседа (иначе она считается землёй, а перепад достаётся прилегающим путям на земле)
+  {
+    const endWays = new Map<number, number[]>();
+    ways.forEach((w, wi) => { for (const nd of [w.nodes[0], w.nodes[w.nodes.length - 1]]) endWays.set(nd, [...(endWays.get(nd) ?? []), wi]); });
+    const nodeWays = new Map<number, number[]>();
+    ways.forEach((w, wi) => { for (const nd of w.nodes) if (endWays.has(nd)) nodeWays.set(nd, [...(nodeWays.get(nd) ?? []), wi]); });
+    const levelAt = (nd: number, self: number) => (nodeWays.get(nd) ?? []).filter((x) => x !== self && wayHeight[x] !== undefined && !inclined(ways[x].tags)).map((x) => wayHeight[x]!);
+    const groundAt = (nd: number, self: number) => (nodeWays.get(nd) ?? []).some((x) => x !== self && wayHeight[x] === undefined);
+    ways.forEach((w, wi) => {
+      if (wayHeight[wi] !== undefined || !inclined(w.tags) || w.tags.highway === 'steps') return;
+      const a = w.nodes[0], b = w.nodes[w.nodes.length - 1], la = levelAt(a, wi), lb = levelAt(b, wi);
+      const h = la.length && !lb.length && groundAt(b, wi) ? la[0] : lb.length && !la.length && groundAt(a, wi) ? lb[0] : undefined;
+      if (h !== undefined) wayHeight[wi] = h;
+    });
+  }
   const groundNodes = new Set<number>();
   ways.forEach((w, wi) => { if (wayHeight[wi] === undefined) for (const nd of w.nodes) groundNodes.add(nd); });
   const transitionSteps = new Set<number>();

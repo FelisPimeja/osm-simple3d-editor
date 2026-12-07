@@ -244,6 +244,80 @@ const MERGE_ANGLE = 30;
 const MERGE_M = 40;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
 const SIDE_BY_SIDE_MIN_M = 10;
+/**
+ * Параллельные проезжие части одной улицы (встречные односторонние): разделительная полоса уже этой, м, входит в
+ * общий профиль (заливается); угол между отрезками — не больше, °.
+ */
+const MEDIAN_MAX_M = 4;
+const MEDIAN_MAX_ANGLE = 15;
+/** Дыры меньше этой площади в объединении с заливкой разделительной полосы — щёлки, закрываются, м². */
+const MEDIAN_HOLE_M2 = 4;
+
+/** Направление движения по пути: 1 — по ходу точек, -1 — против, 0 — двустороннее. */
+function travelDir(tags: Record<string, string>): number {
+  const o = tags.oneway;
+  if (o === '-1' || o === 'reverse') return -1;
+  if (o === 'yes' || o === 'true' || o === '1') return 1;
+  if (o === 'no') return 0;
+  return tags.highway === 'motorway' || tags.junction === 'roundabout' ? 1 : 0;
+}
+
+/**
+ * Заливка разделительной полосы между параллельными проезжими частями: для каждой пары встречных односторонних
+ * отрезков разных путей (с одинаковым названием, если оба названы) — четырёхугольник между их обращёнными друг к
+ * другу краями, если зазор не шире MEDIAN_MAX_M. Ленты — по 4 угла (лево-a, лево-b, право-b, право-a).
+ */
+export function medianFills(rib: [number, number][][], dirs: [number, number][], names: (string | undefined)[], ways: number[]): [number, number][][] {
+  const G = 32, grid = new Map<string, number[]>(), out: [number, number][][] = [];
+  const cos = Math.cos(MEDIAN_MAX_ANGLE * Math.PI / 180);
+  rib.forEach((r, i) => {
+    if (!dirs[i][0] && !dirs[i][1]) return;
+    const xs = r.map((p) => p[0]), ys = r.map((p) => p[1]);
+    for (let gx = Math.floor((Math.min(...xs) - MEDIAN_MAX_M) / G); gx <= Math.floor((Math.max(...xs) + MEDIAN_MAX_M) / G); gx++)
+      for (let gy = Math.floor((Math.min(...ys) - MEDIAN_MAX_M) / G); gy <= Math.floor((Math.max(...ys) + MEDIAN_MAX_M) / G); gy++) {
+        const k = `${gx},${gy}`, l = grid.get(k); if (l) { if (l[l.length - 1] !== i) l.push(i); } else grid.set(k, [i]);
+      }
+  });
+  const seen = new Set<string>();
+  /** Края ленты: [начало, конец] левого и правого. */
+  const sides = (r: [number, number][]) => [[r[0], r[1]], [r[3], r[2]]] as [number, number][][];
+  const mid = (s: [number, number][]): [number, number] => [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
+  for (const cell of grid.values()) for (const i of cell) for (const j of cell) {
+    if (i >= j || ways[i] === ways[j] || seen.has(`${i},${j}`)) continue;
+    seen.add(`${i},${j}`);
+    if (names[i] && names[j] && names[i] !== names[j]) continue;
+    const [dix, diy] = dirs[i], [djx, djy] = dirs[j];
+    // Встречные: движение навстречу, почти параллельно
+    if (dix * djx + diy * djy > -cos) continue;
+    const ri = rib[i], rj = rib[j];
+    // Обращённые друг к другу края: ближайшие по серединам
+    let best = Infinity, si: [number, number][] = [], sj: [number, number][] = [];
+    for (const a of sides(ri)) for (const b of sides(rj)) {
+      const [ax, ay] = mid(a), [bx, by] = mid(b), d = Math.hypot(ax - bx, ay - by);
+      if (d < best) { best = d; si = a; sj = b; }
+    }
+    // Край j как прямая: часть края i, что проецируется в его пределы, и её проекция
+    const [p, q] = sj, ex = q[0] - p[0], ey = q[1] - p[1], l = Math.hypot(ex, ey);
+    if (l < 0.1) continue;
+    const ux = ex / l, uy = ey / l;
+    const t = (c: [number, number]) => (c[0] - p[0]) * ux + (c[1] - p[1]) * uy;
+    const n = (c: [number, number]) => (c[0] - p[0]) * uy - (c[1] - p[1]) * ux;
+    const [a, b] = si, ta = t(a), tb = t(b);
+    if (Math.abs(tb - ta) < 0.1) continue;
+    const lo = Math.max(Math.min(ta, tb), 0), hi = Math.min(Math.max(ta, tb), l);
+    if (hi - lo < 0.5) continue;
+    const at = (tt: number): [number, number] => { const k = (tt - ta) / (tb - ta); return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]; };
+    const c0 = at(lo), c1 = at(hi);
+    // Зазор: край i по ту сторону края j, что и ось i (иначе ленты налегают — сольются и так)
+    const axis = mid([[(ri[0][0] + ri[3][0]) / 2, (ri[0][1] + ri[3][1]) / 2], [(ri[1][0] + ri[2][0]) / 2, (ri[1][1] + ri[2][1]) / 2]]);
+    const side = Math.sign(n(axis)), g0 = n(c0) * side, g1 = n(c1) * side;
+    if (g0 <= 0 && g1 <= 0) continue;
+    if (Math.max(g0, g1) > MEDIAN_MAX_M) continue;
+    const pr = (c: [number, number]): [number, number] => { const tt = t(c); return [p[0] + ux * tt, p[1] + uy * tt]; };
+    out.push([c0, c1, pr(c1), pr(c0)]);
+  }
+  return out;
+}
 
 /**
  * Сколько метров ломаной p идёт рядом с ломаной q: отрезки почти параллельны, середина отрезка p — не дальше
@@ -3354,8 +3428,19 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (const [k, list] of byKey) {
       const kind = +k.split('|')[0];
       const rings = list.map((ei) => [0, 1, 2, 3].map((c) => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]] as [number, number]));
+      // Параллельные проезжие части одной улицы — единым профилем: узкая разделительная полоса заливается
+      const fills = k.endsWith('|r') ? medianFills(rings, list.map((ei) => {
+        const e = edges[ei], d = travelDir(ways[e.way].tags), l = len(e) || 1;
+        return [(xs[e.b] - xs[e.a]) / l * d, (ys[e.b] - ys[e.a]) / l * d] as [number, number];
+      }), list.map((ei) => ways[edges[ei].way].tags.name), list.map((ei) => edges[ei].way)) : [];
       let pols: ReturnType<typeof unionRings>;
-      try { pols = unionRings(rings); } catch { continue; }
+      try { pols = unionRings(fills.length ? [...rings, ...fills] : rings); } catch { continue; }
+      // Заливки соседних отрезков у изломов края оставляют щёлки — мелкие дыры внутри полосы закрываются
+      if (fills.length) for (const pl of pols) pl.holes = pl.holes.filter((h) => {
+        let a = 0;
+        h.forEach((p, i) => { const q = h[(i + 1) % h.length]; a += p[0] * q[1] - q[0] * p[1]; });
+        return Math.abs(a) / 2 >= MEDIAN_HOLE_M2;
+      });
       const G = 16, grid = new Map<number, number[]>(), gk2 = (gx: number, gy: number) => gx * 1_000_003 + gy;
       list.forEach((ei, li) => {
         const r = rings[li], x0 = Math.floor(Math.min(...r.map((p) => p[0])) / G), x1 = Math.floor(Math.max(...r.map((p) => p[0])) / G);

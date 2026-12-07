@@ -344,6 +344,103 @@ function assembleRaisedForks(edges: { a: number; b: number; way: number }[], xs:
       const ccw = fromA ? [0, 1] : [2, 3], cw = fromA ? [3, 2] : [1, 0];
       return { ei, dx: (xs[far] - xs[v]) / l, dy: (ys[far] - ys[v]) / l, l, ccw, cw };
     });
+    // Сквозная дорога (тот же путь или почти по прямой) и примыкающая: примыкающая уступает — её углы выводятся за
+    // край ленты сквозной по всей длине, пока она на ней лежит; сквозная не меняется
+    {
+      let m1 = -1, m2 = -1, bestS = -2;
+      for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+        const st = -(arms[i].dx * arms[j].dx + arms[i].dy * arms[j].dy) + (edges[arms[i].ei].way === edges[arms[j].ei].way ? 1 : 0);
+        if (st > bestS) { bestS = st; m1 = i; m2 = j; }
+      }
+      if (bestS > Math.cos(Math.PI / 6)) {
+        const M1 = arms[m1], M2 = arms[m2], S = arms[3 - m1 - m2];
+        // Снимок изменяемых лент: вывернутая (самопересекающаяся) лента возвращается как была
+        const snap = new Map<number, Float32Array>();
+        const keep = (ei: number) => { if (!snap.has(ei)) snap.set(ei, ribbons.slice(ei * 12, ei * 12 + 12)); };
+        const simpleQ = (ei: number) => {
+          const q = [0, 1, 2, 3].map((c) => P(ei, c));
+          const o = (p: [number, number], r: [number, number], t: [number, number]) => Math.sign((r[0] - p[0]) * (t[1] - p[1]) - (r[1] - p[1]) * (t[0] - p[0]));
+          const x = (a: [number, number], b: [number, number], c: [number, number], d: [number, number]) => o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+          return !x(q[0], q[1], q[2], q[3]) && !x(q[1], q[2], q[3], q[0]);
+        };
+        const restoreBad = () => { for (const [ei, q] of snap) if (!simpleQ(ei)) ribbons.set(q, ei * 12); };
+        keep(M1.ei); keep(M2.ei);
+        // Сквозная — стыком (miter): её половины в узле с прямыми торцами на изломе давали выемку
+        {
+          const dirOf = (p0: [number, number], p1: [number, number]): [number, number] => { const l = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1; return [(p1[0] - p0[0]) / l, (p1[1] - p0[1]) / l]; };
+          for (const [c1, c2] of [[M1.ccw, M2.cw], [M1.cw, M2.ccw]]) {
+            const p0 = P(M1.ei, c1[0]), p1 = P(M1.ei, c1[1]), q0 = P(M2.ei, c2[0]), q1 = P(M2.ei, c2[1]);
+            const u = dirOf(p0, p1), w = dirOf(q0, q1), c = cross(p0, u, q0, w);
+            if (!c || Math.abs(c.s) > 3 * Math.hypot(p0[0] - xs[v], p0[1] - ys[v]) || c.s > M1.l * 0.9 || c.t > M2.l * 0.9) continue;
+            const x: [number, number] = [p0[0] + u[0] * c.s, p0[1] + u[1] * c.s];
+            set(M1.ei, c1[0], x); set(M2.ei, c2[0], x);
+          }
+        }
+        // Ось сквозной — ломаная по обеим сторонам от узла, полуширина — по ленте у узла
+        const axisOf = (b: typeof T) => {
+          const pts: [number, number][] = [];
+          let cur = b.ei, nearV = v, d = 0;
+          while (d < FORK_TRIM_M) {
+            const e = edges[cur], far = e.a === nearV ? e.b : e.a;
+            pts.push([xs[far], ys[far]]);
+            d += Math.hypot(xs[far] - xs[nearV], ys[far] - ys[nearV]);
+            const next = (at.get(far) ?? []).find((ej) => ej !== cur && edges[ej].way === e.way);
+            if (next === undefined) break;
+            cur = next; nearV = far;
+          }
+          return pts;
+        };
+        const axis: [number, number][] = [...axisOf(M1).reverse(), [xs[v], ys[v]], ...axisOf(M2)];
+        const half = (b: typeof T) => Math.hypot(P(b.ei, b.ccw[0])[0] - P(b.ei, b.cw[0])[0], P(b.ei, b.ccw[0])[1] - P(b.ei, b.cw[0])[1]) / 2;
+        const hMain = Math.min(half(M1), half(M2));
+        // Сторона примыкающей — по её дальнему концу
+        const sideOf = (p: [number, number]) => {
+          let best = Infinity, sg = 0;
+          for (let k = 1; k < axis.length; k++) {
+            const a0 = axis[k - 1], a1 = axis[k], ex = a1[0] - a0[0], ey = a1[1] - a0[1], l2 = ex * ex + ey * ey || 1e-9;
+            const t = Math.max(0, Math.min(1, ((p[0] - a0[0]) * ex + (p[1] - a0[1]) * ey) / l2));
+            const d = Math.hypot(p[0] - a0[0] - ex * t, p[1] - a0[1] - ey * t);
+            if (d < best) { best = d; sg = Math.sign(ex * (p[1] - a0[1]) - ey * (p[0] - a0[0])); }
+          }
+          return sg;
+        };
+        const sg = sideOf([xs[v] + S.dx * Math.min(S.l, 10), ys[v] + S.dy * Math.min(S.l, 10)]);
+        if (sg) {
+          // Точка p — на край сквозной (по нормали к ближайшему отрезку её оси), если она внутри
+          const push = (p: [number, number]): [number, number] | undefined => {
+            let best = Infinity, out: [number, number] | undefined;
+            for (let k = 1; k < axis.length; k++) {
+              const a0 = axis[k - 1], a1 = axis[k], ex = a1[0] - a0[0], ey = a1[1] - a0[1], l = Math.hypot(ex, ey) || 1e-9;
+              const t = Math.max(0, Math.min(l, ((p[0] - a0[0]) * ex + (p[1] - a0[1]) * ey) / l));
+              const qx = a0[0] + ex / l * t, qy = a0[1] + ey / l * t, d = Math.hypot(p[0] - qx, p[1] - qy);
+              if (d >= best) continue;
+              best = d;
+              const nx = -ey / l * sg, ny = ex / l * sg, s0 = (p[0] - qx) * nx + (p[1] - qy) * ny;
+              out = s0 < hMain - 0.01 && s0 > -hMain - 0.01 ? [p[0] + nx * (hMain - s0), p[1] + ny * (hMain - s0)] : undefined;
+            }
+            return out;
+          };
+          const moves = new Map<string, [number, number]>(), ck = (p: [number, number]) => `${Math.round(p[0] * 1000)},${Math.round(p[1] * 1000)}`;
+          let cur = S.ei, nearV = v, d = 0;
+          const segs: number[] = [];
+          while (d < FORK_TRIM_M) {
+            const e = edges[cur], far = e.a === nearV ? e.b : e.a;
+            segs.push(cur);
+            let inside = false;
+            for (let c = 0; c < 4; c++) { const p = P(cur, c), m = push(p); if (m) { inside = true; if (!moves.has(ck(p))) moves.set(ck(p), m); } }
+            if (!inside) break;
+            d += Math.hypot(xs[far] - xs[nearV], ys[far] - ys[nearV]);
+            const next = (at.get(far) ?? []).find((ej) => ej !== cur && edges[ej].way === e.way);
+            if (next === undefined) break;
+            cur = next; nearV = far;
+          }
+          for (const ei of segs) keep(ei);
+          for (const ei of segs) for (let c = 0; c < 4; c++) { const m = moves.get(ck(P(ei, c))); if (m) set(ei, c, m); }
+          restoreBad();
+          continue;
+        }
+      }
+    }
     // Ветви — самая острая пара; ствол — напротив их биссектрисы
     let bi = -1, bj = -1, bc = -2;
     for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {

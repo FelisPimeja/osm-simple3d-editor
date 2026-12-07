@@ -589,6 +589,17 @@ export class RoadsDebug implements RoadsDebugHook {
     rows.push(['над землёй, м', `${f(hMin)} … ${f(hMax)}`]);
     rows.push(['отрезков (объёмом)', `${edges} (${drawn})`]);
     rows.push(['длина, м', f(length)]);
+    {
+      // Уклон между началом и концом пути: начало — вершина a, в которую не входит отрезок, конец — b, из которой не выходит
+      const key = (j: number) => `${L[j].toFixed(2)},${L[j + 1].toFixed(2)},${L[j + 2].toFixed(2)}`;
+      const segs: number[] = [], as = new Set<string>(), bs = new Set<string>();
+      for (let i = 0; i < L.length / LS; i++) if (L[i * LS + 6] === p.wi && Math.hypot(L[i * LS + 3] - L[i * LS], L[i * LS + 4] - L[i * LS + 1]) > 1e-6) { segs.push(i * LS); as.add(key(i * LS)); bs.add(key(i * LS + 3)); }
+      if (segs.length) {
+        const s0 = segs.find((j) => !bs.has(key(j))) ?? segs[0], s1 = segs.find((j) => !as.has(key(j + 3))) ?? segs[segs.length - 1];
+        const dz = L[s1 + 5] - L[s0 + 2], run = length > 0 ? length : 1;
+        rows.push(['уклон начало → конец', `${f(dz)} м · ${(dz / run * 100).toFixed(1)} % · ${(Math.atan(dz / run) * 180 / Math.PI).toFixed(1)}°`]);
+      }
+    }
     if (p.edge !== undefined) {
       const i = p.edge * LS;
       rows.push(['отрезок', `#${p.edge} · ${f(Math.hypot(L[i + 3] - L[i], L[i + 4] - L[i + 1]))} м · z ${f(L[i + 2])} → ${f(L[i + 5])} · над землёй ${f(L[i + 8])} → ${f(L[i + 9])}`]);

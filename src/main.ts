@@ -1868,7 +1868,7 @@ function showRoadsDebugInfo() {
     return;
   }
   const { rows } = d.info(p), tags = roadTags(p.way);
-  const kind = { lines: 'Линия дороги', piers: 'Опора моста', ribbons: 'Лента полотна', ramps: 'Рампа' }[p.mode];
+  const kind = { lines: 'Линия дороги', piers: 'Опора моста', ribbons: 'Лента полотна', merged: 'Объединённая лента', ramps: 'Рампа' }[p.mode];
   infoEl.dataset.roadDebug = '1';
   infoEl.innerHTML = objectHeading(kind, `${server().web}/way/${p.way.id}`, `way/${p.way.id}`)
     + `<p class="hint">отладка дорог</p>`

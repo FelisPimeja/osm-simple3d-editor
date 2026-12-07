@@ -3,7 +3,7 @@ import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, SURFACE
 import { ShapeUtils, Vector2 } from 'three';
 import { type Polygon as ClipPolygon } from 'polygon-clipping';
 import { pointInRing, type LonLat } from '../osm/model';
-import { partition, polygonDifference, type Footprint } from './road-partition';
+import { partition, PARTITION_CELL_M, polygonDifference, type Footprint } from './road-partition';
 
 /**
  * Объёмные мосты, тоннели и развязки (эксперимент).
@@ -316,6 +316,12 @@ export interface RoadDebugData {
   ribbons: Float32Array;
   /** Оси опор: по 5 чисел — x, y, низ, верх, путь. */
   piers: Float32Array;
+  /**
+   * Объединённые ленты: контуры кусков покрытия на земле после разбивки (ленты, заплатки стыков и заливки одного
+   * материала слиты), без швов сетки разбивки. По 7 чисел на отрезок: x1, y1, z1, x2, y2, z2, материал
+   * (0 — проезжая часть, 1 — дорожки, 2 — площадь).
+   */
+  merged: Float32Array;
   /** Высота пути по bridgeHeights (NaN — на земле) и номер полотна (группы слитых мостов). */
   wayHeight: Float32Array;
   group: Int32Array;
@@ -429,7 +435,8 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
     }
     const P = g.piers;
     for (let i = 0; i + 5 <= P.length; i += 5) if (inside(P[i], P[i + 1])) for (let k = 0; k < 5; k++) piers.push(P[i + k]);
-    return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), wayHeight: g.wayHeight, group: g.group };
+    const merged = segs(g.merged ?? [], 7, 3);
+    return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), merged: Float32Array.from(merged), wayHeight: g.wayHeight, group: g.group };
   }
 }
 
@@ -1849,6 +1856,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
 
   /** Отладка (debug): оси опор — x, y, низ, верх полотна (над основанием пути, до подъёма на профиль), путь. */
   const dbgPiers: number[] = [];
+  /** Отладка: контуры кусков разбивки (см. RoadDebugData.merged). */
+  const dbgMerged: number[] = [];
   /** Опора-параллелепипед от земли до z: центр (cx, cy), (dx, dy) — единичное направление «вдоль моста». */
   const pierBox = (cx: number, cy: number, dx: number, dy: number, along: number, across: number, z: number) => {
     // Низ — на рельефе (основание моста над долиной выше дна); z и низ — над основанием пути (см. подъём ниже)
@@ -2950,6 +2959,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     roadStage('разбивка (clipper)');
     const pieces = partition(fps).flatMap(({ owner, polygons }) => polygons.map(({ outer, holes }) => ({ owner, outer: densify(outer), holes: holes.map(densify), top: topOf(owner) })));
+    if (debug) {
+      // Рёбра по линиям сетки разбивки — её швы, не края покрытия
+      const onGrid = (a: number, b: number) => Math.abs(a - b) < 0.01 && Math.abs(a - Math.round(a / PARTITION_CELL_M) * PARTITION_CELL_M) < 0.01;
+      for (const pc of pieces) {
+        const cls = pc.owner === MAT_ROAD ? 0 : pc.owner === MAT_PATH ? 1 : 2;
+        for (const ring of [pc.outer, ...pc.holes]) ring.forEach((p, i) => {
+          const q = ring[(i + 1) % ring.length];
+          if (onGrid(p[0], q[0]) || onGrid(p[1], q[1])) return;
+          dbgMerged.push(p[0], p[1], pc.top(p[0], p[1]), q[0], q[1], pc.top(q[0], q[1]), cls);
+        });
+      }
+    }
     roadStage('разбивка: куски и швы');
     // Индекс кусков для швов
     const PCELL = 16;
@@ -3105,7 +3126,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     const allLines = new Float32Array(lines.length + shaftLines.length), allRibbons = new Float32Array(ribbons.length + shaftRibbons.length);
     allLines.set(lines); allLines.set(shaftLines, lines.length); allRibbons.set(ribbons); allRibbons.set(shaftRibbons, ribbons.length);
-    dbg = { lines: allLines, ribbons: allRibbons, piers: new Float32Array(dbgPiers), wayHeight: Float32Array.from(wayHeight, (h) => h ?? NaN), group: Int32Array.from(group) };
+    dbg = { lines: allLines, ribbons: allRibbons, piers: new Float32Array(dbgPiers), merged: new Float32Array(dbgMerged), wayHeight: Float32Array.from(wayHeight, (h) => h ?? NaN), group: Int32Array.from(group) };
   }
   return {
     debug: dbg,

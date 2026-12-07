@@ -12,11 +12,12 @@ import type { LonLat } from '../osm/model';
  * - lines — оси отрезков графа на высоте профиля, цвет по layer (0 — серый, выше — жёлтый → красный, ниже — зелёный → синий);
  * - piers — оси опор мостов;
  * - ribbons — сырые ленты отрезков (до разбивки поверхности), плоские;
+ * - merged — объединённые ленты: контуры покрытия на земле после слияния лент, стыков и заливок (разбивка), по материалу;
  * - ramps — объёмы подходов (не мост и не тоннель, нарисованы объёмом); модель дорог при этом скрыта.
  * Всё рисуется без проверки глубины («сквозь» модель и рельеф) и чуть приподнято. Клик выбирает объект.
  */
-export type RoadDebugMode = 'lines' | 'piers' | 'ribbons' | 'ramps';
-export const ROAD_DEBUG_MODES: RoadDebugMode[] = ['lines', 'piers', 'ribbons', 'ramps'];
+export type RoadDebugMode = 'lines' | 'piers' | 'ribbons' | 'merged' | 'ramps';
+export const ROAD_DEBUG_MODES: RoadDebugMode[] = ['lines', 'piers', 'ribbons', 'merged', 'ramps'];
 
 /** Выбранное в отладке: путь и, для линий и лент, отрезок графа; для опор — номер опоры. */
 export interface RoadDebugPick { mode: RoadDebugMode; wi: number; way: RoadWay; edge?: number; pier?: number }
@@ -31,6 +32,9 @@ const HIT_PX = 6;
 const PICKED = new THREE.Color('#00e5ff');
 const PIER = new THREE.Color('#d500f9');
 const RAMP = new THREE.Color('#ff7043');
+/** Объединённые ленты по материалу: проезжая часть, дорожки, площади. */
+const MERGED = ['#00b0ff', '#76ff03', '#ffab00'].map((c) => new THREE.Color(c));
+const MERGED_LIFT = 0.1;
 
 const UP = ['#ffd600', '#ff9100', '#e53935', '#8b0000'].map((c) => new THREE.Color(c));
 const DOWN = ['#2e7d32', '#1e88e5', '#0d47a1', '#0a1a5c'].map((c) => new THREE.Color(c));
@@ -149,7 +153,7 @@ const lineMat = (opacity = 1) => new THREE.LineBasicMaterial({ vertexColors: tru
 
 export class RoadsDebug implements RoadsDebugHook {
   readonly group = new THREE.Group();
-  readonly modes: Record<RoadDebugMode, boolean> = { lines: true, piers: false, ribbons: false, ramps: false };
+  readonly modes: Record<RoadDebugMode, boolean> = { lines: true, piers: false, ribbons: false, merged: false, ramps: false };
   /** Какие виды путей показаны — во всех слоях отладки и в модели дорог. */
   readonly lineKinds: Record<RoadLineKind, boolean> = { road: true, foot: true, rail: true, tram: true, subway: true, indoor: true };
   /** Группы каждого вида во всех слоях (линии, опоры, ленты, рампы) — видимость по lineKinds. */
@@ -342,6 +346,16 @@ export class RoadsDebug implements RoadsDebugHook {
       this.kindGroup(ribbons, cat).add(fill, outline);
     }
     this.add('ribbons', ribbons, 10);
+
+    // Объединённые ленты: контуры кусков покрытия по материалу (проезжая часть, дорожки, площади)
+    const M = d.merged ?? new Float32Array(0), mp: number[] = [], mc: number[] = [];
+    for (let i = 0; i + 7 <= M.length; i += 7) {
+      const c = MERGED[M[i + 6]] ?? MERGED[2];
+      mp.push(M[i], M[i + 1], M[i + 2] + MERGED_LIFT, M[i + 3], M[i + 4], M[i + 5] + MERGED_LIFT);
+      mc.push(c.r, c.g, c.b, c.r, c.g, c.b);
+    }
+    const merged = mp.length ? fatLines(new Float32Array(mp), LINE_PX, new Float32Array(mc)) : new THREE.Group();
+    this.add('merged', merged, 12);
 
     // Рампы: объём (непрозрачный и стекло) путей, которые не мост и не тоннель, — только у их отрезков, нарисованных
     // объёмом (у ж/д на земле объёмом и рельсы — их не берём)

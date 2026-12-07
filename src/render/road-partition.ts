@@ -57,6 +57,8 @@ export const polyOpsName = () => (ops === jsPolyOps ? 'clipper2-js' : 'clipper2-
 
 /** Сторона ячейки, м, и масштаб целых координат (мм). */
 const CELL_M = 64;
+/** Сторона ячейки разбивки, м (отладка: швы по её линиям — не края покрытия). */
+export const PARTITION_CELL_M = CELL_M;
 const SCALE = 1000;
 /** Привязка координат: шагов на метр (1 см). */
 const SNAP = 100;

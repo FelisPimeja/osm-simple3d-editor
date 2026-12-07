@@ -238,6 +238,7 @@ function mergeCells(outs: CellOut[]): { data: RoadMeshData; ways: RoadWay[]; are
     debug = {
       lines: cat(outs.map((o, k) => { const a = o.data.debug!.lines.slice(); for (let i = 6; i < a.length; i += 10) a[i] = remap(a[i], k); return a; })),
       ribbons: cat(outs.map((o) => o.data.debug!.ribbons)),
+      merged: cat(outs.map((o) => o.data.debug!.merged ?? new Float32Array(0))),
       piers: cat(outs.map((o, k) => { const a = o.data.debug!.piers.slice(); for (let i = 4; i < a.length; i += 5) a[i] = remap(a[i], k); return a; })),
       wayHeight, group,
     };

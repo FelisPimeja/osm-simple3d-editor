@@ -576,6 +576,38 @@ function inclined(tags: Record<string, string>): boolean {
   return !!v && v !== 'no' && !/^[+-]?0(\.0*)?\s*(%|°)?$/.test(v);
 }
 
+/**
+ * «Тоннель» без layer, проходящий под мостом (дорожка под путепроводом), — на земле: tunnel=yes там значит «под
+ * мостом», а не «под землёй» (по умолчанию тоннель без layer — уровень −1). Только для сборки: копия тегов с
+ * tunnel=covered (на земле), сами пути не меняются.
+ */
+function groundUnderBridges(ways: RoadWay[], toLocal: (p: LonLat) => [number, number]): RoadWay[] {
+  const loose = (t: Record<string, string>) => isTunnel(t) && !isBridge(t) && !Number.isFinite(Number.parseFloat(t.layer ?? ''))
+    && !t.level && t.location !== 'underground' && !(t.indoor && t.indoor !== 'no');
+  const cand = ways.map((w, i) => (loose(w.tags) ? i : -1)).filter((i) => i >= 0);
+  if (!cand.length) return ways;
+  const above = ways.map((w, i) => (roadLevel(w.tags) > 0 || isBridge(w.tags) ? i : -1)).filter((i) => i >= 0);
+  if (!above.length) return ways;
+  const pts = new Map<number, [number, number][]>();
+  const at = (i: number) => { let p = pts.get(i); if (!p) pts.set(i, p = ways[i].coords.map(toLocal)); return p; };
+  const out = ways.slice();
+  for (const i of cand) {
+    const p = at(i), own = new Set(ways[i].nodes);
+    const under = above.some((j) => {
+      const q = at(j), nj = ways[j].nodes;
+      for (let k = 1; k < p.length; k++) {
+        for (let m = 1; m < q.length; m++) {
+          if (own.has(nj[m - 1]) || own.has(nj[m])) continue;
+          if (segmentsCross(p[k - 1], p[k], q[m - 1], q[m])) return true;
+        }
+      }
+      return false;
+    });
+    if (under) out[i] = { ...ways[i], tags: { ...ways[i].tags, tunnel: 'covered' } };
+  }
+  return out;
+}
+
 /** Путь на нескольких уровнях, один из которых — земля (level=-1;0): въезд, пандус между уровнем и землёй. */
 function groundLevelRange(tags: Record<string, string>): boolean {
   const ls = (tags.level ?? '').split(';').map((x) => Number.parseFloat(x));
@@ -586,6 +618,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   /** Разбивка поверхности: 0 — нет, 1 — настоящие цвета, 2 — цвет по владельцу (отладка). */
   for (const k in roadStages) delete roadStages[k];
   roadStage('граф');
+  ways = groundUnderBridges(ways, toLocal);
   const partitionDebug = partitionMode > 0;
   // --- Граф: узлы OSM общие для путей, промежуточные точки сгущения — свои у каждого отрезка
   const xs: number[] = [], ys: number[] = [];

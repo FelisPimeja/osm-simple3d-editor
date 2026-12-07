@@ -239,6 +239,8 @@ const BRIDGE_SHARE_M = 20;
 const JUNCTION_FLAT_M = 8;
 /** …а затем уклон нарастает плавно (дуга) на этой длине, м. */
 const JUNCTION_EASE_M = 16;
+/** Ровный участок подхода у узла, где его лента накрывает ленты других дорог, — не длиннее, м. */
+const APPROACH_FLAT_MAX_M = 40;
 /** Слияние веток: угол между ними не больше, °; участок вровень с основной (и столько же — переход), м. */
 const MERGE_ANGLE = 30;
 const MERGE_M = 40;
@@ -1786,6 +1788,61 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       } };
       junctionCap();
     }
+  }
+
+  // Подход, выходящий на землю в узле наземных дорог под острым углом, ложится на их полотно задолго до узла: на
+  // земле он должен быть уже там, где его лента начинает накрывать ленты остальных дорог узла (иначе последние метры
+  // висят над чужим полотном). Ровно — до этого места, дальше — обычный предел подхода. Считается по текущим высотам
+  // при каждом применении предела (профиль подхода появляется только после сглаживания)
+  {
+    const junctionLim = (d: number) => {
+      const x = Math.max(0, d - JUNCTION_FLAT_M);
+      return ROAD_MAX_GRADE * (x < JUNCTION_EASE_M ? (x * x) / (2 * JUNCTION_EASE_M) : x - JUNCTION_EASE_M / 2);
+    };
+    const approachCap = () => {
+      const lim = new Float64Array(n).fill(Infinity);
+      let any = false;
+      for (let v = 0; v < n; v++) {
+        if (height[v] !== 0) continue;
+        const roads = adj[v].filter((ei) => !PATHS.has(ways[edges[ei].way].tags.highway) && !isRailTags(ways[edges[ei].way].tags));
+        if (roads.length < 2) continue;
+        const flatE = (ei: number) => height[edges[ei].a] === 0 && height[edges[ei].b] === 0;
+        for (const ei of roads) {
+          if (flatE(ei)) continue;
+          const u = other(edges[ei], v), l = len(edges[ei]) || 1, ax = (xs[u] - xs[v]) / l, ay = (ys[u] - ys[v]) / l;
+          const ha = roadWidth(ways[edges[ei].way].tags) / 2;
+          let D = 0;
+          for (const ej of roads) {
+            if (ej === ei || !flatE(ej)) continue;
+            const o = other(edges[ej], v), lo = len(edges[ej]) || 1, ox = (xs[o] - xs[v]) / lo, oy = (ys[o] - ys[v]) / lo;
+            // Угол между ветвью и линией другой дороги (в любую сторону)
+            const sn = Math.abs(ax * oy - ay * ox), cs = Math.abs(ax * ox + ay * oy);
+            if (sn < Math.sin(10 * Math.PI / 180)) continue;
+            D = Math.max(D, (roadWidth(ways[edges[ej].way].tags) / 2 + ha * cs) / sn);
+          }
+          D = Math.min(D, APPROACH_FLAT_MAX_M);
+          if (D <= JUNCTION_FLAT_M) continue;
+          // Ветвь — по своему пути до закреплённой высоты; предел — только если подход успевает спуститься
+          const shift = D - JUNCTION_FLAT_M, way = edges[ei].way, chain: [number, number][] = [];
+          let cur = ei, at = v, d = 0, ok = true;
+          while (d < 200) {
+            const w = other(edges[cur], at);
+            d += len(edges[cur]);
+            if (pinned[w]) { if (Math.abs(height[w]) > junctionLim(d - shift) + 0.05) ok = false; break; }
+            chain.push([w, d]);
+            const next = adj[w].find((ej) => ej !== cur && edges[ej].way === way);
+            if (next === undefined) break;
+            cur = next; at = w;
+          }
+          if (!ok) continue;
+          for (const [w, dd] of chain) lim[w] = Math.min(lim[w], junctionLim(dd - shift));
+          any = true;
+        }
+      }
+      if (any) for (let v = 0; v < n; v++) if (lim[v] < Infinity && !pinned[v]) height[v] = Math.max(-lim[v], Math.min(lim[v], height[v]));
+    };
+    const prev = junctionCap;
+    junctionCap = () => { prev?.(); approachCap(); };
   }
 
   // Путь под мостом не выше «полотно − настил − габарит»: подъём к своему мосту (насыпь, развязка) начинается после

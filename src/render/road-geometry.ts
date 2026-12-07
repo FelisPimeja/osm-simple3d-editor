@@ -46,6 +46,8 @@ const HUMP_PATH_MAX_M = 2;
 const DENSIFY_M = 8;
 /** Подход smoothstep: во столько раз длиннее прямого с тем же наибольшим уклоном. */
 const RAMP_EASE = 1.5;
+/** Уклон рампы въезда (паркинг, тоннель) от узла-въезда по пути layer≠0. */
+const ENTRANCE_RAMP_GRADE = 0.15;
 const SMOOTH_ITERATIONS = 40;
 /** Ниже этого |высоты| подход считается лежащим на земле и не рисуется, м. */
 const GROUND_EPS = 0.05;
@@ -1074,6 +1076,43 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
     for (const v of free) pinned[v] = 0;
+  }
+  // Въезд (entrance, parking_entrance) на конце пути layer≠0 у пути на земле: переход между уровнями неоднозначен —
+  // спуск либо по прилегающим путям на земле (без въезда: конус от уровня, как раньше), либо по самому пути layer≠0.
+  // Въезд — на уровне земли: он закреплён на 0, а вершины пути layer≠0 от него откреплены на длину спуска (уклон
+  // конуса), и конус ведёт полотно к уровню по нему самому; прилегающие пути на земле остаются на земле
+  {
+    const free: number[] = [], ground: [number, number][] = [];
+    ways.forEach((w, wi) => {
+      const h = wayHeight[wi];
+      if (h === undefined || h === 0 || !w.entrances || transitionSteps.has(wi)) return;
+      for (const nd of w.entrances) {
+        if ((nd !== w.nodes[0] && nd !== w.nodes[w.nodes.length - 1]) || !groundNodes.has(nd)) continue;
+        const v = vertexOf.get(nd);
+        if (v === undefined || coreHeight.has(v) || humpHeight.has(v)) continue;
+        // Пути короче спуска (до вершины, держащей уровень): въезд — на промежуточной высоте, остаток спуска — по
+        // прилегающим путям на земле
+        const reach = new Map<number, number>([[v, 0]]), queue = [v];
+        let need = Infinity, avail = Infinity;
+        while (queue.length) {
+          const u = queue.shift()!;
+          for (const ei of adj[u]) {
+            if (edges[ei].way !== wi) continue;
+            const x = other(edges[ei], u), d = reach.get(u)! + len(edges[ei]);
+            need = Math.abs(h) / Math.max(grade[ei], ENTRANCE_RAMP_GRADE);
+            if (d >= (reach.get(x) ?? Infinity) || d > need) continue;
+            // дальше — вершина, где сходятся другие пути уровня (или над пересечением): держит уровень
+            if (coreHeight.has(x) || adj[x].some((ej) => ways[edges[ej].way].id !== w.id && pinnedEdge[ej])) { avail = Math.min(avail, d); continue; }
+            reach.set(x, d);
+            free.push(x);
+            queue.push(x);
+          }
+        }
+        ground.push([v, avail >= need ? 0 : h * (1 - avail / need)]);
+      }
+    });
+    for (const v of free) pinned[v] = 0;
+    for (const [v, z] of ground) { pinned[v] = 1; height[v] = z; }
   }
   // Полотно моста над пересечениями: (1) участки с разной нужной высотой — без обрывов: низкий поднимаем так, чтобы
   // уклон к высокому вдоль моста был не круче уклона подходов; (2) без провалов между ними — свободные вершины

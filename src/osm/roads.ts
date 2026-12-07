@@ -15,6 +15,8 @@ export interface RoadWay {
   coords: LonLat[];
   /** Узлы-лифты (highway=elevator) на пути: в них уровни не сливаются — лифт соединяет их вертикально. */
   elevators?: number[];
+  /** Узлы-въезды (entrance=*, amenity=parking_entrance) на концах пути: въезд в паркинг/тоннель — на уровне земли. */
+  entrances?: number[];
   /** Путь правлен в сессии: номер правки (для подписи сборки — узлы сменились при том же id). */
   rev?: number;
 }
@@ -78,7 +80,8 @@ export function parseRoads(elements: OsmElement[]): RoadWay[] {
     const coords: LonLat[] = [], ids: number[] = [];
     for (const n of e.nodes) { const p = nodes.get(n); if (p) { coords.push([p.lon, p.lat]); ids.push(n); } }
     const elevators = ids.filter((n) => nodes.get(n)!.tags?.highway === 'elevator');
-    if (coords.length >= 2) out.push({ id: e.id, tags: e.tags!, nodes: ids, coords, ...(elevators.length ? { elevators } : {}) });
+    const entrances = [ids[0], ids[ids.length - 1]].filter((n, i, a) => a.indexOf(n) === i && isEntranceNode(nodes.get(n)!.tags));
+    if (coords.length >= 2) out.push({ id: e.id, tags: e.tags!, nodes: ids, coords, ...(elevators.length ? { elevators } : {}), ...(entrances.length ? { entrances } : {}) });
   }
   return out;
 }
@@ -355,4 +358,9 @@ export function parseRoadAreas(elements: OsmElement[]): RoadArea[] {
     if (polygons.length) out.push({ id: r.id, type: 'relation', tags: r.tags, kind, polygons });
   }
   return out;
+}
+
+/** Въезд/вход на уровне земли: entrance=* (кроме no) или amenity=parking_entrance. */
+function isEntranceNode(tags: Record<string, string> | undefined): boolean {
+  return !!tags && ((!!tags.entrance && tags.entrance !== 'no') || tags.amenity === 'parking_entrance');
 }

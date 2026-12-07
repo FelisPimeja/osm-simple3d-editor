@@ -191,7 +191,7 @@ function strHash(s: string): string {
 const wayHashes = new WeakMap<object, string>();
 function wayHash(w: RoadWay): string {
   let h = wayHashes.get(w);
-  if (!h) { h = strHash(JSON.stringify(w.tags) + w.nodes.join(',') + `|${w.elevators?.join(',') ?? ''}|` + w.coords.map((c) => `${c[0].toFixed(7)},${c[1].toFixed(7)}`).join(';')); wayHashes.set(w, h); }
+  if (!h) { h = strHash(JSON.stringify(w.tags) + w.nodes.join(',') + `|${w.elevators?.join(',') ?? ''}|${w.entrances?.join(',') ?? ''}|` + w.coords.map((c) => `${c[0].toFixed(7)},${c[1].toFixed(7)}`).join(';')); wayHashes.set(w, h); }
   return h;
 }
 function areaHash(a: RoadArea): string {

@@ -253,6 +253,81 @@ const MEDIAN_MAX_ANGLE = 15;
 /** Дыры меньше этой площади в объединении с заливкой разделительной полосы — щёлки, закрываются, м². */
 const MEDIAN_HOLE_M2 = 4;
 
+/** Сборка узла: точка пересечения краёв соседних лент — не дальше этого числа полуширин от узла. */
+const NODE_REACH_HALVES = 4;
+
+/**
+ * Единый профиль узла, где сходятся три и больше лент на земле (отладка): ленты узла — по кругу; у соседних лент
+ * обращённые друг к другу края пересекаются в одной точке, и конец ленты, ещё не собранный стыком (fixed),
+ * обрезается по этим точкам своего левого и правого края (без «ушей» за полотно соседа и без выемок между
+ * торцами). Середина узла — многоугольник по концам лент (заплатка). Меняет ribbons; заплатки — по ключу слияния.
+ */
+function assembleNodes(edges: { a: number; b: number; way: number }[], xs: ArrayLike<number>, ys: ArrayLike<number>,
+  flat: Map<number, { q: number[]; fixed: [boolean, boolean] }>, ribbons: Float32Array, keyOf: (ei: number) => string): Map<string, [number, number][][]> {
+  const at = new Map<string, number[]>();
+  for (const ei of flat.keys()) {
+    const k = keyOf(ei);
+    if (!k) continue;
+    for (const v of [edges[ei].a, edges[ei].b]) { const kk = `${v}|${k}`, l = at.get(kk); if (l) l.push(ei); else at.set(kk, [ei]); }
+  }
+  const out = new Map<string, [number, number][][]>();
+  const P = (ei: number, c: number): [number, number] => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]];
+  for (const [kk, list] of at) {
+    if (list.length < 3) continue;
+    const bar = kk.indexOf('|'), v = +kk.slice(0, bar), key = kk.slice(bar + 1);
+    // Концы у узла: левый (против часовой) и правый край — угол у узла и угол на дальнем конце
+    const arms = list.map((ei) => {
+      const e = edges[ei], fromA = e.a === v, far = fromA ? e.b : e.a;
+      const l = Math.hypot(xs[far] - xs[v], ys[far] - ys[v]) || 1;
+      // Углы ленты: 0 лево-a, 1 лево-b, 2 право-b, 3 право-a (лево — по ходу a→b)
+      const ccw = fromA ? [0, 1] : [2, 3], cw = fromA ? [3, 2] : [1, 0];
+      const fx = flat.get(ei)!.fixed[fromA ? 0 : 1];
+      const half = Math.hypot(P(ei, ccw[0])[0] - P(ei, cw[0])[0], P(ei, ccw[0])[1] - P(ei, cw[0])[1]) / 2;
+      return { ei, dx: (xs[far] - xs[v]) / l, dy: (ys[far] - ys[v]) / l, l, ccw, cw, fixed: fx, half, ang: Math.atan2(ys[far] - ys[v], xs[far] - xs[v]) };
+    }).sort((a, b) => a.ang - b.ang);
+    const k = arms.length, maxHalf = Math.max(...arms.map((a) => a.half));
+    /** Пересечение прямых p+s·u и q+t·w; s, t. */
+    const cross = (p: [number, number], u: [number, number], q: [number, number], w: [number, number]) => {
+      const d = u[0] * w[1] - u[1] * w[0];
+      if (Math.abs(d) < 1e-6) return undefined;
+      const rx = q[0] - p[0], ry = q[1] - p[1];
+      return { s: (rx * w[1] - ry * w[0]) / d, t: (rx * u[1] - ry * u[0]) / d };
+    };
+    // Точка между лентой i (левый край) и следующей по кругу (правый край)
+    const joint: ([number, number] | undefined)[] = arms.map((a, i) => {
+      const b = arms[(i + 1) % k];
+      let gap = b.ang - a.ang;
+      if (gap <= 0) gap += 2 * Math.PI;
+      // Почти развёрнутый и больший угол: края расходятся, точки нет — торцы остаются
+      if (gap > Math.PI * 0.95) return undefined;
+      const p0 = P(a.ei, a.ccw[0]), p1 = P(a.ei, a.ccw[1]), q0 = P(b.ei, b.cw[0]), q1 = P(b.ei, b.cw[1]);
+      const lu = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1, lw = Math.hypot(q1[0] - q0[0], q1[1] - q0[1]) || 1;
+      const u: [number, number] = [(p1[0] - p0[0]) / lu, (p1[1] - p0[1]) / lu], w: [number, number] = [(q1[0] - q0[0]) / lw, (q1[1] - q0[1]) / lw];
+      const c = cross(p0, u, q0, w);
+      if (!c) return undefined;
+      const x: [number, number] = [p0[0] + u[0] * c.s, p0[1] + u[1] * c.s];
+      // Не дальше разумного от узла и в пределах обеих лент (короткая лента не выворачивается)
+      if (Math.hypot(x[0] - xs[v], x[1] - ys[v]) > NODE_REACH_HALVES * maxHalf) return undefined;
+      if (c.s > lu * 0.9 || c.t > lw * 0.9) return undefined;
+      return x;
+    });
+    // Обрезка несобранных концов: угол у узла — в точку пересечения (если она есть)
+    const set = (ei: number, c: number, p: [number, number]) => { ribbons[ei * 12 + c * 3] = p[0]; ribbons[ei * 12 + c * 3 + 1] = p[1]; };
+    arms.forEach((a, i) => {
+      if (a.fixed) return;
+      const left = joint[i], right = joint[(i - 1 + k) % k];
+      if (left) set(a.ei, a.ccw[0], left);
+      if (right) set(a.ei, a.cw[0], right);
+    });
+    // Заплатка: концы лент по кругу (правый, левый край каждой)
+    const ring: [number, number][] = [];
+    for (const a of arms) ring.push(P(a.ei, a.cw[0]), P(a.ei, a.ccw[0]));
+    const l = out.get(key);
+    if (l) l.push(ring); else out.set(key, [ring]);
+  }
+  return out;
+}
+
 /** Направление движения по пути: 1 — по ходу точек, -1 — против, 0 — двустороннее. */
 function travelDir(tags: Record<string, string>): number {
   const o = tags.oneway;
@@ -1998,7 +2073,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   /** Отладка (debug): оси опор — x, y, низ, верх полотна (над основанием пути, до подъёма на профиль), путь. */
   const dbgPiers: number[] = [];
   /** Отладка: лента отрезка на земле (4 угла xyz, как в RoadDebugData.ribbons) и её материал — по номеру отрезка. */
-  const dbgFlatRib = new Map<number, { q: number[]; mat: number }>();
+  const dbgFlatRib = new Map<number, { q: number[]; mat: number; fixed: [boolean, boolean] }>();
   /** Опора-параллелепипед от земли до z: центр (cx, cy), (dx, dy) — единичное направление «вдоль моста». */
   const pierBox = (cx: number, cy: number, dx: number, dy: number, along: number, across: number, z: number) => {
     // Низ — на рельефе (основание моста над долиной выше дна); z и низ — над основанием пути (см. подъём ниже)
@@ -2725,7 +2800,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const ax = xs[e.a] + sax, ay = ys[e.a] + say, bx = xs[e.b] + sbx, by = ys[e.b] + sby;
       const p0 = onGround(ax + lax, ay + lay, za), p1 = onGround(bx + lbx, by + lby, zb);
       const p2 = onGround(bx - lbx, by - lby, zb), p3 = onGround(ax - lax, ay - lay, za);
-      if (debug) dbgFlatRib.set(ei, { q: [...p0, ...p1, ...p2, ...p3], mat: matOf(e.way) });
+      // fixed — конец уже собран (стык с продолжением, развилка полос): сборка узла его не трогает
+      const fixedAt = (v: number) => throughOf(ei, v) !== undefined || forkNodes.has(v);
+      if (debug) dbgFlatRib.set(ei, { q: [...p0, ...p1, ...p2, ...p3], mat: matOf(e.way), fixed: [fixedAt(e.a), fixedAt(e.b)] });
       // Против часовой сверху: нормаль вверх
       // Разбивка: четырёхугольник отрезка (в ячейке Clipper объединит их заливкой; длинный контур участка пересекался
       // с каждой ячейкой целиком и был в разы медленнее)
@@ -3422,6 +3499,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (!drawn[ei]) return undefined;
       return `${kind}|g${group[w] >= 0 ? group[w] : w}`;
     };
+    const nodePatches = assembleNodes(edges, xs, ys, dbgFlatRib, ribbons, (ei) => mergedKey(ei) ?? '');
     const byKey = new Map<string, number[]>();
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
     const mergedOut: number[] = [], mergedTris: number[] = [];
@@ -3434,9 +3512,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         return [(xs[e.b] - xs[e.a]) / l * d, (ys[e.b] - ys[e.a]) / l * d] as [number, number];
       }), list.map((ei) => ways[edges[ei].way].tags.name), list.map((ei) => edges[ei].way)) : [];
       let pols: ReturnType<typeof unionRings>;
-      try { pols = unionRings(fills.length ? [...rings, ...fills] : rings); } catch { continue; }
+      const extra = [...fills, ...(nodePatches.get(k) ?? [])];
+      try { pols = unionRings(extra.length ? [...rings, ...extra] : rings); } catch { continue; }
       // Заливки соседних отрезков у изломов края оставляют щёлки — мелкие дыры внутри полосы закрываются
-      if (fills.length) for (const pl of pols) pl.holes = pl.holes.filter((h) => {
+      if (extra.length) for (const pl of pols) pl.holes = pl.holes.filter((h) => {
         let a = 0;
         h.forEach((p, i) => { const q = h[(i + 1) % h.length]; a += p[0] * q[1] - q[0] * p[1]; });
         return Math.abs(a) / 2 >= MEDIAN_HOLE_M2;

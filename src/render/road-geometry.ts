@@ -249,7 +249,7 @@ const SIDE_BY_SIDE_MIN_M = 10;
  * общий профиль (заливается); угол между отрезками — не больше, °.
  */
 const MEDIAN_MAX_M = 4;
-const MEDIAN_MAX_ANGLE = 15;
+const MEDIAN_MAX_ANGLE = 35;
 /** Дыры меньше этой площади в объединении с заливкой разделительной полосы — щёлки, закрываются, м². */
 const MEDIAN_HOLE_M2 = 4;
 
@@ -263,7 +263,11 @@ const NODE_REACH_HALVES = 4;
  * торцами). Середина узла — многоугольник по концам лент (заплатка). Меняет ribbons; заплатки — по ключу слияния.
  */
 function assembleNodes(edges: { a: number; b: number; way: number }[], xs: ArrayLike<number>, ys: ArrayLike<number>,
-  flat: Map<number, { q: number[]; fixed: [boolean, boolean] }>, ribbons: Float32Array, keyOf: (ei: number) => string): Map<string, [number, number][][]> {
+  flat: Map<number, { q: number[]; fixed: [boolean, boolean] }>, ribbons: Float32Array, keyOf: (ei: number) => string, raised: number[] = []): Map<string, [number, number][][]> {
+  // Концы поднятых лент по вершинам: лента на земле в той же вершине не заходит за их торец (ветвь, уходящая
+  // в сторону от начала эстакады, торчала углом на её сторону)
+  const raisedAt = new Map<number, number[]>();
+  for (const ei of raised) for (const v of [edges[ei].a, edges[ei].b]) { const l = raisedAt.get(v); if (l) l.push(ei); else raisedAt.set(v, [ei]); }
   const at = new Map<string, number[]>();
   for (const ei of flat.keys()) {
     const k = keyOf(ei);
@@ -273,8 +277,26 @@ function assembleNodes(edges: { a: number; b: number; way: number }[], xs: Array
   const out = new Map<string, [number, number][][]>();
   const P = (ei: number, c: number): [number, number] => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]];
   for (const [kk, list] of at) {
-    if (list.length < 3) continue;
     const bar = kk.indexOf('|'), v = +kk.slice(0, bar), key = kk.slice(bar + 1);
+    for (const ri of raisedAt.get(v) ?? []) {
+      const e = edges[ri], fromA = e.a === v;
+      const A = P(ri, fromA ? 0 : 1), B = P(ri, fromA ? 3 : 2), far = fromA ? e.b : e.a;
+      const sd = (p: [number, number]) => (B[0] - A[0]) * (p[1] - A[1]) - (B[1] - A[1]) * (p[0] - A[0]);
+      const sr = Math.sign(sd([xs[far], ys[far]]));
+      if (!sr) continue;
+      for (const ei of list) {
+        const g = edges[ei], ga = g.a === v;
+        // Углы у узла и соответствующие на дальнем конце (тот же край)
+        for (const [c, f] of (ga ? [[0, 1], [3, 2]] : [[1, 0], [2, 3]])) {
+          const pc = P(ei, c), pf = P(ei, f), sc = sd(pc) * sr, sf = sd(pf) * sr;
+          if (sc <= 1e-6 || sf >= 0) continue;
+          const t = sc / (sc - sf);
+          ribbons[ei * 12 + c * 3] = pc[0] + (pf[0] - pc[0]) * t;
+          ribbons[ei * 12 + c * 3 + 1] = pc[1] + (pf[1] - pc[1]) * t;
+        }
+      }
+    }
+    if (list.length < 3) continue;
     // Концы у узла: левый (против часовой) и правый край — угол у узла и угол на дальнем конце
     const arms = list.map((ei) => {
       const e = edges[ei], fromA = e.a === v, far = fromA ? e.b : e.a;
@@ -358,7 +380,8 @@ export function medianFills(rib: [number, number][][], dirs: [number, number][],
   const sides = (r: [number, number][]) => [[r[0], r[1]], [r[3], r[2]]] as [number, number][][];
   const mid = (s: [number, number][]): [number, number] => [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
   for (const cell of grid.values()) for (const i of cell) for (const j of cell) {
-    if (i >= j || ways[i] === ways[j] || seen.has(`${i},${j}`)) continue;
+    // Обе стороны: край i на край j и край j на край i (на изгибах одна проекция оставляет непокрытые клинья)
+    if (i === j || ways[i] === ways[j] || seen.has(`${i},${j}`)) continue;
     seen.add(`${i},${j}`);
     if (names[i] && names[j] && names[i] !== names[j]) continue;
     const [dix, diy] = dirs[i], [djx, djy] = dirs[j];
@@ -3499,7 +3522,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (!drawn[ei]) return undefined;
       return `${kind}|g${group[w] >= 0 ? group[w] : w}`;
     };
-    const nodePatches = assembleNodes(edges, xs, ys, dbgFlatRib, ribbons, (ei) => mergedKey(ei) ?? '');
+    const nodePatches = assembleNodes(edges, xs, ys, dbgFlatRib, ribbons, (ei) => mergedKey(ei) ?? '', edges.flatMap((_, ei) => (drawn[ei] && mergedKey(ei) ? [ei] : [])));
     const byKey = new Map<string, number[]>();
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
     const mergedOut: number[] = [], mergedTris: number[] = [];

@@ -50,6 +50,6 @@ function run(job: Job) {
   const full = finishRoadMesh(mesh);
   const data = job.cell ? clipRoadMesh(full, job.cell.box) : full;
   const stages = { ...roadStages, 'нормали и рёбра': Math.round(performance.now() - t1), разбивка: { ...partitionStats } };
-  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer, p.normals!.buffer]), data.edges!.buffer, data.corridors.buffer, data.areaTris.buffer, data.axes.buffer, ...(data.debug ? [data.debug.lines.buffer, data.debug.ribbons.buffer, data.debug.piers.buffer, data.debug.merged.buffer, data.debug.wayHeight.buffer, data.debug.group.buffer] : [])];
+  const buffers = [...[data.solid, data.glass, data.ground].flatMap((p) => [p.positions.buffer, p.colors.buffer, p.ways.buffer, p.normals!.buffer]), data.edges!.buffer, data.corridors.buffer, data.areaTris.buffer, data.axes.buffer, ...(data.debug ? [data.debug.lines.buffer, data.debug.ribbons.buffer, data.debug.piers.buffer, data.debug.merged.buffer, data.debug.mergedTris.buffer, data.debug.wayHeight.buffer, data.debug.group.buffer] : [])];
   self.postMessage({ id, data, ms: performance.now() - t0, stages }, buffers);
 }

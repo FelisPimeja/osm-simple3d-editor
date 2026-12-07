@@ -57,8 +57,6 @@ export const polyOpsName = () => (ops === jsPolyOps ? 'clipper2-js' : 'clipper2-
 
 /** Сторона ячейки, м, и масштаб целых координат (мм). */
 const CELL_M = 64;
-/** Сторона ячейки разбивки, м (отладка: швы по её линиям — не края покрытия). */
-export const PARTITION_CELL_M = CELL_M;
 const SCALE = 1000;
 /** Привязка координат: шагов на метр (1 см). */
 const SNAP = 100;
@@ -114,6 +112,20 @@ export function polygonDifference(subject: [number, number][][][], clip: [number
   }
   const close = (r: [number, number][]) => [...r, r[0]];
   return pols.map((pol) => pol.map((r) => close(fromPath(r))));
+}
+
+/** Объединение колец (отладка: слитые ленты): многоугольники — внешнее кольцо и дыры, кольца не замкнуты. */
+export function unionRings(rings: [number, number][][]): { outer: [number, number][]; holes: [number, number][][] }[] {
+  const paths = rings.map((r) => dedupe(toPath(r, true))).filter((p) => p.length >= 3 && area(p) !== 0);
+  const out = ops.union(paths).map(dedupe).filter((p) => p.length >= 3);
+  const outers = out.filter((p) => area(p) > 0), holes = out.filter((p) => area(p) < 0);
+  const pols = outers.map((o) => ({ o, outer: fromPath(o), holes: [] as [number, number][][] }));
+  for (const h of holes) {
+    let best = -1, bestA = Infinity;
+    pols.forEach((pl, i) => { const a = area(pl.o); if (a < bestA && inRing(h[0], pl.o)) { best = i; bestA = a; } });
+    if (best >= 0) pols[best].holes.push(fromPath(h));
+  }
+  return pols.map(({ outer, holes: hs }) => ({ outer, holes: hs }));
 }
 
 /** Замер последней разбивки (мс): подготовка контуров и ячейки. */

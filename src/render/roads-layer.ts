@@ -288,6 +288,8 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Начало системы ячеек (см. ANCHOR_M). */
   private cellOrigin: MercatorCoordinate | undefined;
   /** Ячейки текущей сборки: ключи и начало системы; сколько попаданий в кэш (dev, для замеров). */
+  /** Входы путей прошлой сборки (id.rev.hash): изменившиеся пути — их ячейки считаются первыми. */
+  private cellWayKeys = new Set<string>();
   private cellPlan: { keys: string[]; fallback: (string | undefined)[]; origin: MercatorCoordinate; m: number; onTerrain: boolean; shown: RoadWay[]; signature: string } | undefined;
   cellStats = { hits: 0, built: 0 };
   private mergeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -606,7 +608,6 @@ export class RoadsLayer implements CustomLayerInterface {
       for (const p of pts) { const [x, y] = toLocal(p); into[0] = Math.min(into[0], x); into[1] = Math.min(into[1], y); into[2] = Math.max(into[2], x); into[3] = Math.max(into[3], y); }
       return into;
     };
-    const wayBox = ways.map((r) => boxOf(r.coords));
     const areaBox = areas.map((a) => { const b: Box = [Infinity, Infinity, -Infinity, -Infinity]; for (const p of a.polygons) boxOf(p.outer, b); return b; });
     const obstBox = obstacles.map((o) => { const b: Box = [Infinity, Infinity, -Infinity, -Infinity]; for (const r of o.rings) boxOf(r, b); return b; });
     // Ячейки под путями (по отрезкам с шагом в четверть ячейки: длинный путь без узлов внутри ячейки — тоже её) и под площадями
@@ -637,6 +638,35 @@ export class RoadsLayer implements CustomLayerInterface {
     const flags = `${origin.x},${origin.y}|${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey}`;
     // Мосты, тоннели и всё, что связано с ними по сети (подходы, пути под мостами), — в широкий запас
     const elevated = new Set(nearElevated(ways).map((r) => r.id));
+    // Какие ячейки задевает путь — по его отрезкам (рамка длинного косого пути цепляет лишние ячейки, и правка
+    // такого пути пересобирала их все); home — ячейки под самим путём, без запаса
+    const byCell = new Map<string, RoadWay[]>();
+    const home = new Map<string, Set<string>>();
+    const wayKey = (r: RoadWay) => `${r.id}.${r.rev ?? ''}.${wayHash(r)}`;
+    const changed = new Set(ways.filter((r) => !this.cellWayKeys.has(wayKey(r))).map((r) => r.id));
+    for (const r of ways) {
+      const pad = elevated.has(r.id) ? HALO_M : GROUND_HALO_M;
+      const seen = new Set<string>();
+      const pts = r.coords.map(toLocal);
+      for (let k = 0; k < pts.length; k++) {
+        const a = pts[k], b = pts[Math.min(k + 1, pts.length - 1)];
+        const x0 = Math.min(a[0], b[0]), y0 = Math.min(a[1], b[1]), x1 = Math.max(a[0], b[0]), y1 = Math.max(a[1], b[1]);
+        for (let i = Math.floor((x0 - pad) / CELL_M); i <= Math.floor((x1 + pad) / CELL_M); i++) {
+          for (let j = Math.floor((y0 - pad) / CELL_M); j <= Math.floor((y1 + pad) / CELL_M); j++) {
+            const cell = `${i},${j}`;
+            if (seen.has(cell)) continue;
+            seen.add(cell);
+            const l = byCell.get(cell); if (l) l.push(r); else byCell.set(cell, [r]);
+          }
+        }
+        if (changed.has(r.id)) {
+          for (let i = Math.floor(x0 / CELL_M); i <= Math.floor(x1 / CELL_M); i++) {
+            for (let j = Math.floor(y0 / CELL_M); j <= Math.floor(y1 / CELL_M); j++) { const cell = `${i},${j}`; const h = home.get(cell); if (h) h.add(String(r.id)); else home.set(cell, new Set([String(r.id)])); }
+          }
+        }
+      }
+    }
+    this.cellWayKeys = new Set(ways.map(wayKey));
     const jobs: { key: string; box: Box; ways: RoadWay[]; areas: RoadArea[]; obstacles: Obstacle[]; name: string }[] = [];
     for (const cell of cells) {
       const [i, j] = cell.split(',').map(Number);
@@ -644,10 +674,10 @@ export class RoadsLayer implements CustomLayerInterface {
       const halo: Box = [box[0] - HALO_M, box[1] - HALO_M, box[2] + HALO_M, box[3] + HALO_M];
       const near: Box = [box[0] - GROUND_HALO_M, box[1] - GROUND_HALO_M, box[2] + GROUND_HALO_M, box[3] + GROUND_HALO_M];
       // Входы — в постоянном порядке: порядок тайлов зависит от камеры, а ключ и сборка от него зависеть не должны
-      const cw = ways.filter((r, k) => hit(wayBox[k], near) || (elevated.has(r.id) && hit(wayBox[k], halo))).sort((a, b) => a.id - b.id);
+      const cw = [...(byCell.get(cell) ?? [])].sort((a, b) => a.id - b.id);
       const ca = areas.filter((_, k) => hit(areaBox[k], near)).sort((a, b) => (a.type === b.type ? a.id - b.id : a.type < b.type ? -1 : 1));
       const co = obstacles.map((o, k) => ({ o, k })).filter(({ k }) => hit(obstBox[k], halo)).map(({ o, k }) => ({ o, h: obstKey(o, k) })).sort((a, b) => (a.h < b.h ? -1 : a.h > b.h ? 1 : 0));
-      const key = strHash(`${flags}|${cell}|${cw.map((r) => `${r.id}.${r.rev ?? ''}.${wayHash(r)}`).join(',')}|${ca.map(areaHash).join(',')}|${co.map((x) => x.h).join('|')}`);
+      const key = strHash(`${flags}|${cell}|${cw.map(wayKey).join(',')}|${ca.map(areaHash).join(',')}|${co.map((x) => x.h).join('|')}`);
       jobs.push({ key, box, ways: cw, areas: ca, obstacles: co.map((x) => x.o), name: cell });
     }
     const keys = jobs.map((j) => j.key);
@@ -661,7 +691,9 @@ export class RoadsLayer implements CustomLayerInterface {
     if (import.meta.env.DEV) perfMark('дороги: ячейки', `${jobs.length} ячеек, из кэша ${jobs.length - missing.length}, считать ${missing.length}`);
     // Ближние к центру — первыми
     const mid = [(boxOf([[w, s]])[0] + boxOf([[e, n]])[0]) / 2, (boxOf([[w, s]])[1] + boxOf([[e, n]])[1]) / 2];
-    missing.sort((a, b) => Math.hypot((a.box[0] + a.box[2]) / 2 - mid[0], (a.box[1] + a.box[3]) / 2 - mid[1]) - Math.hypot((b.box[0] + b.box[2]) / 2 - mid[0], (b.box[1] + b.box[3]) / 2 - mid[1]));
+    // Правка: сперва ячейки под изменёнными путями (их видно сразу), соседние — следом; иначе — ближние к центру
+    const first = (j: { name: string }) => (home.has(j.name) && changed.size < ways.length ? 0 : 1);
+    missing.sort((a, b) => first(a) - first(b) || Math.hypot((a.box[0] + a.box[2]) / 2 - mid[0], (a.box[1] + a.box[3]) / 2 - mid[1]) - Math.hypot((b.box[0] + b.box[2]) / 2 - mid[0], (b.box[1] + b.box[3]) / 2 - mid[1]));
     if (missing.length || this.cellPending.size) this.onBusy?.(true);
     for (const job of missing) {
       this.cellPending.add(job.key);

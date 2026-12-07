@@ -1,0 +1,113 @@
+import { recordMs } from '../perf';
+import type { RoadMeshData } from './road-geometry';
+
+declare const __BUILD__: string;
+
+const DB = 'osm-simple3d-road-cells';
+const STORE = 'cells';
+/** Сколько ячеек хранить; при превышении удаляются давно не нужные. */
+const MAX_CELLS = 300;
+
+/**
+ * Версия сборки дорог: ячейка, собранная другим кодом, не годится. В проде — номер сборки, в dev — хеш исходников
+ * сборки (правка road-geometry сразу даёт новую версию, старые ячейки не подсовываются).
+ */
+const version: Promise<string> = import.meta.env.DEV
+  ? Promise.all([import('./road-geometry.ts?raw'), import('./road-partition.ts?raw'), import('../osm/roads.ts?raw'), import('./road-geometry-worker.ts?raw')])
+    .then((ms) => hash(ms.map((m) => m.default).join('\n')))
+    .catch(() => `dev${Date.now()}`)
+  : Promise.resolve(typeof __BUILD__ === 'string' ? __BUILD__ : '0');
+
+function hash(s: string): string {
+  let a = 0x811c9dc5, b = 0x01000193 ^ s.length;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x5bd1e995); }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+
+interface CellRecord { key: string; at: number; data: RoadMeshData }
+
+/**
+ * Постоянный кэш собранных ячеек слоя дорог (IndexedDB): перезагрузка страницы на том же месте не пересобирает
+ * дороги. Ключ — хеш входов ячейки и версия сборки. Любая ошибка хранилища — считаем, что кэша нет.
+ */
+class RoadCellStore {
+  private db?: Promise<IDBDatabase | undefined>;
+  private opened?: IDBDatabase;
+  private puts = 0;
+  private v?: string;
+
+  private open(): Promise<IDBDatabase | undefined> {
+    this.db ??= new Promise((resolve) => {
+      try {
+        const req = indexedDB.open(DB, 1);
+        req.onupgradeneeded = () => req.result.createObjectStore(STORE, { keyPath: 'key' }).createIndex('at', 'at');
+        req.onsuccess = () => { this.opened = req.result; resolve(req.result); };
+        req.onerror = () => resolve(undefined);
+        req.onblocked = () => resolve(undefined);
+      } catch { resolve(undefined); }
+    });
+    return this.db;
+  }
+
+  async get(key: string): Promise<RoadMeshData | undefined> {
+    const t = performance.now();
+    const [db, v] = await Promise.all([this.open(), version]);
+    this.v = v;
+    if (!db) return undefined;
+    const rec = await new Promise<CellRecord | undefined>((resolve) => {
+      try {
+        const tx = db.transaction(STORE, 'readwrite'), s = tx.objectStore(STORE), req = s.get(`${v}|${key}`);
+        req.onsuccess = () => {
+          const r = req.result as CellRecord | undefined;
+          // Отметка использования — давно не нужные вытесняются первыми
+          if (r) s.put({ ...r, at: Date.now() });
+          resolve(r);
+        };
+        req.onerror = () => resolve(undefined);
+      } catch { resolve(undefined); }
+    });
+    if (rec) recordMs('дороги: ячейка из IndexedDB', performance.now() - t);
+    return rec?.data;
+  }
+
+  /** Записать ячейку. data копируется сразу (structured clone при put), дальше её можно менять. */
+  put(key: string, data: RoadMeshData) {
+    // Синхронно (база открыта и версия известна после первого get): копия снимается до того, как data уйдёт в сцену
+    const db = this.opened, v = this.v;
+    if (!db || v === undefined) return;
+    try {
+      db.transaction(STORE, 'readwrite').objectStore(STORE).put({ key: `${v}|${key}`, at: Date.now(), data } satisfies CellRecord);
+    } catch { return; }
+    if (++this.puts % 20 === 0) void this.evict();
+  }
+
+  /** Оставить не больше MAX_CELLS ячеек: удалить давно не нужные (и ячейки прежних версий — они не читаются). */
+  private async evict() {
+    const db = await this.open();
+    if (!db) return;
+    try {
+      const tx = db.transaction(STORE, 'readwrite'), s = tx.objectStore(STORE);
+      const cnt = s.count();
+      cnt.onsuccess = () => {
+        let extra = cnt.result - MAX_CELLS;
+        if (extra <= 0) return;
+        const cur = s.index('at').openCursor();
+        cur.onsuccess = () => { const c = cur.result; if (!c || extra-- <= 0) return; c.delete(); c.continue(); };
+      };
+    } catch { /* нет хранилища */ }
+  }
+
+  async clear() {
+    const db = await this.open();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const req = db.transaction(STORE, 'readwrite').objectStore(STORE).clear();
+        req.onsuccess = () => resolve();
+        req.onerror = () => resolve();
+      } catch { resolve(); }
+    });
+  }
+}
+
+export const roadCellStore = new RoadCellStore();

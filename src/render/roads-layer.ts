@@ -8,6 +8,7 @@ import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
 import { buildRoadMesh, clipRoadMesh, finishRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
+import { roadCellStore } from './road-cell-store';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
 const TERRAIN_STEP_M = 5;
@@ -536,6 +537,7 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Пути всех показанных тайлов (с повторами — пути на границе приходят в обоих). */
   /** Сбросить собранные ячейки: следующая сборка — с нуля (отладка). */
   clearCache() {
+    void roadCellStore.clear();
     this.cellCache.clear();
     this.cellLast.clear();
     this.signature = '';
@@ -664,7 +666,11 @@ export class RoadsLayer implements CustomLayerInterface {
     for (const job of missing) {
       this.cellPending.add(job.key);
       const terrain = terrainGrid(job.ways, origin.x, origin.y, m);
-      void buildAsync(job.ways, job.obstacles, origin.x, origin.y, m, this.ground, terrain, job.areas, partitionDebug, !!this.debugHook, { key: job.key, box: job.box }).then((data) => {
+      // Сначала — постоянный кэш (IndexedDB): перезагрузка на том же месте не пересобирает; нет — сборка и запись
+      void roadCellStore.get(job.key).then((hit) => hit ?? buildAsync(job.ways, job.obstacles, origin.x, origin.y, m, this.ground, terrain, job.areas, partitionDebug, !!this.debugHook, { key: job.key, box: job.box }).then((d) => {
+        if (d) roadCellStore.put(job.key, d);
+        return d;
+      })).then((data) => {
         this.cellPending.delete(job.key);
         if (data) {
           this.cellStats.built++;

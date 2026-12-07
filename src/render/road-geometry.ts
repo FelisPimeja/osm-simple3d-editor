@@ -1,5 +1,5 @@
 import { looseLength } from '../osm/heights';
-import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, roadLevel, SURFACE_KINDS, type RoadArea, type RoadAreaKind, type RoadWay, kerbHeight } from '../osm/roads';
+import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, ROAD_LINE_KINDS, roadLevel, roadLineKind, SURFACE_KINDS, type RoadArea, type RoadAreaKind, type RoadWay, kerbHeight } from '../osm/roads';
 import { ShapeUtils, Vector2 } from 'three';
 import { type Polygon as ClipPolygon } from 'polygon-clipping';
 import { pointInRing, type LonLat } from '../osm/model';
@@ -322,10 +322,11 @@ export interface RoadDebugData {
   piers: Float32Array;
   /**
    * Объединённые ленты: накладывающиеся ленты одного полотна (на земле — одного материала, поднятые — одной группы
-   * мостов) слиты в один многоугольник. Контуры: по 8 чисел на отрезок — x1, y1, z1, x2, y2, z2 и высота концов над землёй.
+   * мостов, одного вида пути) слиты в один многоугольник. Контуры: по 9 чисел на отрезок — x1, y1, z1, x2, y2, z2,
+   * высота концов над землёй и вид пути (номер в ROAD_LINE_KINDS).
    */
   merged: Float32Array;
-  /** Заливка объединённых лент: по 12 чисел на треугольник — 3 вершины xyz и их высоты над землёй. */
+  /** Заливка объединённых лент: по 13 чисел на треугольник — 3 вершины xyz, их высоты над землёй и вид пути. */
   mergedTris: Float32Array;
   /** Высота пути по bridgeHeights (NaN — на земле) и номер полотна (группы слитых мостов). */
   wayHeight: Float32Array;
@@ -440,8 +441,8 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
     }
     const P = g.piers;
     for (let i = 0; i + 5 <= P.length; i += 5) if (inside(P[i], P[i + 1])) for (let k = 0; k < 5; k++) piers.push(P[i + k]);
-    const merged = segs(g.merged ?? [], 8, 3), mergedTris: number[] = [], MT = g.mergedTris ?? [];
-    for (let i = 0; i + 12 <= MT.length; i += 12) if (inside((MT[i] + MT[i + 3] + MT[i + 6]) / 3, (MT[i + 1] + MT[i + 4] + MT[i + 7]) / 3)) for (let k = 0; k < 12; k++) mergedTris.push(MT[i + k]);
+    const merged = segs(g.merged ?? [], 9, 3), mergedTris: number[] = [], MT = g.mergedTris ?? [];
+    for (let i = 0; i + 13 <= MT.length; i += 13) if (inside((MT[i] + MT[i + 3] + MT[i + 6]) / 3, (MT[i + 1] + MT[i + 4] + MT[i + 7]) / 3)) for (let k = 0; k < 13; k++) mergedTris.push(MT[i + k]);
     return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), merged: Float32Array.from(merged), mergedTris: Float32Array.from(mergedTris), wayHeight: g.wayHeight, group: g.group };
   }
 }
@@ -3195,11 +3196,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     });
     // Объединённые ленты: накладывающиеся ленты одного полотна слиты в один многоугольник (на земле — по материалу,
     // поднятые — по группе слитых мостов). Отметка вершины — по оси ленты, которая её содержит (или ближайшей)
-    const mergedKey = (ei: number) => { const fr = dbgFlatRib.get(ei); if (fr) return fr.mat === MAT_PATH ? 'p' : 'r'; if (!drawn[ei]) return undefined; const w = edges[ei].way; return `g${group[w] >= 0 ? group[w] : w}`; };
+    // Вид пути (как фильтр видов в отладке) — тоже в ключе: сливаются только ленты одного вида
+    const mergedKey = (ei: number) => {
+      const w = edges[ei].way, kind = ROAD_LINE_KINDS.indexOf(roadLineKind(ways[w].tags)), fr = dbgFlatRib.get(ei);
+      if (fr) return `${kind}|${fr.mat === MAT_PATH ? 'p' : 'r'}`;
+      if (!drawn[ei]) return undefined;
+      return `${kind}|g${group[w] >= 0 ? group[w] : w}`;
+    };
     const byKey = new Map<string, number[]>();
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
     const mergedOut: number[] = [], mergedTris: number[] = [];
     for (const [k, list] of byKey) {
+      const kind = +k.split('|')[0];
       const rings = list.map((ei) => [0, 1, 2, 3].map((c) => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]] as [number, number]));
       let pols: ReturnType<typeof unionRings>;
       try { pols = unionRings(rings); } catch { continue; }
@@ -3225,7 +3233,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       for (const { outer, holes } of pols) {
         for (const ring of [outer, ...holes]) ring.forEach((p, i) => {
           const q = ring[(i + 1) % ring.length], zp = zAt(p[0], p[1]), zq = zAt(q[0], q[1]);
-          mergedOut.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq));
+          mergedOut.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
         });
         let tris: number[][];
         try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
@@ -3234,6 +3242,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           const zs = t.map((c) => zAt(pts[c][0], pts[c][1]));
           t.forEach((c, k) => mergedTris.push(pts[c][0], pts[c][1], zs[k]));
           t.forEach((c, k) => mergedTris.push(hAt(pts[c][0], pts[c][1], zs[k])));
+          mergedTris.push(kind);
         }
       }
     }

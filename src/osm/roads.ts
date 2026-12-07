@@ -364,3 +364,15 @@ export function parseRoadAreas(elements: OsmElement[]): RoadArea[] {
 function isEntranceNode(tags: Record<string, string> | undefined): boolean {
   return !!tags && ((!!tags.entrance && tags.entrance !== 'no') || tags.amenity === 'parking_entrance');
 }
+
+const FOOT_LINE = new Set(['footway', 'path', 'steps', 'cycleway', 'bridleway', 'corridor']);
+/** Виды линий для раздельного показа (отладка дорог): автодороги, пешеходные (и вело) дорожки, ж/д, трамвай, метро, indoor. */
+export type RoadLineKind = 'road' | 'foot' | 'rail' | 'tram' | 'subway' | 'indoor';
+export const ROAD_LINE_KINDS: RoadLineKind[] = ['road', 'foot', 'rail', 'tram', 'subway', 'indoor'];
+export function roadLineKind(tags: Record<string, string>): RoadLineKind {
+  if (tags.indoor && tags.indoor !== 'no' && !isRailTags(tags)) return 'indoor';
+  if (tags.railway === 'tram') return 'tram';
+  if (tags.railway === 'subway') return 'subway';
+  if (isRailTags(tags)) return 'rail';
+  return FOOT_LINE.has(tags.highway) ? 'foot' : 'road';
+}

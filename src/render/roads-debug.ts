@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { isBridge, isRailTags, isTunnel, roadLevel, type RoadWay } from '../osm/roads';
+import { isBridge, isRailTags, isTunnel, ROAD_LINE_KINDS, roadLevel, roadLineKind, type RoadLineKind, type RoadWay } from '../osm/roads';
 import { MAT_PATH, MAT_ROAD, type RoadDebugData, type RoadMeshData } from './road-geometry';
 import type { RoadsDebugHook } from './roads-layer';
 import type { LonLat } from '../osm/model';
@@ -82,17 +82,8 @@ const PATH_PALE = 0.3;
 const PATH_END_PX = 5;
 /** Точки концов — чуть выше линии: в её плоскости они спорили бы с ней по глубине, м. */
 const END_LIFT = 0.2;
-const FOOT = new Set(['footway', 'path', 'steps', 'cycleway', 'bridleway', 'corridor']);
-/** Виды линий для раздельного показа: автодороги, пешеходные (и вело) дорожки, железные дороги, трамвай, метро, indoor. */
-export type RoadLineKind = 'road' | 'foot' | 'rail' | 'tram' | 'subway' | 'indoor';
-export const ROAD_LINE_KINDS: RoadLineKind[] = ['road', 'foot', 'rail', 'tram', 'subway', 'indoor'];
-function lineKindOf(tags: Record<string, string>): RoadLineKind {
-  if (tags.indoor && tags.indoor !== 'no' && !isRailTags(tags)) return 'indoor';
-  if (tags.railway === 'tram') return 'tram';
-  if (tags.railway === 'subway') return 'subway';
-  if (isRailTags(tags)) return 'rail';
-  return FOOT.has(tags.highway) ? 'foot' : 'road';
-}
+export { ROAD_LINE_KINDS, type RoadLineKind };
+const lineKindOf = roadLineKind;
 /** Толстые отрезки (экранная толщина в px): пары вершин xyz, цвета по вершинам или один цвет. */
 /**
  * depth: 'write' — проверка и запись глубины (сама линия), 'under' — проверка без записи (подложка: иначе она в той же
@@ -346,19 +337,26 @@ export class RoadsDebug implements RoadsDebugHook {
     this.add('ribbons', ribbons, 10);
 
     // Объединённые ленты: заливка и контуры цветом по высоте над землёй (как линии)
-    const MT = d.mergedTris ?? new Float32Array(0), tp: number[] = [], tc: number[] = [];
-    for (let i = 0; i + 12 <= MT.length; i += 12) {
-      for (let k = 0; k < 3; k++) { const c = heightColor(MT[i + 9 + k]); tp.push(MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2] + MERGED_LIFT); tc.push(c.r, c.g, c.b); }
+    // По видам путей (фильтр видов)
+    const mBy = new Map<RoadLineKind, { tp: number[]; tc: number[]; mp: number[]; mc: number[] }>();
+    const mOf = (k: number) => { const cat = ROAD_LINE_KINDS[k] ?? 'road'; let e = mBy.get(cat); if (!e) mBy.set(cat, e = { tp: [], tc: [], mp: [], mc: [] }); return e; };
+    const MT = d.mergedTris ?? new Float32Array(0);
+    for (let i = 0; i + 13 <= MT.length; i += 13) {
+      const e = mOf(MT[i + 12]);
+      for (let k = 0; k < 3; k++) { const c = heightColor(MT[i + 9 + k]); e.tp.push(MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2] + MERGED_LIFT); e.tc.push(c.r, c.g, c.b); }
     }
-    const M = d.merged ?? new Float32Array(0), mp: number[] = [], mc: number[] = [];
-    for (let i = 0; i + 8 <= M.length; i += 8) {
-      const ca = heightColor(M[i + 6]), cb = heightColor(M[i + 7]);
-      mp.push(M[i], M[i + 1], M[i + 2] + MERGED_LIFT, M[i + 3], M[i + 4], M[i + 5] + MERGED_LIFT);
-      mc.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b);
+    const M = d.merged ?? new Float32Array(0);
+    for (let i = 0; i + 9 <= M.length; i += 9) {
+      const e = mOf(M[i + 8]), ca = heightColor(M[i + 6]), cb = heightColor(M[i + 7]);
+      e.mp.push(M[i], M[i + 1], M[i + 2] + MERGED_LIFT, M[i + 3], M[i + 4], M[i + 5] + MERGED_LIFT);
+      e.mc.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b);
     }
     const merged = new THREE.Group();
-    if (tp.length) { const fill = new THREE.Mesh(geometry(new Float32Array(tp), new Float32Array(tc)), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false })); fill.renderOrder = 12; merged.add(fill); }
-    if (mp.length) merged.add(fatLines(new Float32Array(mp), 1.5, new Float32Array(mc)));
+    for (const [cat, e] of mBy) {
+      const g = this.kindGroup(merged, cat);
+      if (e.tp.length) { const fill = new THREE.Mesh(geometry(new Float32Array(e.tp), new Float32Array(e.tc)), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false })); fill.renderOrder = 12; g.add(fill); }
+      if (e.mp.length) g.add(fatLines(new Float32Array(e.mp), 1.5, new Float32Array(e.mc)));
+    }
     this.add('merged', merged, 12);
 
     // Рампы: объём (непрозрачный и стекло) путей, которые не мост и не тоннель, — только у их отрезков, нарисованных

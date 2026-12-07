@@ -1843,11 +1843,19 @@ function syncRoadsDebug() {
   scheduleRoads();
 }
 
+let roadsInfoDeferred = false;
 /** Выбранное в отладке дорог — в панели свойств (только просмотр). */
 function showRoadsDebugInfo() {
   const d = roadsDebug, p = d?.picked;
   const stat = document.getElementById('roads-debug-stat')!;
   stat.textContent = d?.stats() ?? '';
+  // Идёт ввод в панели (тег) — не пересоздавать её под курсором (сборка дорог дёргает панель на каждой сшивке):
+  // обновим, когда поле потеряет фокус
+  const typing = document.activeElement;
+  if (d && p && infoEl.dataset.roadDebug && typing instanceof HTMLElement && infoEl.contains(typing) && typing.matches('input, textarea, select')) {
+    if (!roadsInfoDeferred) { roadsInfoDeferred = true; typing.addEventListener('blur', () => { roadsInfoDeferred = false; setTimeout(showRoadsDebugInfo); }, { once: true }); }
+    return;
+  }
   if (!d || !p) { if (infoEl.dataset.roadDebug) { infoEl.innerHTML = ''; delete infoEl.dataset.roadDebug; } return; }
   if (d.picks.length > 1) {
     // Несколько путей: список и общие теги (разные значения — «разные»), как у выбора дорог

@@ -319,6 +319,7 @@ export class RoadsDebug implements RoadsDebugHook {
     const R = d.ribbons, nr = R.length / 12;
     const ribBy = new Map<RoadLineKind, { rp: number[]; rc: number[]; op: number[]; oc: number[] }>();
     for (let i = 0; i < nr; i++) {
+      if (kind[L[i * LS + 6]].cat === 'indoor') continue; // indoor-коридоры — без лент
       const wi = L[i * LS + 6], c = colorOf[wi], q = (k: number) => [R[i * 12 + k * 3], R[i * 12 + k * 3 + 1], R[i * 12 + k * 3 + 2] + RIBBON_LIFT];
       let e = ribBy.get(kind[wi].cat); if (!e) ribBy.set(kind[wi].cat, e = { rp: [], rc: [], op: [], oc: [] });
       const [p0, p1, p2, p3] = [q(0), q(1), q(2), q(3)];
@@ -480,7 +481,8 @@ export class RoadsDebug implements RoadsDebugHook {
       const R = d.ribbons;
       let best = Infinity, edge = -1;
       for (let i = 0; i < R.length / 12; i++) {
-        if (!this.lineKinds[this.kindOf[d.lines[i * LS + 6]]]) continue;
+        const k = this.kindOf[d.lines[i * LS + 6]];
+        if (!this.lineKinds[k] || k === 'indoor') continue;
         for (const [i0, i1, i2] of [[0, 1, 2], [0, 2, 3]]) {
           a.fromArray(R, i * 12 + i0 * 3); b.fromArray(R, i * 12 + i1 * 3); c.fromArray(R, i * 12 + i2 * 3);
           if (!ray.intersectTriangle(a, b, c, false, hit)) continue;

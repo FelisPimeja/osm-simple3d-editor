@@ -3295,6 +3295,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     // Вид пути (как фильтр видов в отладке) — тоже в ключе: сливаются только ленты одного вида
     const mergedKey = (ei: number) => {
       const w = edges[ei].way, kind = ROAD_LINE_KINDS.indexOf(roadLineKind(ways[w].tags)), fr = dbgFlatRib.get(ei);
+      // Indoor-коридоры — без лент
+      if (ROAD_LINE_KINDS[kind] === 'indoor') return undefined;
       if (fr) return `${kind}|${fr.mat === MAT_PATH ? 'p' : 'r'}`;
       if (groundRail[ei]) return `${kind}|rail`;
       if (!drawn[ei]) return undefined;

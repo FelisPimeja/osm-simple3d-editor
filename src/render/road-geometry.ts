@@ -189,6 +189,8 @@ const RAMP_JOIN_DH_M = 1;
 const TAPER_PER_M = 8, TAPER_MIN_M = 10, TAPER_MAX_M = 60;
 /** Наибольший излом, при котором две ленты в узле с тремя и больше лентами сходятся общим стыком, рад. */
 const JOIN_MAX_BEND = (60 * Math.PI) / 180;
+/** Наибольший излом, при котором сходятся стыком две ленты в узле (поворот пути), рад. */
+const CORNER_MAX_BEND = (120 * Math.PI) / 180;
 /** В узле с тремя и больше лентами пара — только близкой ширины: узкая не уже этой доли широкой. */
 const JOIN_MIN_WIDTH_RATIO = 0.5;
 /** Развилка полос: наибольший угол между ветвями (и между каждой ветвью и продолжением ствола), рад. */
@@ -2499,8 +2501,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const ds = fAdj[v];
       const out = (ej: number) => { const u = other(edges[ej], v), l = Math.hypot(xs[u] - xs[v], ys[u] - ys[v]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };
       /** Излом между ej и ek не больше JOIN_MAX_BEND (два отрезка в одну сторону — не продолжение: стык уходит в бесконечность). */
-      const straight = (ej: number, ek: number) => { const [ax, ay] = out(ej), [bx, by] = out(ek); return ax * bx + ay * by < -Math.cos(JOIN_MAX_BEND); };
-      if (ds.length === 2) { const o = ds[0] === ei ? ds[1] : ds[0]; return straight(ei, o) ? o : undefined; }
+      const straight = (ej: number, ek: number, bend = JOIN_MAX_BEND) => { const [ax, ay] = out(ej), [bx, by] = out(ek); return ax * bx + ay * by < -Math.cos(bend); };
+      // Две ленты: угол (поворот пути) — стыком; почти в одну сторону (две ветви у поднятого ствола) — нет
+      if (ds.length === 2) { const o = ds[0] === ei ? ds[1] : ds[0]; return straight(ei, o, CORNER_MAX_BEND) ? o : undefined; }
       // Переход на мост: на земле один отрезок, дорог в вершине две — стык с поднятым
       if (ds.length === 1 && drawnAdj[v].length === 1 && roadAdj[v].length === 2) return drawnAdj[v][0];
       // Развилка полос: торцы ствола и ветвей — поперёк ствола (см. forkCap), без стыка

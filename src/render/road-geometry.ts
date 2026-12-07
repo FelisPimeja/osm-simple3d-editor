@@ -195,6 +195,8 @@ const CORNER_MAX_BEND = (120 * Math.PI) / 180;
 const JOIN_MIN_WIDTH_RATIO = 0.5;
 /** Развилка полос: наибольший угол между ветвями (и между каждой ветвью и продолжением ствола), рад. */
 const FORK_MAX_ANGLE = (50 * Math.PI) / 180;
+/** Развилка поднятых лент: внутренние края ветвей сводятся к средней линии на столько от узла, м. */
+const FORK_TRIM_M = 60;
 /** Развилка полос: дальше этого по ветви, м, сдвиг ленты не тянется. */
 const FORK_REACH_M = 150;
 /** Ленты, разошедшиеся по высоте, с зазором меньше этого сходятся встык по шву со стенкой, м. */
@@ -311,6 +313,128 @@ export function trimCarriageways(ribbons: Float32Array, list: number[], dirs: [n
   for (const ei of list) for (let c = 0; c < 4; c++) {
     const at = ei * 12 + c * 3, s = shift.get(key([ribbons[at], ribbons[at + 1]]));
     if (s) { ribbons[at] += s[0]; ribbons[at + 1] += s[1]; }
+  }
+}
+
+/**
+ * Развилка поднятых лент (отладка): ствол и две ветви под острым углом друг к другу (эстакада делится на продолжение
+ * и съезд). Ветви из центра узла полной шириной лежали одна на другой (и на разной высоте). Теперь: внешний край
+ * ветви — стыком с краем ствола на своей стороне; внутренние края обеих ветвей сходятся в точке развилки (их
+ * пересечении); середину между торцом ствола и развилкой закрывает заплатка (ключ — ствола).
+ */
+function assembleRaisedForks(edges: { a: number; b: number; way: number }[], xs: ArrayLike<number>, ys: ArrayLike<number>,
+  ribbons: Float32Array, raised: number[], ground: number[], keyOf: (ei: number) => string, out: Map<string, [number, number][][]>) {
+  const at = new Map<number, number[]>();
+  for (const ei of [...raised, ...ground]) for (const v of [edges[ei].a, edges[ei].b]) { const l = at.get(v); if (l) l.push(ei); else at.set(v, [ei]); }
+  const isRaised = new Set(raised);
+  const P = (ei: number, c: number): [number, number] => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]];
+  const set = (ei: number, c: number, p: [number, number]) => { ribbons[ei * 12 + c * 3] = p[0]; ribbons[ei * 12 + c * 3 + 1] = p[1]; };
+  const cross = (p: [number, number], u: [number, number], q: [number, number], w: [number, number]) => {
+    const d = u[0] * w[1] - u[1] * w[0];
+    if (Math.abs(d) < 1e-6) return undefined;
+    const rx = q[0] - p[0], ry = q[1] - p[1];
+    return { s: (rx * w[1] - ry * w[0]) / d, t: (rx * u[1] - ry * u[0]) / d };
+  };
+  const cosFork = Math.cos(FORK_MAX_ANGLE);
+  for (const [v, list] of at) {
+    if (list.length !== 3 || !list.some((ei) => isRaised.has(ei))) continue;
+    const arms = list.map((ei) => {
+      const e = edges[ei], fromA = e.a === v, far = fromA ? e.b : e.a, l = Math.hypot(xs[far] - xs[v], ys[far] - ys[v]) || 1;
+      // Углы у узла и на дальнем конце: левый (против часовой от направления из узла) и правый край
+      const ccw = fromA ? [0, 1] : [2, 3], cw = fromA ? [3, 2] : [1, 0];
+      return { ei, dx: (xs[far] - xs[v]) / l, dy: (ys[far] - ys[v]) / l, l, ccw, cw };
+    });
+    // Ветви — самая острая пара; ствол — напротив их биссектрисы
+    let bi = -1, bj = -1, bc = -2;
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) {
+      const c = arms[i].dx * arms[j].dx + arms[i].dy * arms[j].dy;
+      if (c > bc) { bc = c; bi = i; bj = j; }
+    }
+    if (bc < cosFork) continue;
+    const T = arms[3 - bi - bj];
+    let mx = arms[bi].dx + arms[bj].dx, my = arms[bi].dy + arms[bj].dy;
+    const ml = Math.hypot(mx, my); mx /= ml; my /= ml;
+    if (T.dx * mx + T.dy * my > -Math.cos(Math.PI / 3)) continue;
+    // Левая ветвь (против часовой от биссектрисы) и правая
+    const side = (a: typeof T) => Math.sign(mx * a.dy - my * a.dx);
+    const [L, R] = side(arms[bi]) > 0 ? [arms[bi], arms[bj]] : [arms[bj], arms[bi]];
+    if (side(L) <= 0 || side(R) >= 0) continue;
+    const dir = (a: [number, number], b: [number, number]): [number, number] => { const l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return [(b[0] - a[0]) / l, (b[1] - a[1]) / l]; };
+    // Ветви идут рядом и налегают на десятки метров (расходятся на 10–20°): внутренние края обеих — к средней линии
+    // между осями, пока налегают. Цепочка ветви — по своему пути от узла
+    const chainOf = (b: typeof T) => {
+      const segs: { ei: number; near: number; far: number }[] = [], axis: [number, number][] = [[xs[v], ys[v]]];
+      let cur = b.ei, nearV = v, d = 0;
+      while (d < FORK_TRIM_M) {
+        const e = edges[cur], far = e.a === nearV ? e.b : e.a;
+        segs.push({ ei: cur, near: nearV, far });
+        axis.push([xs[far], ys[far]]);
+        d += Math.hypot(xs[far] - xs[nearV], ys[far] - ys[nearV]);
+        const next = (at.get(far) ?? []).find((ej) => ej !== cur && edges[ej].way === e.way);
+        if (next === undefined) break;
+        cur = next; nearV = far;
+      }
+      return { segs, axis };
+    };
+    const nearest = (poly: [number, number][], p: [number, number]): [number, number] => {
+      let best = Infinity, out: [number, number] = poly[0];
+      for (let k = 1; k < poly.length; k++) {
+        const a = poly[k - 1], b = poly[k], ex = b[0] - a[0], ey = b[1] - a[1], l2 = ex * ex + ey * ey || 1e-9;
+        const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * ex + (p[1] - a[1]) * ey) / l2)), q: [number, number] = [a[0] + ex * t, a[1] + ey * t];
+        const d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+        if (d < best) { best = d; out = q; }
+      }
+      return out;
+    };
+    const cl = chainOf(L), crr = chainOf(R);
+    const moves = new Map<string, [number, number]>(), ck = (p: [number, number]) => `${Math.round(p[0] * 1000)},${Math.round(p[1] * 1000)}`;
+    // toR — сторона другой ветви: у левой ветви внутренний край правый (по ходу от узла), у правой — левый
+    const trim = (own: typeof cl, oth: typeof cl, innerRight: boolean) => {
+      for (const sg of own.segs) {
+        const fromA = edges[sg.ei].a === sg.near;
+        // Углы внутреннего края: у ближнего и дальнего конца
+        const cs = innerRight ? (fromA ? [3, 2] : [1, 0]) : (fromA ? [0, 1] : [2, 3]);
+        for (const c of cs) {
+          const p = P(sg.ei, c), qo = nearest(own.axis, p), qt = nearest(oth.axis, qo);
+          let ux = qt[0] - qo[0], uy = qt[1] - qo[1];
+          const sep = Math.hypot(ux, uy);
+          if (sep < 1e-3) {
+            // У самого узла оси совпадают: поперёк ветви в сторону другой
+            const e = edges[sg.ei], l = Math.hypot(xs[sg.far] - xs[sg.near], ys[sg.far] - ys[sg.near]) || 1;
+            const fx = (xs[sg.far] - xs[sg.near]) / l, fy = (ys[sg.far] - ys[sg.near]) / l;
+            void e;
+            [ux, uy] = innerRight ? [fy, -fx] : [-fy, fx];
+          } else { ux /= sep; uy /= sep; }
+          const excess = (p[0] - qo[0]) * ux + (p[1] - qo[1]) * uy - sep / 2;
+          if (excess <= 0.01) continue;
+          const k = ck(p), m: [number, number] = [p[0] - ux * excess, p[1] - uy * excess];
+          if (!moves.has(k)) moves.set(k, m);
+        }
+      }
+    };
+    trim(cl, crr, true);
+    trim(crr, cl, false);
+    if (moves.size) for (const sg of [...cl.segs, ...crr.segs]) for (let c = 0; c < 4; c++) {
+      const m = moves.get(ck(P(sg.ei, c)));
+      if (m) set(sg.ei, c, m);
+    }
+    const C: [number, number] = [xs[v], ys[v]];
+    // Внешние края — со стыком с краем ствола: левый край левой ветви с правым краем ствола (ствол смотрит назад)
+    const joinOuter = (b: typeof T, bc: number[], tc: number[]): [number, number] | undefined => {
+      const p0 = P(b.ei, bc[0]), p1 = P(b.ei, bc[1]), q0 = P(T.ei, tc[0]), q1 = P(T.ei, tc[1]);
+      const c = cross(p0, dir(p0, p1), q0, dir(q0, q1));
+      if (!c || c.s > b.l * 0.9 || c.t > T.l * 0.9 || Math.abs(c.s) > 4 * Math.hypot(p0[0] - xs[v], p0[1] - ys[v])) return undefined;
+      return [p0[0] + dir(p0, p1)[0] * c.s, p0[1] + dir(p0, p1)[1] * c.s];
+    };
+    const oL = joinOuter(L, L.ccw, T.cw), oR = joinOuter(R, R.cw, T.ccw);
+    if (oL) { set(L.ei, L.ccw[0], oL); set(T.ei, T.cw[0], oL); }
+    if (oR) { set(R.ei, R.cw[0], oR); set(T.ei, T.ccw[0], oR); }
+    // Заплатка: торец ствола, внешние углы ветвей, развилка
+    const ring: [number, number][] = [P(T.ei, T.ccw[0]), P(R.ei, R.cw[0]), C, P(L.ei, L.ccw[0]), P(T.ei, T.cw[0])];
+    const key = keyOf(T.ei);
+    if (!key) continue;
+    const l = out.get(key);
+    if (l) l.push(ring); else out.set(key, [ring]);
   }
 }
 
@@ -1726,6 +1850,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   let up = cone(1), down = cone(-1);
   /** Предел высоты от наземного перекрёстка (см. ниже); держится и после сглаживания. */
   let junctionCap: (() => void) | undefined;
+  /** Развилка под острым углом вровень (см. «Слияние и развилка»); повторяется после всех пределов высоты. */
+  let mergeLevel: (() => void) | undefined;
   for (let v = 0; v < n; v++) if (!pinned[v]) height[v] = up[v] - down[v];
   // Перекрёсток наземных дорог (≥ 3 ветвей проезжей части), куда подход дошёл почти до земли, — на земле; подход
   // перед ним дотягивается до нуля круче (не круче ROAD_MAX_GRADE от перекрёстка)
@@ -2028,8 +2154,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       return undefined;
     };
-    const base = Float64Array.from(height);
     const cos = Math.cos(MERGE_ANGLE * Math.PI / 180);
+    mergeLevel = () => {
+    const base = Float64Array.from(height);
     for (let v = 0; v < n; v++) {
       const es = adj[v];
       if (es.length !== 3 || es.some((ei) => PATHS.has(ways[edges[ei].way].tags.highway) || isRailTags(ways[edges[ei].way].tags))) continue;
@@ -2041,15 +2168,32 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       // Основная — та из двух, что продолжает третий путь прямее
       const straight = (i: number) => -(d[i][0] * d[k][0] + d[i][1] * d[k][1]);
       const [main, side] = straight(best[0]) >= straight(best[1]) ? best : [best[1], best[0]];
-      const ref = walk(v, es[main], 2 * MERGE_M);
-      for (const { v: w, d: dist } of walk(v, es[side], 2 * MERGE_M)) {
+      const ref = walk(v, es[main], 2 * MERGE_M), sideW = walk(v, es[side], 2 * MERGE_M);
+      // Обе ветки — подходы (основная не закреплена: не настил): на общем участке обе по меньшей по модулю отметке —
+      // ни одна не выше своего предела (подход к наземному узлу) и обе вровень. Иначе боковая — по основной
+      const common = (list: typeof ref, dist: number) => {
+        const hm = at(ref, dist, base), hs = at(sideW, dist, base);
+        if (hm === undefined || hs === undefined) return undefined;
+        return Math.abs(hm) <= Math.abs(hs) ? hm : hs;
+      };
+      const mainFree = ref.every(({ v: w }, i) => i === 0 || !pinned[w]);
+      for (const { v: w, d: dist } of sideW) {
         if (dist === 0 || adj[w].length > 2) continue;
-        const href = at(ref, dist, base);
+        const href = mainFree ? common(sideW, dist) : at(ref, dist, base);
+        if (href === undefined) continue;
+        const k2 = dist <= MERGE_M ? 1 : Math.max(0, 1 - (dist - MERGE_M) / MERGE_M);
+        height[w] = base[w] + (href - base[w]) * k2;
+      }
+      if (mainFree) for (const { v: w, d: dist } of ref) {
+        if (dist === 0 || adj[w].length > 2) continue;
+        const href = common(ref, dist);
         if (href === undefined) continue;
         const k2 = dist <= MERGE_M ? 1 : Math.max(0, 1 - (dist - MERGE_M) / MERGE_M);
         height[w] = base[w] + (href - base[w]) * k2;
       }
     }
+    };
+    mergeLevel();
   }
 
   // --- Лестничный марш — прямой от конца до конца, без переломов (у краёв — короткие ровные площадки STEPS_LANDING_M:
@@ -2135,6 +2279,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Какие отрезки рисуем: неплоские пути целиком, подходы — пока они над (под) землёй
   // Ровный выход к наземному перекрёстку — после всех сглаживаний
   junctionCap?.();
+  mergeLevel?.();
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
   edges.forEach((e, i) => { if (drawn[i]) { drawnAdj[e.a].push(i); drawnAdj[e.b].push(i); } });
@@ -3657,6 +3802,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return `${kind}|g${group[w] >= 0 ? group[w] : w}`;
     };
     const nodePatches = assembleNodes(edges, xs, ys, dbgFlatRib, ribbons, (ei) => mergedKey(ei) ?? '', edges.flatMap((_, ei) => (drawn[ei] && mergedKey(ei) ? [ei] : [])));
+    {
+      const roadKey = (ei: number) => { const k = mergedKey(ei); return k && (k.endsWith('|r') || k.includes('|g')) ? k : undefined; };
+      assembleRaisedForks(edges, xs, ys, ribbons, edges.flatMap((_, ei) => (drawn[ei] && roadKey(ei) ? [ei] : [])),
+        edges.flatMap((_, ei) => (!drawn[ei] && roadKey(ei) ? [ei] : [])), (ei) => roadKey(ei) ?? '', nodePatches);
+    }
     // Встречные проезжие части (на земле и поднятые вместе: налегание земли на эстакаду — тот же клин)
     {
       const roadsList = edges.flatMap((e, ei) => { const k = mergedKey(ei); return k && (k.endsWith('|r') || k.includes('|g')) ? [ei] : []; });

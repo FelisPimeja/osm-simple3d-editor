@@ -2436,7 +2436,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const throughOf = (ei: number, v: number): number | undefined => {
       const ds = fAdj[v];
       if (ds.length === 2) return ds[0] === ei ? ds[1] : ds[0];
-      if (ds.length < 3) return undefined;
+      // Развилка полос: торцы ствола и ветвей — поперёк ствола (см. forkCap), без стыка
+      if (ds.length < 3 || forkNodes.has(v)) return undefined;
       const out = (ej: number) => { const u = other(edges[ej], v), l = Math.hypot(xs[u] - xs[v], ys[u] - ys[v]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };
       const best = (ej: number) => {
         const [ax, ay] = out(ej), p = isPath(edges[ej].way);
@@ -2474,6 +2475,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const forkShift = new Map<number, [number, number]>();
     /** Торец ветви в узле развилки — поперёк ствола (своим поперёк — клиновидные щели с торцом ствола): нормаль влево по ходу. */
     const forkCap = new Map<number, [number, number]>();
+    /** Узлы развилок полос. */
+    const forkNodes = new Set<number>();
     const shiftKey = (ei: number, v: number) => ei * 2 + (edges[ei].a === v ? 0 : 1);
     for (let v = 0; v < n; v++) {
       const rs = fAdj[v].filter((ei) => !isPath(edges[ei].way));
@@ -2491,6 +2494,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const wt = widths[edges[found.t].way], ws = found.br.map((ei) => widths[edges[ei].way]), sum = ws[0] + ws[1];
       // Ширины ветвей вместе — примерно ствол (полосы делятся), а не съезд с широкой дороги на узкую
       if (sum < wt * 0.7 || sum > wt * 1.6) continue;
+      forkNodes.add(v);
       const [tx, ty] = dir(found.t), fx = -tx, fy = -ty, nx = -fy, ny = fx; // по ходу через узел и влево
       const side = found.br.map((ei) => { const [bx, by] = dir(ei); return fx * by - fy * bx; });
       const left = side[0] >= side[1] ? 0 : 1;

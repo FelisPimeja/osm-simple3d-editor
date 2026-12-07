@@ -12,7 +12,7 @@ import type { LonLat } from '../osm/model';
  * - lines — оси отрезков графа на высоте профиля, цвет по layer (0 — серый, выше — жёлтый → красный, ниже — зелёный → синий);
  * - piers — оси опор мостов;
  * - ribbons — сырые ленты отрезков (до разбивки поверхности), плоские;
- * - merged — объединённые ленты: накладывающиеся ленты одного полотна слиты в один многоугольник, цвет по классу;
+ * - merged — объединённые ленты: накладывающиеся ленты одного полотна слиты в один многоугольник, цвет по высоте над землёй;
  * - ramps — объёмы подходов (не мост и не тоннель, нарисованы объёмом); модель дорог при этом скрыта.
  * Всё рисуется без проверки глубины («сквозь» модель и рельеф) и чуть приподнято. Клик выбирает объект.
  */
@@ -32,8 +32,6 @@ const HIT_PX = 6;
 const PICKED = new THREE.Color('#00e5ff');
 const PIER = new THREE.Color('#d500f9');
 const RAMP = new THREE.Color('#ff7043');
-/** Объединённые ленты по классу: проезжая часть и дорожки на земле, поднятое полотно. */
-const MERGED = ['#00b0ff', '#76ff03', '#ffab00'].map((c) => new THREE.Color(c));
 const MERGED_LIFT = 0.1;
 
 const UP = ['#ffd600', '#ff9100', '#e53935', '#8b0000'].map((c) => new THREE.Color(c));
@@ -347,17 +345,16 @@ export class RoadsDebug implements RoadsDebugHook {
     }
     this.add('ribbons', ribbons, 10);
 
-    // Объединённые ленты: заливка и контуры по классу (проезжая часть и дорожки на земле, поднятое полотно)
+    // Объединённые ленты: заливка и контуры цветом по высоте над землёй (как линии)
     const MT = d.mergedTris ?? new Float32Array(0), tp: number[] = [], tc: number[] = [];
-    for (let i = 0; i + 10 <= MT.length; i += 10) {
-      const c = MERGED[MT[i + 9]] ?? MERGED[2];
-      for (let k = 0; k < 3; k++) { tp.push(MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2] + MERGED_LIFT); tc.push(c.r, c.g, c.b); }
+    for (let i = 0; i + 12 <= MT.length; i += 12) {
+      for (let k = 0; k < 3; k++) { const c = heightColor(MT[i + 9 + k]); tp.push(MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2] + MERGED_LIFT); tc.push(c.r, c.g, c.b); }
     }
     const M = d.merged ?? new Float32Array(0), mp: number[] = [], mc: number[] = [];
-    for (let i = 0; i + 7 <= M.length; i += 7) {
-      const c = MERGED[M[i + 6]] ?? MERGED[2];
+    for (let i = 0; i + 8 <= M.length; i += 8) {
+      const ca = heightColor(M[i + 6]), cb = heightColor(M[i + 7]);
       mp.push(M[i], M[i + 1], M[i + 2] + MERGED_LIFT, M[i + 3], M[i + 4], M[i + 5] + MERGED_LIFT);
-      mc.push(c.r, c.g, c.b, c.r, c.g, c.b);
+      mc.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b);
     }
     const merged = new THREE.Group();
     if (tp.length) { const fill = new THREE.Mesh(geometry(new Float32Array(tp), new Float32Array(tc)), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false })); fill.renderOrder = 12; merged.add(fill); }

@@ -318,11 +318,10 @@ export interface RoadDebugData {
   piers: Float32Array;
   /**
    * Объединённые ленты: накладывающиеся ленты одного полотна (на земле — одного материала, поднятые — одной группы
-   * мостов) слиты в один многоугольник. Контуры: по 7 чисел на отрезок — x1, y1, z1, x2, y2, z2, класс
-   * (0 — проезжая часть на земле, 1 — дорожки на земле, 2 — поднятое полотно).
+   * мостов) слиты в один многоугольник. Контуры: по 8 чисел на отрезок — x1, y1, z1, x2, y2, z2 и высота концов над землёй.
    */
   merged: Float32Array;
-  /** Заливка объединённых лент: по 10 чисел на треугольник — 3 вершины xyz и класс. */
+  /** Заливка объединённых лент: по 12 чисел на треугольник — 3 вершины xyz и их высоты над землёй. */
   mergedTris: Float32Array;
   /** Высота пути по bridgeHeights (NaN — на земле) и номер полотна (группы слитых мостов). */
   wayHeight: Float32Array;
@@ -437,8 +436,8 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
     }
     const P = g.piers;
     for (let i = 0; i + 5 <= P.length; i += 5) if (inside(P[i], P[i + 1])) for (let k = 0; k < 5; k++) piers.push(P[i + k]);
-    const merged = segs(g.merged ?? [], 7, 3), mergedTris: number[] = [], MT = g.mergedTris ?? [];
-    for (let i = 0; i + 10 <= MT.length; i += 10) if (inside((MT[i] + MT[i + 3] + MT[i + 6]) / 3, (MT[i + 1] + MT[i + 4] + MT[i + 7]) / 3)) for (let k = 0; k < 10; k++) mergedTris.push(MT[i + k]);
+    const merged = segs(g.merged ?? [], 8, 3), mergedTris: number[] = [], MT = g.mergedTris ?? [];
+    for (let i = 0; i + 12 <= MT.length; i += 12) if (inside((MT[i] + MT[i + 3] + MT[i + 6]) / 3, (MT[i + 1] + MT[i + 4] + MT[i + 7]) / 3)) for (let k = 0; k < 12; k++) mergedTris.push(MT[i + k]);
     return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), merged: Float32Array.from(merged), mergedTris: Float32Array.from(mergedTris), wayHeight: g.wayHeight, group: g.group };
   }
 }
@@ -3115,7 +3114,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
     const mergedOut: number[] = [], mergedTris: number[] = [];
     for (const [k, list] of byKey) {
-      const cls = k === 'r' ? 0 : k === 'p' ? 1 : 2;
       const rings = list.map((ei) => [0, 1, 2, 3].map((c) => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]] as [number, number]));
       let pols: ReturnType<typeof unionRings>;
       try { pols = unionRings(rings); } catch { continue; }
@@ -3136,15 +3134,21 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         }
         return z;
       };
+      /** Над землёй у точки с отметкой z: над рельефом (с ним) или над нулём. */
+      const hAt = (x: number, y: number, z: number) => z - (terrain ? terrainAt(terrain, x, y) : 0);
       for (const { outer, holes } of pols) {
         for (const ring of [outer, ...holes]) ring.forEach((p, i) => {
-          const q = ring[(i + 1) % ring.length];
-          mergedOut.push(p[0], p[1], zAt(p[0], p[1]), q[0], q[1], zAt(q[0], q[1]), cls);
+          const q = ring[(i + 1) % ring.length], zp = zAt(p[0], p[1]), zq = zAt(q[0], q[1]);
+          mergedOut.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq));
         });
         let tris: number[][];
         try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
         const pts = [outer, ...holes].flat();
-        for (const t of tris) { for (const c of t) mergedTris.push(pts[c][0], pts[c][1], zAt(pts[c][0], pts[c][1])); mergedTris.push(cls); }
+        for (const t of tris) {
+          const zs = t.map((c) => zAt(pts[c][0], pts[c][1]));
+          t.forEach((c, k) => mergedTris.push(pts[c][0], pts[c][1], zs[k]));
+          t.forEach((c, k) => mergedTris.push(hAt(pts[c][0], pts[c][1], zs[k])));
+        }
       }
     }
     // Шахты лифтов — вертикальные рёбра между вершинами уровней (по высоте, соседние)

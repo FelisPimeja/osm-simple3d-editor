@@ -1114,6 +1114,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
             queue.push(x);
           }
         }
+        if (!Number.isFinite(need)) continue; // от въезда нет рёбер пути — рампы нет
         const run = Math.min(avail, need);
         for (const [x, d] of reach) put(x, h * Math.min(1, (d + need - run) / need));
       }

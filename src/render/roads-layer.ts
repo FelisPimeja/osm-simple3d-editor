@@ -695,11 +695,15 @@ export class RoadsLayer implements CustomLayerInterface {
         return o;
       }).filter((o): o is CellOut => !!o);
       const pending = plan.keys.some((k) => this.cellPending.has(k));
-      timed('дороги: ячейки (сшивка)', () => {
-        const { data, ways, areas } = mergeCells(outs);
-        this.install(ways, areas, data, plan.origin, plan.m, plan.onTerrain, plan.shown);
-      }, () => `${outs.length} из ${plan.keys.length} ячеек`);
-      if (!pending) this.onBusy?.(false);
+      // Ошибка сшивки (отладка и т. п.) не должна оставлять индикатор сборки гореть вечно
+      try {
+        timed('дороги: ячейки (сшивка)', () => {
+          const { data, ways, areas } = mergeCells(outs);
+          this.install(ways, areas, data, plan.origin, plan.m, plan.onTerrain, plan.shown);
+        }, () => `${outs.length} из ${plan.keys.length} ячеек`);
+      } finally {
+        if (!pending) this.onBusy?.(false);
+      }
     }, 300);
   }
 

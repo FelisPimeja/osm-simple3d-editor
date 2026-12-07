@@ -49,7 +49,7 @@ const FLAT_M = 0.25, FULL_M = 20;
  * тёмно-синий. Шкала — по корню: полметра подъёма уже заметно жёлтые, а 10 и 20 м различимы.
  */
 export function heightColor(h: number): THREE.Color {
-  if (Math.abs(h) < FLAT_M) return new THREE.Color('#808080');
+  if (!Number.isFinite(h) || Math.abs(h) < FLAT_M) return new THREE.Color('#808080');
   const stops = h > 0 ? UP : DOWN;
   const t = Math.min(1, Math.sqrt(Math.abs(h) / FULL_M)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(t));
   return stops[i].clone().lerp(stops[i + 1], t - i);

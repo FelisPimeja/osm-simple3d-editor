@@ -510,6 +510,23 @@ export class RoadsDebug implements RoadsDebugHook {
       const L = d.lines, seg: number[] = [];
       for (let i = 0; i < L.length / LS; i++) if (L[i * LS + 6] === p.wi) seg.push(L[i * LS], L[i * LS + 1], L[i * LS + 2] + LINE_LIFT * 2, L[i * LS + 3], L[i * LS + 4], L[i * LS + 5] + LINE_LIFT * 2);
       if (seg.length) hl.add(fatLines(new Float32Array(seg), PICKED_PX, undefined, PICKED, false, false));
+      // Направление пути — стрелкой в конечной вершине (по последнему отрезку)
+      if (seg.length) {
+        // Конец — вершина b, из которой не выходит ни один отрезок пути (шахты лифтов — вертикальные, без них); у кольца — последний
+        const key = (x: number, y: number, z: number) => `${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
+        const flat: number[] = [], starts = new Set<string>();
+        for (let i = 0; i < seg.length; i += 6) if (Math.hypot(seg[i + 3] - seg[i], seg[i + 4] - seg[i + 1]) > 1e-6) { flat.push(i); starts.add(key(seg[i], seg[i + 1], seg[i + 2])); }
+        const e = flat.find((i) => !starts.has(key(seg[i + 3], seg[i + 4], seg[i + 5]))) ?? flat[flat.length - 1] ?? 0;
+        const x1 = seg[e + 3], y1 = seg[e + 4], z1 = seg[e + 5];
+        const dx = x1 - seg[e], dy = y1 - seg[e + 1], dz = z1 - seg[e + 2], len = Math.hypot(dx, dy, dz);
+        if (len > 0) {
+          const ux = dx / len, uy = dy / len, uz = dz / len, h = Math.hypot(ux, uy) || 1;
+          const px = -uy / h, py = ux / h, A = 4, W = 1.6;
+          const bx = x1 - ux * A, by = y1 - uy * A, bz = z1 - uz * A;
+          hl.add(new THREE.Mesh(geometry(new Float32Array([x1, y1, z1, bx + px * W, by + py * W, bz, bx - px * W, by - py * W, bz])),
+            new THREE.MeshBasicMaterial({ color: PICKED, side: THREE.DoubleSide, depthTest: false, depthWrite: false })));
+        }
+      }
       if (p.mode === 'ribbons') {
         // Ленты пути — заливкой, выбранный отрезок — ярче
         const R = d.ribbons, way: number[] = [], one: number[] = [];

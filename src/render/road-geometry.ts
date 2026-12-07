@@ -1085,11 +1085,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     /** Вершина рампы → высота (у нескольких въездов — ближе к земле). */
     const ramp = new Map<number, number>();
     const put = (v: number, z: number) => { const o = ramp.get(v); if (o === undefined || Math.abs(z) < Math.abs(o)) ramp.set(v, z); };
+    // Путь на земле с явным level=0 (вестибюль, indoor) — тоже земля: стык с ним, как въезд, держит землю
+    const level0 = new Set<number>();
+    ways.forEach((w, wi) => { if (wayHeight[wi] === undefined && (w.tags.level ?? '').trim() === '0') for (const nd of w.nodes) level0.add(nd); });
     ways.forEach((w, wi) => {
       const h = wayHeight[wi];
-      if (h === undefined || h === 0 || !w.entrances || transitionSteps.has(wi)) return;
-      for (const nd of w.entrances) {
-        if ((nd !== w.nodes[0] && nd !== w.nodes[w.nodes.length - 1]) || !groundNodes.has(nd)) continue;
+      if (h === undefined || h === 0 || transitionSteps.has(wi)) return;
+      const anchors = new Set([...(w.entrances ?? []).filter((nd) => nd === w.nodes[0] || nd === w.nodes[w.nodes.length - 1]), ...w.nodes.filter((nd) => level0.has(nd))]);
+      for (const nd of anchors) {
+        if (!groundNodes.has(nd)) continue;
         const v = vertexOf.get(nd);
         if (v === undefined || coreHeight.has(v) || humpHeight.has(v)) continue;
         // Рампа — прямая от въезда к уровню (высоты по расстоянию от въезда). Короче спуска (до вершины, держащей

@@ -417,6 +417,34 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
     const take = (a: Float32Array) => { const o = new Float32Array(keep.length * 9); keep.forEach((t, k) => o.set(a.subarray(t * 9, t * 9 + 9), k * 9)); return o; };
     return { positions: take(P), colors: take(p.colors), normals: p.normals && take(p.normals), ways: Int32Array.from(keep, (t) => p.ways[t]) };
   };
+  /** Отсечение по коробке ячейки: точки [x, y, z, h], z и h — линейно. */
+  type P4 = number[];
+  const lerp = (a: P4, b: P4, t: number) => a.map((v, k) => v + (b[k] - v) * t);
+  const planes: [number, number, number][] = [[0, 1, x0], [0, -1, -x1], [1, 1, y0], [1, -1, -y1]];
+  const clipPoly = (pts: P4[]) => {
+    let cur = pts;
+    for (const [ax, sg, lim] of planes) {
+      const out: P4[] = [], f = (q: P4) => sg * q[ax] - lim;
+      cur.forEach((a, i) => {
+        const b = cur[(i + 1) % cur.length], fa = f(a), fb = f(b);
+        if (fa >= 0) out.push(a);
+        if ((fa >= 0) !== (fb >= 0)) out.push(lerp(a, b, fa / (fa - fb)));
+      });
+      cur = out;
+      if (cur.length < 3) return [];
+    }
+    return cur;
+  };
+  const clipSeg = (a: P4, b: P4): [P4, P4] | undefined => {
+    let t0 = 0, t1 = 1;
+    for (const [ax, sg, lim] of planes) {
+      const fa = sg * a[ax] - lim, fb = sg * b[ax] - lim;
+      if (fa < 0 && fb < 0) return undefined;
+      if (fa < 0) t0 = Math.max(t0, fa / (fa - fb));
+      else if (fb < 0) t1 = Math.min(t1, fa / (fa - fb));
+    }
+    return t0 < t1 ? [lerp(a, b, t0), lerp(a, b, t1)] : undefined;
+  };
   /** Отрезки по stride чисел: середина — из (ax, ay) со смещения 0 и (bx, by) со смещения b. */
   const segs = (a: ArrayLike<number>, stride: number, b: number) => {
     const out: number[] = [];
@@ -445,8 +473,22 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
     }
     const P = g.piers;
     for (let i = 0; i + 5 <= P.length; i += 5) if (inside(P[i], P[i + 1])) for (let k = 0; k < 5; k++) piers.push(P[i + k]);
-    const merged = segs(g.merged ?? [], 9, 3), mergedTris: number[] = [], MT = g.mergedTris ?? [];
-    for (let i = 0; i + 13 <= MT.length; i += 13) if (inside((MT[i] + MT[i + 3] + MT[i + 6]) / 3, (MT[i + 1] + MT[i + 4] + MT[i + 7]) / 3)) for (let k = 0; k < 13; k++) mergedTris.push(MT[i + k]);
+    // Объединённые ленты — точно по границе ячейки: соседние ячейки триангулируют общий многоугольник каждая по-своему,
+    // и отбор по центру треугольника давал у границы налегания и щели
+    const merged: number[] = [], mergedTris: number[] = [], MS = g.merged ?? [], MT = g.mergedTris ?? [];
+    for (let i = 0; i + 9 <= MS.length; i += 9) {
+      const c = clipSeg([MS[i], MS[i + 1], MS[i + 2], MS[i + 6]], [MS[i + 3], MS[i + 4], MS[i + 5], MS[i + 7]]);
+      if (c) merged.push(c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2], c[0][3], c[1][3], MS[i + 8]);
+    }
+    for (let i = 0; i + 13 <= MT.length; i += 13) {
+      const poly = clipPoly([0, 1, 2].map((k) => [MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2], MT[i + 9 + k]]));
+      for (let k = 1; k + 1 < poly.length; k++) {
+        const t = [poly[0], poly[k], poly[k + 1]];
+        for (const q of t) mergedTris.push(q[0], q[1], q[2]);
+        for (const q of t) mergedTris.push(q[3]);
+        mergedTris.push(MT[i + 12]);
+      }
+    }
     return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), merged: Float32Array.from(merged), mergedTris: Float32Array.from(mergedTris), wayHeight: g.wayHeight, group: g.group };
   }
 }

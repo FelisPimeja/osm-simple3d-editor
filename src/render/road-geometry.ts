@@ -185,6 +185,8 @@ const DIVIDER_W_M = 0.6;
 const DIVIDER_H_M = 0.8;
 /** Подходы рядом сливаются в одно полотно, если их высоты различаются не больше, м. */
 const RAMP_JOIN_DH_M = 1;
+/** Наибольший излом, при котором две ленты в узле с тремя и больше лентами сходятся общим стыком, рад. */
+const JOIN_MAX_BEND = (60 * Math.PI) / 180;
 /** Развилка полос: наибольший угол между ветвями (и между каждой ветвью и продолжением ствола), рад. */
 const FORK_MAX_ANGLE = (50 * Math.PI) / 180;
 /** Развилка полос: дальше этого по ветви, м, сдвиг ленты не тянется. */
@@ -2426,12 +2428,35 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
     /** Смещение к левому краю (как leftAt, но по сети дорог на земле и со своей шириной пути). */
+    /**
+     * Продолжение отрезка в узле, где сходятся три и больше лент: самое прямое среди того же класса (проезжая —
+     * с проезжей, дорожка — с дорожкой), взаимно и с изломом не больше JOIN_MAX_BEND. С ним — общий стык (miter):
+     * иначе торцы прямые и на изломе остаётся клин (дорожка, примкнувшая к узлу изгиба дороги; Т-образный узел).
+     */
+    const throughOf = (ei: number, v: number): number | undefined => {
+      const ds = fAdj[v];
+      if (ds.length === 2) return ds[0] === ei ? ds[1] : ds[0];
+      if (ds.length < 3) return undefined;
+      const out = (ej: number) => { const u = other(edges[ej], v), l = Math.hypot(xs[u] - xs[v], ys[u] - ys[v]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };
+      const best = (ej: number) => {
+        const [ax, ay] = out(ej), p = isPath(edges[ej].way);
+        let bi: number | undefined, bd = -Math.cos(JOIN_MAX_BEND);
+        for (const ek of ds) {
+          if (ek === ej || isPath(edges[ek].way) !== p) continue;
+          const [bx, by] = out(ek), dot = ax * bx + ay * by;
+          if (dot < bd) { bd = dot; bi = ek; }
+        }
+        return bi;
+      };
+      const o = best(ei);
+      return o !== undefined && best(o) === ei ? o : undefined;
+    };
     const flatLeft = (ei: number, v: number): [number, number] => {
       const e = edges[ei], half = widths[e.way] / 2, l = len(e) || 1;
       const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l;
-      const ds = fAdj[v];
-      if (ds.length !== 2) return [nx * half, ny * half];
-      const o = edges[ds[0] === ei ? ds[1] : ds[0]], far = other(o, v), ol = len(o) || 1;
+      const oi = throughOf(ei, v);
+      if (oi === undefined) return [nx * half, ny * half];
+      const o = edges[oi], far = other(o, v), ol = len(o) || 1;
       let ox = (xs[far] - xs[v]) / ol, oy = (ys[far] - ys[v]) / ol;
       if (v === e.a) { ox = -ox; oy = -oy; }
       let mx = nx - oy, my = ny + ox;

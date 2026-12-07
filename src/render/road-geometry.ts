@@ -3214,10 +3214,29 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const lines = new Float32Array(edges.length * 10), ribbons = new Float32Array(edges.length * 12);
     /** Высота над землёй: над рельефом (с ним) или над нулём. */
     const overGround = (v: number, z: number) => z - (terrain ? terrainAt(terrain, xs[v], ys[v]) : 0);
+    // Рельсы на земле в покрытие не входят (свой путь — балласт и рельсы): ленты для отладки — своей шириной, со
+    // стыком, где сходятся ровно два рельсовых отрезка
+    const groundRail = edges.map((e, ei) => !drawn[ei] && isRailTags(ways[e.way].tags));
+    const railAdj: number[][] = Array.from({ length: n }, () => []);
+    edges.forEach((e, ei) => { if (groundRail[ei]) { railAdj[e.a].push(ei); railAdj[e.b].push(ei); } });
+    const railLeft = (ei: number, v: number): [number, number] => {
+      const e = edges[ei], half = widths[e.way] / 2, l = len(e) || 1;
+      const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l, ds = railAdj[v];
+      if (ds.length !== 2) return [nx * half, ny * half];
+      const o = edges[ds[0] === ei ? ds[1] : ds[0]], far = other(o, v), ol = len(o) || 1;
+      let ox = (xs[far] - xs[v]) / ol, oy = (ys[far] - ys[v]) / ol;
+      if (v === e.a) { ox = -ox; oy = -oy; }
+      let mx = nx - oy, my = ny + ox;
+      const ml = Math.hypot(mx, my);
+      if (ml < 1e-3) return [nx * half, ny * half];
+      mx /= ml; my /= ml;
+      const k = half / Math.max(mx * nx + my * ny, 0.3);
+      return [mx * k, my * k];
+    };
     edges.forEach((e, ei) => {
       const za = base[e.a] + height[e.a], zb = base[e.b] + height[e.b];
       lines.set([xs[e.a], ys[e.a], za, xs[e.b], ys[e.b], zb, e.way, drawn[ei] ? 1 : 0, overGround(e.a, za), overGround(e.b, zb)], ei * 10);
-      const [lax, lay] = leftAt(ei, e.a), [lbx, lby] = leftAt(ei, e.b);
+      const [lax, lay] = groundRail[ei] ? railLeft(ei, e.a) : leftAt(ei, e.a), [lbx, lby] = groundRail[ei] ? railLeft(ei, e.b) : leftAt(ei, e.b);
       // На земле — лента сборки покрытия (своя ширина, стыки по сети на земле); leftAt там нулевой ширины
       const fr = dbgFlatRib.get(ei);
       if (fr) ribbons.set(fr.q, ei * 12);
@@ -3229,6 +3248,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const mergedKey = (ei: number) => {
       const w = edges[ei].way, kind = ROAD_LINE_KINDS.indexOf(roadLineKind(ways[w].tags)), fr = dbgFlatRib.get(ei);
       if (fr) return `${kind}|${fr.mat === MAT_PATH ? 'p' : 'r'}`;
+      if (groundRail[ei]) return `${kind}|rail`;
       if (!drawn[ei]) return undefined;
       return `${kind}|g${group[w] >= 0 ? group[w] : w}`;
     };

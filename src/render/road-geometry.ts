@@ -2495,6 +2495,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const forkShift = new Map<number, [number, number]>();
     /** Торец ветви в узле развилки — поперёк ствола (своим поперёк — клиновидные щели с торцом ствола): нормаль влево по ходу. */
     const forkCap = new Map<number, [number, number]>();
+    /** Сдвиги от разных развилок на одном отрезке (короткий съезд между двумя развилками) складываются. */
+    const addShift = (key: number, [x, y]: [number, number]) => { const o = forkShift.get(key); forkShift.set(key, o ? [o[0] + x, o[1] + y] : [x, y]); };
     /** Узлы развилок полос. */
     const forkNodes = new Set<number>();
     const shiftKey = (ei: number, v: number) => ei * 2 + (edges[ei].a === v ? 0 : 1);
@@ -2531,34 +2533,25 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         }
       };
       const chains = found.br.map(chain);
-      /** Расстояние от точки до оси ветви k. */
-      const distTo = (k: number, x: number, y: number) => {
-        let best = Infinity;
-        for (const { from, to } of chains[k]) {
-          const dx = xs[to] - xs[from], dy = ys[to] - ys[from], l2 = dx * dx + dy * dy;
-          const t = l2 ? Math.max(0, Math.min(1, ((x - xs[from]) * dx + (y - ys[from]) * dy) / l2)) : 0;
-          best = Math.min(best, Math.hypot(x - xs[from] - t * dx, y - ys[from] - t * dy));
-        }
-        return best;
-      };
       found.br.forEach((be, k) => {
         // Боковое положение оси ветви: левая — у левого края, правая — у правого. Края — по стволу (ветви шире него
         // вместе — налегают посередине; уже — встык)
         const half = Math.min(sum, wt) / 2, target = k === left ? half - ws[k] / 2 : -(half - ws[k] / 2);
-        // Сдвиг убывает, пока оси ветвей расходятся до половины суммы ширин (ленты уже не налегают), и не медленнее,
-        // чем до нуля к FORK_REACH_M: изгиб дороги не раздувает его и цепочка не обрывается со ступенькой
-        const apart = sum / 2;
         let f = 1;
-        forkShift.set(shiftKey(be, v), [nx * target, ny * target]);
+        addShift(shiftKey(be, v), [nx * target, ny * target]);
         forkCap.set(shiftKey(be, v), [nx, ny]);
         const ch = chains[k];
         ch.forEach(({ ei, to, at: walked }, i) => {
-          f = Math.min(f, Math.max(0, 1 - distTo(1 - k, xs[to], ys[to]) / apart), Math.max(0, 1 - walked / FORK_REACH_M));
+          // Сдвиг — сколько ещё не хватает до своего бокового положения поперёк ствола: ветвь идёт вдоль ствола, пока
+          // сама не разойдётся. Не растёт (дорога, изогнутая назад, не раздувает его) и не медленнее, чем до нуля к
+          // FORK_REACH_M
+          const sep = (xs[to] - xs[v]) * nx + (ys[to] - ys[v]) * ny;
+          f = Math.min(f, Math.max(0, Math.min(1, (target - sep) / target)), Math.max(0, 1 - walked / FORK_REACH_M));
           if (i === ch.length - 1) f = Math.min(f, 0); // конец цепочки — без сдвига (дальше лента своя)
           const sh: [number, number] = [nx * target * f, ny * target * f];
-          forkShift.set(shiftKey(ei, to), sh);
+          addShift(shiftKey(ei, to), sh);
           const next = ch[i + 1];
-          if (next) forkShift.set(shiftKey(next.ei, to), sh);
+          if (next) addShift(shiftKey(next.ei, to), sh);
         });
       });
     }

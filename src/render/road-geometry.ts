@@ -185,6 +185,8 @@ const DIVIDER_W_M = 0.6;
 const DIVIDER_H_M = 0.8;
 /** Подходы рядом сливаются в одно полотно, если их высоты различаются не больше, м. */
 const RAMP_JOIN_DH_M = 1;
+/** Переход ширины на стыке путей разной ширины: длина на метр разницы ширин и пределы, м. */
+const TAPER_PER_M = 8, TAPER_MIN_M = 10, TAPER_MAX_M = 60;
 /** Наибольший излом, при котором две ленты в узле с тремя и больше лентами сходятся общим стыком, рад. */
 const JOIN_MAX_BEND = (60 * Math.PI) / 180;
 /** Развилка полос: наибольший угол между ветвями (и между каждой ветвью и продолжением ствола), рад. */
@@ -2443,6 +2445,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
      * с проезжей, дорожка — с дорожкой), взаимно и с изломом не больше JOIN_MAX_BEND. С ним — общий стык (miter):
      * иначе торцы прямые и на изломе остаётся клин (дорожка, примкнувшая к узлу изгиба дороги; Т-образный узел).
      */
+    /**
+     * Смена ширины на стыке (число полос): ширина ленты по отрезку и его концу. На стыке — средняя, к своей ширине
+     * пути — линейно на половине длины перехода по каждую сторону (по цепочке отрезков того же пути).
+     */
+    const taperHalf = new Map<number, number>();
+    const halfAt = (ei: number, v: number) => taperHalf.get(ei * 2 + (edges[ei].a === v ? 0 : 1)) ?? widths[edges[ei].way] / 2;
     const throughOf = (ei: number, v: number): number | undefined => {
       const ds = fAdj[v];
       if (ds.length === 2) return ds[0] === ei ? ds[1] : ds[0];
@@ -2465,7 +2473,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return o !== undefined && best(o) === ei ? o : undefined;
     };
     const flatLeft = (ei: number, v: number): [number, number] => {
-      const e = edges[ei], half = widths[e.way] / 2, l = len(e) || 1;
+      const e = edges[ei], half = halfAt(ei, v), l = len(e) || 1;
       const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l;
       const oi = throughOf(ei, v);
       if (oi === undefined) return [nx * half, ny * half];
@@ -2553,6 +2561,34 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           if (next) forkShift.set(shiftKey(next.ei, to), sh);
         });
       });
+    }
+    for (let v = 0; v < n; v++) {
+      if (forkNodes.has(v)) continue;
+      const ds = fAdj[v];
+      if (ds.length < 2) continue;
+      for (const e1 of ds) {
+        const e2 = throughOf(e1, v);
+        if (e2 === undefined || e2 < e1) continue;
+        const w1 = widths[edges[e1].way], w2 = widths[edges[e2].way];
+        if (Math.abs(w1 - w2) < 0.1) continue;
+        const mid = (w1 + w2) / 4, reach = Math.min(TAPER_MAX_M, Math.max(TAPER_MIN_M, TAPER_PER_M * Math.abs(w1 - w2))) / 2;
+        for (const be of [e1, e2]) {
+          const own = widths[edges[be].way] / 2, way = edges[be].way;
+          taperHalf.set(shiftKey(be, v), mid);
+          let ei = be, at = v, walked = 0;
+          for (;;) {
+            const u = other(edges[ei], at);
+            walked += len(edges[ei]);
+            const h = walked >= reach ? own : mid + (own - mid) * (walked / reach);
+            taperHalf.set(shiftKey(ei, u), h);
+            if (walked >= reach) break;
+            const next = fAdj[u].length === 2 ? fAdj[u].find((ej) => ej !== ei) : undefined;
+            if (next === undefined || edges[next].way !== way) break;
+            taperHalf.set(shiftKey(next, u), h);
+            ei = next; at = u;
+          }
+        }
+      }
     }
     edges.forEach((e, ei) => {
       if (!flat[ei]) return;

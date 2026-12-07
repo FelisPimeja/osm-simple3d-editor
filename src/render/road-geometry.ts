@@ -189,6 +189,8 @@ const RAMP_JOIN_DH_M = 1;
 const TAPER_PER_M = 8, TAPER_MIN_M = 10, TAPER_MAX_M = 60;
 /** Наибольший излом, при котором две ленты в узле с тремя и больше лентами сходятся общим стыком, рад. */
 const JOIN_MAX_BEND = (60 * Math.PI) / 180;
+/** В узле с тремя и больше лентами пара — только близкой ширины: узкая не уже этой доли широкой. */
+const JOIN_MIN_WIDTH_RATIO = 0.5;
 /** Развилка полос: наибольший угол между ветвями (и между каждой ветвью и продолжением ствола), рад. */
 const FORK_MAX_ANGLE = (50 * Math.PI) / 180;
 /** Развилка полос: дальше этого по ветви, м, сдвиг ленты не тянется. */
@@ -2509,6 +2511,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         let bi: number | undefined, bs = Infinity;
         for (const ek of ds) {
           if (ek === ej || isPath(edges[ek].way) !== p || !straight(ej, ek)) continue;
+          // Узкий примыкающий проезд широкой дороге не пара: её торец под его углом — клин (и его короткая лента вырождается)
+          const wa = widths[edges[ej].way], wb = widths[edges[ek].way];
+          if (Math.min(wa, wb) < Math.max(wa, wb) * JOIN_MIN_WIDTH_RATIO) continue;
           const [bx, by] = out(ek), score = ax * bx + ay * by - (edges[ek].way === edges[ej].way ? 1 : 0);
           if (score < bs) { bs = score; bi = ek; }
         }

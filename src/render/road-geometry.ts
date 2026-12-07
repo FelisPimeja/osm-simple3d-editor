@@ -253,46 +253,6 @@ const MEDIAN_MAX_ANGLE = 35;
 /** Дыры меньше этой площади в объединении с заливкой разделительной полосы — щёлки, закрываются, м². */
 const MEDIAN_HOLE_M2 = 4;
 
-/** Отметка объединённых лент: смесь осей не дальше этого от ближайшей, м; ось выше/ниже ближайшей больше чем на — не в смеси. */
-const ZBLEND_M = 4;
-const ZBLEND_STEP_M = 1.5;
-/** Шаг сетки, по которой дробятся заливка и контур объединённых лент (отметка — по рельефу), м. */
-const ZGRID_M = 16;
-
-/** Отрезок pq, разбитый на линиях сетки шага g: точки от p до q. */
-function splitByGrid(p: [number, number], q: [number, number], g: number): [number, number][] {
-  const ts = [0, 1];
-  for (const ax of [0, 1]) {
-    const a = p[ax], b = q[ax];
-    if (a === b) continue;
-    for (let k = Math.ceil(Math.min(a, b) / g); k * g < Math.max(a, b); k++) ts.push((k * g - a) / (b - a));
-  }
-  return [...new Set(ts)].sort((x, y) => x - y).filter((t) => t >= 0 && t <= 1).map((t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t] as [number, number]);
-}
-
-/** Треугольник, разрезанный по клеткам сетки шага g: выпуклые куски (каждый — веер). */
-function clipTriToGrid(a: [number, number], b: [number, number], c: [number, number], g: number): [number, number][][] {
-  const x0 = Math.floor(Math.min(a[0], b[0], c[0]) / g), x1 = Math.floor(Math.max(a[0], b[0], c[0]) / g);
-  const y0 = Math.floor(Math.min(a[1], b[1], c[1]) / g), y1 = Math.floor(Math.max(a[1], b[1], c[1]) / g);
-  if (x0 === x1 && y0 === y1) return [[a, b, c]];
-  const out: [number, number][][] = [];
-  for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) {
-    let cur: [number, number][] = [a, b, c];
-    for (const [ax, sg, lim] of [[0, 1, gx * g], [0, -1, -(gx + 1) * g], [1, 1, gy * g], [1, -1, -(gy + 1) * g]] as [number, number, number][]) {
-      const nxt: [number, number][] = [], f = (q: [number, number]) => sg * q[ax] - lim;
-      cur.forEach((p, i) => {
-        const q = cur[(i + 1) % cur.length], fp = f(p), fq = f(q);
-        if (fp >= 0) nxt.push(p);
-        if ((fp >= 0) !== (fq >= 0)) { const t = fp / (fp - fq); nxt.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
-      });
-      cur = nxt;
-      if (cur.length < 3) break;
-    }
-    if (cur.length >= 3) out.push(cur);
-  }
-  return out;
-}
-
 /** Сборка узла: точка пересечения краёв соседних лент — не дальше этого числа полуширин от узла. */
 const NODE_REACH_HALVES = 4;
 
@@ -3563,8 +3523,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return `${kind}|g${group[w] >= 0 ? group[w] : w}`;
     };
     const nodePatches = assembleNodes(edges, xs, ys, dbgFlatRib, ribbons, (ei) => mergedKey(ei) ?? '', edges.flatMap((_, ei) => (drawn[ei] && mergedKey(ei) ? [ei] : [])));
-    const stamp = new Int32Array(edges.length);
-    let stampN = 0;
     const byKey = new Map<string, number[]>();
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
     const mergedOut: number[] = [], mergedTris: number[] = [];
@@ -3591,66 +3549,32 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const y0 = Math.floor(Math.min(...r.map((p) => p[1])) / G), y1 = Math.floor(Math.max(...r.map((p) => p[1])) / G);
         for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const kk = gk2(gx, gy), l = grid.get(kk); if (l) l.push(ei); else grid.set(kk, [ei]); }
       });
-      /**
-       * Отметка точки: смесь отметок осей рядом (вес убывает до нуля к ZBLEND_M дальше ближайшей) — на стыке лент
-       * без ступеньки там, где ближайшая ось сменяется. Ось с отметкой далеко от ближайшей (ярус над другим) — не в смеси.
-       */
-      const zMemo = new Map<number, number>();
       const zAt = (x: number, y: number) => {
-        // Вершины сетки и стыков общие у нескольких кусков — отметка считается один раз
-        const mk = Math.round(x * 100) * 1e8 + Math.round(y * 100), hit = zMemo.get(mk);
-        if (hit !== undefined) return hit;
-        const z = zCalc(x, y);
-        zMemo.set(mk, z);
-        return z;
-      };
-      const zCalc = (x: number, y: number) => {
-        const gx = Math.floor(x / G), gy = Math.floor(y / G), cand: number[] = [];
-        let best = Infinity, zb = 0;
-        stampN++;
-        for (let ox = -1; ox <= 1; ox++) for (let oy = -1; oy <= 1; oy++) for (const ei of grid.get(gk2(gx + ox, gy + oy)) ?? []) {
-          if (stamp[ei] === stampN) continue;
-          stamp[ei] = stampN;
+        let best = Infinity, z = 0;
+        for (const ei of grid.get(gk2(Math.floor(x / G), Math.floor(y / G))) ?? list) {
           const R = (c: number, j: number) => ribbons[ei * 12 + c * 3 + j];
           const ax = (R(0, 0) + R(3, 0)) / 2, ay = (R(0, 1) + R(3, 1)) / 2, bx = (R(1, 0) + R(2, 0)) / 2, by = (R(1, 1) + R(2, 1)) / 2;
           const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, t = l2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
-          const d = Math.hypot(x - ax - t * dx, y - ay - t * dy), z = R(0, 2) + (R(1, 2) - R(0, 2)) * t;
-          cand.push(d, z);
-          if (d < best) { best = d; zb = z; }
+          const d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
+          if (d < best) { best = d; z = R(0, 2) + (R(1, 2) - R(0, 2)) * t; }
         }
-        if (!cand.length) return 0;
-        let sw = 0, sz = 0;
-        for (let i = 0; i < cand.length; i += 2) {
-          const d = cand[i], z = cand[i + 1];
-          if (d - best >= ZBLEND_M || Math.abs(z - zb) > ZBLEND_STEP_M) continue;
-          const w = Math.max(0, 1 - (d - best) / ZBLEND_M) ** 2;
-          sw += w; sz += w * z;
-        }
-        return sw ? sz / sw : zb;
+        return z;
       };
       /** Над землёй у точки с отметкой z: над рельефом (с ним) или над нулём. */
       const hAt = (x: number, y: number, z: number) => z - (terrain ? terrainAt(terrain, x, y) : 0);
       for (const { outer, holes } of pols) {
-        // Контур — кусками по сетке (как заливка ниже): отметка по рельефу, а не по прямой между далёкими вершинами
-        for (const ring of [outer, ...holes]) ring.forEach((p0, i) => {
-          const pts = splitByGrid(p0, ring[(i + 1) % ring.length], ZGRID_M);
-          for (let j = 1; j < pts.length; j++) {
-            const p = pts[j - 1], q = pts[j], zp = zAt(p[0], p[1]), zq = zAt(q[0], q[1]);
-            mergedOut.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
-          }
+        for (const ring of [outer, ...holes]) ring.forEach((p, i) => {
+          const q = ring[(i + 1) % ring.length], zp = zAt(p[0], p[1]), zq = zAt(q[0], q[1]);
+          mergedOut.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
         });
         let tris: number[][];
         try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
         const pts = [outer, ...holes].flat();
-        // Длинные треугольники триангуляции контура — по клеткам сетки: вершины на линиях сетки общие у соседних
-        // треугольников (без щелей), отметка каждой — по осям, а не по прямой через десятки метров рельефа
-        for (const t of tris) for (const piece of clipTriToGrid(pts[t[0]], pts[t[1]], pts[t[2]], ZGRID_M)) {
-          const zs = piece.map((p) => zAt(p[0], p[1]));
-          for (let j = 1; j + 1 < piece.length; j++) {
-            for (const c of [0, j, j + 1]) mergedTris.push(piece[c][0], piece[c][1], zs[c]);
-            for (const c of [0, j, j + 1]) mergedTris.push(hAt(piece[c][0], piece[c][1], zs[c]));
-            mergedTris.push(kind);
-          }
+        for (const t of tris) {
+          const zs = t.map((c) => zAt(pts[c][0], pts[c][1]));
+          t.forEach((c, k) => mergedTris.push(pts[c][0], pts[c][1], zs[k]));
+          t.forEach((c, k) => mergedTris.push(hAt(pts[c][0], pts[c][1], zs[k])));
+          mergedTris.push(kind);
         }
       }
     }

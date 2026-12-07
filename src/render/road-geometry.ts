@@ -253,6 +253,61 @@ const MEDIAN_MAX_ANGLE = 35;
 /** Дыры меньше этой площади в объединении с заливкой разделительной полосы — щёлки, закрываются, м². */
 const MEDIAN_HOLE_M2 = 4;
 
+/**
+ * Налегающие встречные проезжие части (оси в OSM ближе суммы полуширин): обращённые друг к другу края обеих
+ * лент сдвигаются к середине наложения — стык встык вместо полосы, где ленты лежат одна на другой (на спуске с
+ * эстакады — на разной высоте, клин). Углы — по координатам: общий угол соседних отрезков сдвигается один раз.
+ * Ленты — по 4 угла в ribbons (лево-a, лево-b, право-b, право-a); пары — как в medianFills.
+ */
+export function trimCarriageways(ribbons: Float32Array, list: number[], dirs: [number, number][], names: (string | undefined)[], ways: number[]) {
+  const P = (i: number, c: number): [number, number] => [ribbons[list[i] * 12 + c * 3], ribbons[list[i] * 12 + c * 3 + 1]];
+  const G = 32, grid = new Map<string, number[]>(), cos = Math.cos(MEDIAN_MAX_ANGLE * Math.PI / 180);
+  list.forEach((_, i) => {
+    if (!dirs[i][0] && !dirs[i][1]) return;
+    const r = [0, 1, 2, 3].map((c) => P(i, c)), xs = r.map((p) => p[0]), ys = r.map((p) => p[1]);
+    for (let gx = Math.floor(Math.min(...xs) / G); gx <= Math.floor(Math.max(...xs) / G); gx++)
+      for (let gy = Math.floor(Math.min(...ys) / G); gy <= Math.floor(Math.max(...ys) / G); gy++) {
+        const k = `${gx},${gy}`, l = grid.get(k); if (l) { if (l[l.length - 1] !== i) l.push(i); } else grid.set(k, [i]);
+      }
+  });
+  const key = (p: [number, number]) => `${Math.round(p[0] * 1000)},${Math.round(p[1] * 1000)}`;
+  const shift = new Map<string, [number, number]>(), seen = new Set<string>();
+  for (const cell of grid.values()) for (const i of cell) for (const j of cell) {
+    if (i === j || ways[i] === ways[j] || seen.has(`${i},${j}`)) continue;
+    seen.add(`${i},${j}`);
+    if (names[i] && names[j] && names[i] !== names[j]) continue;
+    if (dirs[i][0] * dirs[j][0] + dirs[i][1] * dirs[j][1] > -cos) continue;
+    // Ось j и её сторона к i; край i, обращённый к j
+    const ja = [(P(j, 0)[0] + P(j, 3)[0]) / 2, (P(j, 0)[1] + P(j, 3)[1]) / 2], jb = [(P(j, 1)[0] + P(j, 2)[0]) / 2, (P(j, 1)[1] + P(j, 2)[1]) / 2];
+    const ex = jb[0] - ja[0], ey = jb[1] - ja[1], l = Math.hypot(ex, ey);
+    if (l < 0.5) continue;
+    const ux = ex / l, uy = ey / l, n = (p: [number, number]) => (p[0] - ja[0]) * uy - (p[1] - ja[1]) * ux;
+    const ia = [(P(i, 0)[0] + P(i, 3)[0]) / 2, (P(i, 0)[1] + P(i, 3)[1]) / 2] as [number, number];
+    const side = Math.sign(n(ia));
+    if (!side) continue;
+    // Полуширина j поперёк своей оси (у её начала): обращённый к i край j — на side·hj
+    const hj = Math.abs(n(P(j, 0)) - n(P(j, 3))) / 2;
+    const facing = n(P(i, 0)) * side < n(P(i, 3)) * side ? [0, 1] : [3, 2];
+    for (const c of facing) {
+      const p = P(i, c), t = (p[0] - ja[0]) * ux + (p[1] - ja[1]) * uy;
+      // Угол напротив отрезка j (не за его концами)
+      if (t < -0.5 || t > l + 0.5) continue;
+      const d = n(p) * side;
+      // Налегание: край i заходит за край j (ближе к оси j, чем её полуширина); ось i — не за осью j (не пересекаются)
+      const over = hj - d;
+      if (over <= 0.01 || d <= 0) continue;
+      // Половина налегания — назад от j, поперёк оси j
+      const k = key(p), m = over / 2, o = shift.get(k);
+      if (!o || Math.hypot(o[0], o[1]) < m) shift.set(k, [uy * side * m, -ux * side * m]);
+    }
+  }
+  if (!shift.size) return;
+  for (const ei of list) for (let c = 0; c < 4; c++) {
+    const at = ei * 12 + c * 3, s = shift.get(key([ribbons[at], ribbons[at + 1]]));
+    if (s) { ribbons[at] += s[0]; ribbons[at + 1] += s[1]; }
+  }
+}
+
 /** Сборка узла: точка пересечения краёв соседних лент — не дальше этого числа полуширин от узла. */
 const NODE_REACH_HALVES = 4;
 
@@ -3523,6 +3578,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return `${kind}|g${group[w] >= 0 ? group[w] : w}`;
     };
     const nodePatches = assembleNodes(edges, xs, ys, dbgFlatRib, ribbons, (ei) => mergedKey(ei) ?? '', edges.flatMap((_, ei) => (drawn[ei] && mergedKey(ei) ? [ei] : [])));
+    // Встречные проезжие части (на земле и поднятые вместе: налегание земли на эстакаду — тот же клин)
+    {
+      const roadsList = edges.flatMap((e, ei) => { const k = mergedKey(ei); return k && (k.endsWith('|r') || k.includes('|g')) ? [ei] : []; });
+      trimCarriageways(ribbons, roadsList, roadsList.map((ei) => {
+        const e = edges[ei], d = travelDir(ways[e.way].tags), l = len(e) || 1;
+        return [(xs[e.b] - xs[e.a]) / l * d, (ys[e.b] - ys[e.a]) / l * d] as [number, number];
+      }), roadsList.map((ei) => ways[edges[ei].way].tags.name), roadsList.map((ei) => edges[ei].way));
+    }
     const byKey = new Map<string, number[]>();
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
     const mergedOut: number[] = [], mergedTris: number[] = [];

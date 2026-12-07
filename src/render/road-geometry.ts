@@ -384,21 +384,34 @@ function assembleNodes(edges: { a: number; b: number; way: number }[], xs: Array
       const p0 = P(a.ei, a.ccw[0]), p1 = P(a.ei, a.ccw[1]), q0 = P(b.ei, b.cw[0]), q1 = P(b.ei, b.cw[1]);
       const lu = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) || 1, lw = Math.hypot(q1[0] - q0[0], q1[1] - q0[1]) || 1;
       const u: [number, number] = [(p1[0] - p0[0]) / lu, (p1[1] - p0[1]) / lu], w: [number, number] = [(q1[0] - q0[0]) / lw, (q1[1] - q0[1]) / lw];
+      // Края почти параллельны (пересекаются далеко): угол несобранной ленты — в угол собранного соседа у узла
+      // (широкая лента, отходящая под острым углом от стыка двух узких, иначе торчала прямым торцом ступенькой)
+      const fallback = gap < Math.PI / 2 ? (a.fixed && !b.fixed ? p0 : b.fixed && !a.fixed ? q0 : undefined) : undefined;
       const c = cross(p0, u, q0, w);
-      if (!c) return undefined;
+      if (!c) return fallback;
       const x: [number, number] = [p0[0] + u[0] * c.s, p0[1] + u[1] * c.s];
       // Не дальше разумного от узла и в пределах обеих лент (короткая лента не выворачивается)
-      if (Math.hypot(x[0] - xs[v], x[1] - ys[v]) > NODE_REACH_HALVES * maxHalf) return undefined;
-      if (c.s > lu * 0.9 || c.t > lw * 0.9) return undefined;
+      if (Math.hypot(x[0] - xs[v], x[1] - ys[v]) > NODE_REACH_HALVES * maxHalf) return fallback;
+      if (c.s > lu * 0.9 || c.t > lw * 0.9) return fallback;
       return x;
     });
     // Обрезка несобранных концов: угол у узла — в точку пересечения (если она есть)
     const set = (ei: number, c: number, p: [number, number]) => { ribbons[ei * 12 + c * 3] = p[0]; ribbons[ei * 12 + c * 3 + 1] = p[1]; };
+    /** Четырёхугольник ленты простой (противоположные стороны не пересекаются). */
+    const simple = (ei: number) => {
+      const q = [0, 1, 2, 3].map((c) => P(ei, c));
+      const o = (p: [number, number], r: [number, number], t: [number, number]) => Math.sign((r[0] - p[0]) * (t[1] - p[1]) - (r[1] - p[1]) * (t[0] - p[0]));
+      const x = (a: [number, number], b: [number, number], c: [number, number], d: [number, number]) => o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+      return !x(q[0], q[1], q[2], q[3]) && !x(q[1], q[2], q[3], q[0]);
+    };
     arms.forEach((a, i) => {
       if (a.fixed) return;
       const left = joint[i], right = joint[(i - 1 + k) % k];
+      const was = [P(a.ei, a.ccw[0]), P(a.ei, a.cw[0])];
       if (left) set(a.ei, a.ccw[0], left);
       if (right) set(a.ei, a.cw[0], right);
+      // Обрезка вывернула ленту (короткий отрезок, далёкая точка) — конец остаётся как был
+      if (!simple(a.ei)) { set(a.ei, a.ccw[0], was[0]); set(a.ei, a.cw[0], was[1]); }
     });
     // Заплатка: концы лент по кругу (правый, левый край каждой)
     const ring: [number, number][] = [];

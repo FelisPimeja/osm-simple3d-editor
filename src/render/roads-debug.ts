@@ -521,7 +521,7 @@ export class RoadsDebug implements RoadsDebugHook {
         const dx = x1 - seg[e], dy = y1 - seg[e + 1], dz = z1 - seg[e + 2], len = Math.hypot(dx, dy, dz);
         if (len > 0) {
           const ux = dx / len, uy = dy / len, uz = dz / len, h = Math.hypot(ux, uy) || 1;
-          const px = -uy / h, py = ux / h, A = 4, W = 1.6;
+          const px = -uy / h, py = ux / h, A = 2, W = 0.7;
           const bx = x1 - ux * A, by = y1 - uy * A, bz = z1 - uz * A;
           hl.add(new THREE.Mesh(geometry(new Float32Array([x1, y1, z1, bx + px * W, by + py * W, bz, bx - px * W, by - py * W, bz])),
             new THREE.MeshBasicMaterial({ color: PICKED, side: THREE.DoubleSide, depthTest: false, depthWrite: false })));

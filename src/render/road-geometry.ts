@@ -1806,15 +1806,25 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   }
 
   /** Смещение к левому краю отрезка в вершине v (по направлению a→b), со стыком, если в v сходятся два отрезка. */
+  /** Отрезки дорог (не рельсы) в вершине — поднятые и на земле вместе: стык моста с дорогой на земле. */
+  const roadAdj: number[][] = Array.from({ length: n }, () => []);
+  edges.forEach((e, ei) => { if (!isRailTags(ways[e.way].tags)) { roadAdj[e.a].push(ei); roadAdj[e.b].push(ei); } });
+  /** Сосед для стыка в вершине: второй поднятый отрезок или, если дорог в вершине ровно две, — отрезок на земле. */
+  const joinOf = (ei: number, v: number): number | undefined => {
+    const ds = drawnAdj[v];
+    if (ds.length === 2) return ds[0] === ei ? ds[1] : ds[0];
+    const rs = roadAdj[v];
+    return ds.length === 1 && rs.length === 2 && rs.includes(ei) ? (rs[0] === ei ? rs[1] : rs[0]) : undefined;
+  };
   const leftAt = (ei: number, v: number): [number, number] => {
     const e = edges[ei];
     const half = vertexWidth[v] / 2;
     const l = len(e) || 1;
     const tx = (xs[e.b] - xs[e.a]) / l, ty = (ys[e.b] - ys[e.a]) / l;
     const nx = -ty, ny = tx;
-    const ds = drawnAdj[v];
-    if (ds.length !== 2) return [nx * half, ny * half];
-    const o = edges[ds[0] === ei ? ds[1] : ds[0]];
+    const oi = joinOf(ei, v);
+    if (oi === undefined) return [nx * half, ny * half];
+    const o = edges[oi];
     const far = other(o, v);
     const ol = len(o) || 1;
     // Направление соседа «насквозь» через v в ту же сторону, что a→b
@@ -2436,6 +2446,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const throughOf = (ei: number, v: number): number | undefined => {
       const ds = fAdj[v];
       if (ds.length === 2) return ds[0] === ei ? ds[1] : ds[0];
+      // Переход на мост: на земле один отрезок, дорог в вершине две — стык с поднятым
+      if (ds.length === 1 && drawnAdj[v].length === 1 && roadAdj[v].length === 2) return drawnAdj[v][0];
       // Развилка полос: торцы ствола и ветвей — поперёк ствола (см. forkCap), без стыка
       if (ds.length < 3 || forkNodes.has(v)) return undefined;
       const out = (ej: number) => { const u = other(edges[ej], v), l = Math.hypot(xs[u] - xs[v], ys[u] - ys[v]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };

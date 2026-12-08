@@ -254,6 +254,8 @@ const PAD_MIN_ANGLE = 8;
 const PAD_THROUGH_ANGLE = 30;
 /** Разгон от края площадки к своему профилю ветки — проверяется на этой длине, м. */
 const PAD_RAMP_M = 200;
+/** Сдвиг высоты, перенесённый со встречного полотна, гаснет вдоль своей линии на столько метров на метр. */
+const PAIR_SHIFT_RATE = 0.04;
 /** …а затем уклон нарастает плавно (дуга) на этой длине, м. */
 const JUNCTION_EASE_M = 16;
 /** Ровный участок подхода у узла, где его лента накрывает ленты других дорог, — не длиннее, м. */
@@ -2786,14 +2788,14 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     // Предел и подъём — полем вдоль своей линии (от вершин с парой расходятся с уклоном дороги), а не по отдельным
     // вершинам: соседние вершины с парой и без неё иначе шли бы через одну вверх-вниз (волны у подножия)
-    const spread = (seed: Float64Array, dir: 1 | -1) => {
+    const spread = (seed: Float64Array, dir: 1 | -1, rate = ROAD_GRADE) => {
       const heap = new MinHeap();
       for (let v = 0; v < n; v++) if (Number.isFinite(seed[v])) heap.push(v, seed[v] * dir);
       while (heap.size) {
         const [v, k] = heap.pop();
         if (k !== seed[v] * dir) continue;
         for (const ei of adj[v]) {
-          const u = other(edges[ei], v), c = seed[v] + dir * ROAD_GRADE * len(edges[ei]);
+          const u = other(edges[ei], v), c = seed[v] + dir * rate * len(edges[ei]);
           if (pinned[u] || padOf[u] >= 0 || c * dir >= seed[u] * dir) continue;
           seed[u] = c; heap.push(u, c * dir);
         }
@@ -2821,9 +2823,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const a = hi[other(edges[adj[v][0]], v)], b = hi[other(edges[adj[v][1]], v)];
       if (Number.isFinite(a) && Number.isFinite(b)) hi[v] = Math.min(hi[v], (a + b) / 2);
     }
-    spread(hi, 1);
+    // Не высоту, а сдвиг вниз — он гаснет вдоль линии (PAIR_SHIFT_RATE на метр): форма своего профиля сохраняется,
+    // без залома там, где вершина с парой опущена, а соседняя без пары нет (конец way/10631090)
+    const shift = new Float64Array(n).fill(Infinity);
+    for (let v = 0; v < n; v++) if (hi[v] < height[v]) shift[v] = hi[v] - height[v];
+    spread(shift, 1, PAIR_SHIFT_RATE);
     const next = Float64Array.from(height);
-    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && hi[v] < next[v]) next[v] = Math.max(hi[v], floor[v], 0);
+    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && shift[v] < 0) next[v] = Math.max(height[v] + shift[v], floor[v], 0);
     // Наоборот: свою ветку площадка опустила, а соседнее полотно за ней не может (ему подниматься к своему мосту) —
     // ветка остаётся вровень с соседом (не выше, чем была до площадки)
     const lo = new Float64Array(n).fill(-Infinity);
@@ -2841,9 +2847,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const a = lo[other(edges[adj[v][0]], v)], b = lo[other(edges[adj[v][1]], v)];
       if (Number.isFinite(a) && Number.isFinite(b)) lo[v] = Math.max(lo[v], Math.min((a + b) / 2, prePad[v]));
     }
-    spread(lo, -1);
-    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && lo[v] > next[v]) next[v] = Math.min(prePad[v], lo[v]);
+    const rise = new Float64Array(n).fill(-Infinity);
+    for (let v = 0; v < n; v++) if (lo[v] > next[v]) rise[v] = lo[v] - next[v];
+    spread(rise, -1, PAIR_SHIFT_RATE);
+    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && rise[v] > 0) next[v] = Math.min(prePad[v], next[v] + rise[v]);
     height.set(next);
+  }
+  // Без одиночных бугров: свободная вершина дороги не выше обеих соседних по пути (подтянутая раньше к параллельному
+  // соседу вершина оставалась бугром, когда соседей потом опустили площадка и встречное полотно — конец way/10631090)
+  for (let it = 0; it < 10; it++) {
+    let flat = false;
+    for (let v = 0; v < n; v++) {
+      if (pinned[v] || padOf[v] >= 0 || adj[v].length !== 2 || adj[v].some((ei) => isRailTags(ways[edges[ei].way].tags))) continue;
+      const a = height[other(edges[adj[v][0]], v)], b = height[other(edges[adj[v][1]], v)], m = Math.max(a, b);
+      if (height[v] > m + 0.02) { height[v] = m; flat = true; }
+    }
+    if (!flat) break;
   }
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);

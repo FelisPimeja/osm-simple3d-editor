@@ -702,10 +702,12 @@ export class RoadsLayer implements CustomLayerInterface {
       this.cellPending.add(job.key);
       const terrain = terrainGrid(job.ways, origin.x, origin.y, m);
       // Сначала — постоянный кэш (IndexedDB): перезагрузка на том же месте не пересобирает; нет — сборка и запись
-      void roadCellStore.get(job.key).then((hit) => hit ?? buildAsync(job.ways, job.obstacles, origin.x, origin.y, m, this.ground, terrain, job.areas, partitionDebug, !!this.debugHook, { key: job.key, box: job.box }).then((d) => {
+      // Ячейка ушла из нужных, пока ждала очереди (карту сдвинули) — не читаем и не считаем: иначе нужные ждут за ней
+      const gone = () => !this.cellPlan?.keys.includes(job.key);
+      void (gone() ? Promise.resolve(undefined) : roadCellStore.get(job.key)).then((hit) => hit ?? (gone() ? undefined : buildAsync(job.ways, job.obstacles, origin.x, origin.y, m, this.ground, terrain, job.areas, partitionDebug, !!this.debugHook, { key: job.key, box: job.box }).then((d) => {
         if (d) roadCellStore.put(job.key, d);
         return d;
-      })).then((data) => {
+      }))).then((data) => {
         this.cellPending.delete(job.key);
         if (data) {
           this.cellStats.built++;

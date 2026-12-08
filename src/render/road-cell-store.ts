@@ -7,6 +7,8 @@ const DB = 'osm-simple3d-road-cells';
 const STORE = 'cells';
 /** Сколько ячеек хранить; при превышении удаляются давно не нужные. */
 const MAX_CELLS = 300;
+/** Как часто обновлять отметку использования ячейки. */
+const TOUCH_MS = 3_600_000;
 
 /**
  * Версия сборки дорог: ячейка, собранная другим кодом, не годится. В проде — номер сборки, в dev — хеш исходников
@@ -56,11 +58,13 @@ class RoadCellStore {
     if (!db) return undefined;
     const rec = await new Promise<CellRecord | undefined>((resolve) => {
       try {
-        const tx = db.transaction(STORE, 'readwrite'), s = tx.objectStore(STORE), req = s.get(`${v}|${key}`);
+        // Чтение — в readonly: readwrite-транзакции идут строго по очереди, и чтения нужных ячеек ждали за записями
+        // (и перезаписями) мегабайтных ненужных
+        const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(`${v}|${key}`);
         req.onsuccess = () => {
           const r = req.result as CellRecord | undefined;
-          // Отметка использования — давно не нужные вытесняются первыми
-          if (r) s.put({ ...r, at: Date.now() });
+          // Отметка использования (давно не нужные вытесняются первыми) — не чаще раза в TOUCH_MS: это перезапись всей ячейки
+          if (r && Date.now() - r.at > TOUCH_MS) { try { db.transaction(STORE, 'readwrite').objectStore(STORE).put({ ...r, at: Date.now() }); } catch { /* нет хранилища */ } }
           resolve(r);
         };
         req.onerror = () => resolve(undefined);
@@ -91,8 +95,9 @@ class RoadCellStore {
       cnt.onsuccess = () => {
         let extra = cnt.result - MAX_CELLS;
         if (extra <= 0) return;
-        const cur = s.index('at').openCursor();
-        cur.onsuccess = () => { const c = cur.result; if (!c || extra-- <= 0) return; c.delete(); c.continue(); };
+        // Курсор по ключам: openCursor читал бы каждую ячейку целиком
+        const cur = s.index('at').openKeyCursor();
+        cur.onsuccess = () => { const c = cur.result; if (!c || extra-- <= 0) return; s.delete(c.primaryKey); c.continue(); };
       };
     } catch { /* нет хранилища */ }
   }

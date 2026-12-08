@@ -31,7 +31,9 @@ self.onmessage = (e: MessageEvent<Job | { wanted: string[] }>) => {
   const job = e.data;
   if (!job.cell) latest = Math.max(latest, job.id);
   const stale = () => (job.cell ? !wanted.has(job.cell.key) : job.id < latest);
-  queue = queue.then(() => (stale() ? self.postMessage({ id: job.id, skipped: true }) : run(job)));
+  // Перед заданием — выход в цикл событий: цепочка промисов идёт микрозадачами, и без этого новый список нужных ячеек
+  // (сообщение — макрозадача) не доходил, пока очередь не опустеет: устаревшие задания считались по ~2 с каждое
+  queue = queue.then(() => new Promise((r) => setTimeout(r, 0))).then(() => (stale() ? self.postMessage({ id: job.id, skipped: true }) : run(job)));
 };
 
 function run(job: Job) {

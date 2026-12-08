@@ -69,6 +69,8 @@ function pushHeightColor(h: number, out: number[]) {
  * Ж/д — двойная линия с постоянным на экране промежутком: широкая линия цвета высоты и поверх узкая цвета фона.
  * Тоннель — пунктир: штрих и промежуток, м. Мост — светло-серая подложка.
  */
+/** Толщина рёбер между гранями объединённых лент, px. */
+const SEAM_PX = 0.5;
 const RAIL_GAP_PX = 2, DASH_M = 2, GAP_M = 1.5;
 /** Точечный штрих (лестницы), м. */
 const DOT_M = 0.25, DOT_GAP_M = 0.3;
@@ -363,8 +365,8 @@ export class RoadsDebug implements RoadsDebugHook {
     this.lazy('merged', () => {
     // Объединённые ленты: заливка и контуры цветом по высоте над землёй (как линии)
     // По видам путей (фильтр видов)
-    const mBy = new Map<RoadLineKind, { tp: number[]; tc: number[]; mp: number[]; mc: number[] }>();
-    const mOf = (k: number) => { const cat = ROAD_LINE_KINDS[k] ?? 'road'; let e = mBy.get(cat); if (!e) mBy.set(cat, e = { tp: [], tc: [], mp: [], mc: [] }); return e; };
+    const mBy = new Map<RoadLineKind, { tp: number[]; tc: number[]; mp: number[]; mc: number[]; sp: number[]; sc: number[] }>();
+    const mOf = (k: number) => { const cat = ROAD_LINE_KINDS[k] ?? 'road'; let e = mBy.get(cat); if (!e) mBy.set(cat, e = { tp: [], tc: [], mp: [], mc: [], sp: [], sc: [] }); return e; };
     const MT = d.mergedTris ?? new Float32Array(0);
     for (let i = 0; i + 13 <= MT.length; i += 13) {
       const e = mOf(MT[i + 12]);
@@ -376,10 +378,18 @@ export class RoadsDebug implements RoadsDebugHook {
       e.mp.push(M[i], M[i + 1], M[i + 2] + MERGED_LIFT, M[i + 3], M[i + 4], M[i + 5] + MERGED_LIFT);
       pushHeightColor(M[i + 6], e.mc); pushHeightColor(M[i + 7], e.mc);
     }
+    // Рёбра между гранями (переломы поверхности) — тонкими линиями
+    const S = d.mergedSeams ?? new Float32Array(0);
+    for (let i = 0; i + 9 <= S.length; i += 9) {
+      const e = mOf(S[i + 8]);
+      e.sp.push(S[i], S[i + 1], S[i + 2] + MERGED_LIFT, S[i + 3], S[i + 4], S[i + 5] + MERGED_LIFT);
+      pushHeightColor(S[i + 6], e.sc); pushHeightColor(S[i + 7], e.sc);
+    }
     const merged = new THREE.Group();
     for (const [cat, e] of mBy) {
       const g = this.kindGroup(merged, cat);
       if (e.tp.length) { const fill = new THREE.Mesh(geometry(new Float32Array(e.tp), new Float32Array(e.tc)), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false })); fill.renderOrder = 12; g.add(fill); }
+      if (e.sp.length) g.add(fatLines(new Float32Array(e.sp), SEAM_PX, new Float32Array(e.sc)));
       if (e.mp.length) g.add(fatLines(new Float32Array(e.mp), 1.5, new Float32Array(e.mc)));
     }
     this.add('merged', merged, 12);

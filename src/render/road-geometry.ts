@@ -833,6 +833,8 @@ export interface RoadDebugData {
   merged: Float32Array;
   /** Заливка объединённых лент: по 13 чисел на треугольник — 3 вершины xyz, их высоты над землёй и вид пути. */
   mergedTris: Float32Array;
+  /** Рёбра между гранями объединённых лент (переломы поверхности): формат как у merged. */
+  mergedSeams?: Float32Array;
   /** Высота пути по bridgeHeights (NaN — на земле) и номер полотна (группы слитых мостов). */
   wayHeight: Float32Array;
   group: Int32Array;
@@ -981,6 +983,11 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
       const c = clipSeg([MS[i], MS[i + 1], MS[i + 2], MS[i + 6]], [MS[i + 3], MS[i + 4], MS[i + 5], MS[i + 7]]);
       if (c) merged.push(c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2], c[0][3], c[1][3], MS[i + 8]);
     }
+    const seams: number[] = [], SS = g.mergedSeams ?? [];
+    for (let i = 0; i + 9 <= SS.length; i += 9) {
+      const c = clipSeg([SS[i], SS[i + 1], SS[i + 2], SS[i + 6]], [SS[i + 3], SS[i + 4], SS[i + 5], SS[i + 7]]);
+      if (c) seams.push(c[0][0], c[0][1], c[0][2], c[1][0], c[1][1], c[1][2], c[0][3], c[1][3], SS[i + 8]);
+    }
     for (let i = 0; i + 13 <= MT.length; i += 13) {
       const poly = clipPoly([0, 1, 2].map((k) => [MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2], MT[i + 9 + k]]));
       for (let k = 1; k + 1 < poly.length; k++) {
@@ -990,7 +997,7 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
         mergedTris.push(MT[i + 12]);
       }
     }
-    return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), merged: Float32Array.from(merged), mergedTris: Float32Array.from(mergedTris), wayHeight: g.wayHeight, group: g.group };
+    return { lines: Float32Array.from(lines), ribbons: Float32Array.from(ribbons), piers: Float32Array.from(piers), merged: Float32Array.from(merged), mergedTris: Float32Array.from(mergedTris), mergedSeams: Float32Array.from(seams), wayHeight: g.wayHeight, group: g.group };
   }
 }
 
@@ -4207,7 +4214,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     });
     const byKey = new Map<string, number[]>();
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
-    const mergedOut: number[] = [], mergedTris: number[] = [];
+    const mergedOut: number[] = [], mergedTris: number[] = [], mergedSeams: number[] = [];
     for (const [k, list] of byKey) {
       const kind = +k.split('|')[0];
       const rings = list.map((ei) => [0, 1, 2, 3].map((c) => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]] as [number, number]));
@@ -4324,6 +4331,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           let tris: number[][];
           try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
           const pts = [outer, ...holes].flat();
+          // Рёбра куска — переломы поверхности (на внешнем контуре совпадают с контуром — он рисуется поверх)
+          for (const r of [outer, ...holes]) r.forEach((p, i) => {
+            const q = r[(i + 1) % r.length], zp = zOn(f, p[0], p[1]), zq = zOn(f, q[0], q[1]);
+            mergedSeams.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
+          });
           for (const t of tris) {
             for (const c of t) mergedTris.push(pts[c][0], pts[c][1], zOn(f, pts[c][0], pts[c][1]));
             for (const c of t) mergedTris.push(hAt(pts[c][0], pts[c][1], zOn(f, pts[c][0], pts[c][1])));
@@ -4345,7 +4357,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     const allLines = new Float32Array(lines.length + shaftLines.length), allRibbons = new Float32Array(ribbons.length + shaftRibbons.length);
     allLines.set(lines); allLines.set(shaftLines, lines.length); allRibbons.set(ribbons); allRibbons.set(shaftRibbons, ribbons.length);
-    dbg = { lines: allLines, ribbons: allRibbons, piers: new Float32Array(dbgPiers), merged: new Float32Array(mergedOut), mergedTris: new Float32Array(mergedTris), wayHeight: Float32Array.from(wayHeight, (h) => h ?? NaN), group: Int32Array.from(group) };
+    dbg = { lines: allLines, ribbons: allRibbons, piers: new Float32Array(dbgPiers), merged: new Float32Array(mergedOut), mergedTris: new Float32Array(mergedTris), mergedSeams: new Float32Array(mergedSeams), wayHeight: Float32Array.from(wayHeight, (h) => h ?? NaN), group: Int32Array.from(group) };
   }
   return {
     debug: dbg,

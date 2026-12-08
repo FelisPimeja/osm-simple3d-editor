@@ -2269,6 +2269,50 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     railSwitchCap = () => { for (let v = 0; v < n; v++) if (lim[v] < Infinity) height[v] = Math.max(-lim[v], Math.min(lim[v], height[v])); };
     railSwitchCap();
+
+    // Пучок параллельных путей одной насыпи — единой плоскостью: каждый путь подходит к земле со своей стрелкой, и
+    // профили соседей расходились на метры (ступени между лентами). Вершина поднятой цепочки опускается до высоты
+    // соседнего параллельного пути поднятой цепочки (по пучку — до наименьшей), но не ниже, чем нужно, чтобы с
+    // уклоном рельсов успеть подняться к закреплённым высотам (мостам) по своим путям
+    const floor = new Float64Array(n).fill(-Infinity);
+    {
+      const heap = new MinHeap(), best = new Float64Array(n).fill(-Infinity);
+      for (let v = 0; v < n; v++) if (pinned[v] && railDeg[v] && height[v] > 0) { best[v] = height[v]; heap.push(v, -height[v]); }
+      while (heap.size) {
+        const [v, k] = heap.pop();
+        if (-k < best[v]) continue;
+        for (const ei of adj[v]) {
+          if (!railE[ei]) continue;
+          const u = other(edges[ei], v), h = best[v] - RAIL_GRADE * len(edges[ei]);
+          if (h <= 0 || h <= best[u]) continue;
+          best[u] = h;
+          heap.push(u, -h);
+        }
+      }
+      floor.set(best);
+    }
+    for (let round = 0; round < 30; round++) {
+      let changed = false;
+      for (let v = 0; v < n; v++) {
+        if (!railDeg[v] || pinned[v] || !raisedChain[v] || height[v] <= 0.05) continue;
+        const own = adj[v].filter((ei) => railE[ei]);
+        const e0 = edges[own[0]], l0 = len(e0) || 1, dx = (xs[e0.b] - xs[e0.a]) / l0, dy = (ys[e0.b] - ys[e0.a]) / l0;
+        const gx = Math.floor(xs[v] / CELL), gy = Math.floor(ys[v] / CELL);
+        let h = height[v];
+        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of grid.get(gk(gx + ax, gy + ay)) ?? []) {
+          const f = edges[fj];
+          if (!railE[fj] || !raisedChain[f.a] || !raisedChain[f.b] || own.some((ei) => edges[ei].way === f.way) || !sameLevel(e0.way, f.way)) continue;
+          const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
+          if (Math.abs(dx * vx + dy * vy) < SIDE_BY_SIDE_COS) continue;
+          const t = (xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy;
+          if (t < 0 || t > lf || Math.abs((xs[v] - xs[f.a]) * -vy + (ys[v] - ys[f.a]) * vx) > RAIL_PARALLEL_M) continue;
+          h = Math.min(h, height[f.a] + (height[f.b] - height[f.a]) * (t / lf));
+        }
+        h = Math.max(h, floor[v]);
+        if (h < height[v] - 1e-3) { height[v] = h; changed = true; }
+      }
+      if (!changed) break;
+    }
   }
   capUnder();
 

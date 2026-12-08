@@ -269,6 +269,9 @@ const FACE_TOL_M = 0.02;
 const FACE_STEP_M = 2;
 /** Заливки и заплатки длиннее (диагональ рамки), м, рисуются целиком, без вычитания лент. */
 const FACE_CUT_MAX_M = 40;
+/** Грани в одной плоскости (один полигон): уклоны расходятся не больше (сумма по осям), высоты углов — не больше, м. */
+const PLANE_GRAD_TOL = 0.004;
+const PLANE_Z_TOL = 0.03;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
 const SIDE_BY_SIDE_MIN_M = 10;
 /**
@@ -4312,36 +4315,87 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         }
       });
       function zAtAll(x: number, y: number) { const f = owner(x, y); return f ? zOn(f, x, y) : 0; }
-      // Куски: грань ленты без граней лент раньше неё (по рамкам), заливка — в её плоскости
-      faces.forEach((f, fi) => {
-        const prior = new Set<number>();
-        const [x0, y0, x1, y1] = f.box;
-        // Заливки, заплатки и закрытые дыры (после лент) — тоже без уже взятых (иначе наложения: заливка заходит на
-        // ленты, они рисуются дважды). Кроме длинных (рамка больше FACE_CUT_MAX_M): узкая дыра между путями тянется на
-        // сотни метров, её треугольники накрывали тысячи граней (вычитание — по 0,1 с на каждый)
-        if (fi < nRib || Math.hypot(x1 - x0, y1 - y0) <= FACE_CUT_MAX_M) for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++)
-          for (const fj of grid.get(gk2(gx, gy)) ?? []) if (fj < fi && !prior.has(fj)) { const b2 = faces[fj].box; if (b2[0] < x1 && b2[2] > x0 && b2[1] < y1 && b2[3] > y0 && convexOverlap(f.ring, faces[fj].ring)) prior.add(fj); }
-        let pieces: [number, number][][][];
-        if (!prior.size) pieces = [[f.ring]];
-        else {
-          try { pieces = polygonDifference([[f.ring]], [...prior].map((fj) => [faces[fj].ring])).map((pol) => pol.map((r) => r.slice(0, -1))); } catch { return; }
+      // Полигоны: соседние грани в одной плоскости (площадка перекрёстка, ровный участок пути) — один многоугольник,
+      // переломы — только между ними. Грань входит в полигон, если лежит в плоскости его первой грани (с допуском):
+      // сравнение с первой, а не с соседней, — на плавном спуске отклонение иначе накапливалось бы по цепочке
+      const cluster = new Int32Array(faces.length).fill(-1);
+      const coplanar = (f: Face, rep: Face) => {
+        if (Math.abs(f.pl[0] - rep.pl[0]) + Math.abs(f.pl[1] - rep.pl[1]) > PLANE_GRAD_TOL) return false;
+        return f.ring.every(([x, y]) => Math.abs(zOn(f, x, y) - zOn(rep, x, y)) <= PLANE_Z_TOL);
+      };
+      const clusters: number[][] = [];
+      // Всё на земле (плоскость z = 0) — один полигон, даже не связанный: иначе сеть на земле распадалась на тысячи
+      // отдельных кусков, у каждого — своё вычитание
+      const flat: number[] = [];
+      faces.forEach((f, fi) => { if (Math.abs(f.pl[0]) + Math.abs(f.pl[1]) <= PLANE_GRAD_TOL && f.ring.every(([x, y]) => Math.abs(zOn(f, x, y)) <= PLANE_Z_TOL)) { cluster[fi] = 0; flat.push(fi); } });
+      if (flat.length) clusters.push(flat);
+      for (let s0 = 0; s0 < faces.length; s0++) {
+        if (cluster[s0] >= 0) continue;
+        const ci = clusters.length, members = [s0], rep = faces[s0];
+        cluster[s0] = ci;
+        for (let k = 0; k < members.length; k++) {
+          const [x0, y0, x1, y1] = faces[members[k]].box;
+          for (let gx = Math.floor((x0 - 0.1) / G); gx <= Math.floor((x1 + 0.1) / G); gx++) for (let gy = Math.floor((y0 - 0.1) / G); gy <= Math.floor((y1 + 0.1) / G); gy++)
+            for (const fj of grid.get(gk2(gx, gy)) ?? []) {
+              if (cluster[fj] >= 0) continue;
+              const b2 = faces[fj].box;
+              if (b2[0] > x1 + 0.1 || b2[2] < x0 - 0.1 || b2[1] > y1 + 0.1 || b2[3] < y0 - 0.1 || !coplanar(faces[fj], rep)) continue;
+              cluster[fj] = ci; members.push(fj);
+            }
         }
-        for (const [outer, ...holes] of pieces) {
+        clusters.push(members);
+      }
+      type Pol = { outer: [number, number][]; holes: [number, number][][] };
+      const toPols = (ps: [number, number][][][]): Pol[] => ps.map((pol) => ({ outer: pol[0].slice(0, -1), holes: pol.slice(1).map((r) => r.slice(0, -1)) }));
+      /** Залить полигоны в плоскости rep; их рёбра — переломы (на внешнем контуре совпадают с ним — он поверх). */
+      const emit = (cp: Pol[], rep: Face) => {
+        for (const { outer, holes } of cp) {
           if (outer.length < 3) continue;
+          for (const r of [outer, ...holes]) r.forEach((p, i) => {
+            const q = r[(i + 1) % r.length], zp = zOn(rep, p[0], p[1]), zq = zOn(rep, q[0], q[1]);
+            mergedSeams.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
+          });
           let tris: number[][];
           try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
           const pts = [outer, ...holes].flat();
-          // Рёбра куска — переломы поверхности (на внешнем контуре совпадают с контуром — он рисуется поверх)
-          for (const r of [outer, ...holes]) r.forEach((p, i) => {
-            const q = r[(i + 1) % r.length], zp = zOn(f, p[0], p[1]), zq = zOn(f, q[0], q[1]);
-            mergedSeams.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
-          });
           for (const t of tris) {
-            for (const c of t) mergedTris.push(pts[c][0], pts[c][1], zOn(f, pts[c][0], pts[c][1]));
-            for (const c of t) mergedTris.push(hAt(pts[c][0], pts[c][1], zOn(f, pts[c][0], pts[c][1])));
+            for (const c of t) mergedTris.push(pts[c][0], pts[c][1], zOn(rep, pts[c][0], pts[c][1]));
+            for (const c of t) mergedTris.push(hAt(pts[c][0], pts[c][1], zOn(rep, pts[c][0], pts[c][1])));
             mergedTris.push(kind);
           }
         }
+      };
+      // Самый большой полигон ключа (обычно всё на земле: тысячи граней) — объединение всего ключа без граней остальных
+      // полигонов (второе объединение тех же тысяч граней стоило бы столько же, сколько первое); он уступает всем
+      let big = 0;
+      clusters.forEach((m, ci) => { if (m.length > clusters[big].length) big = ci; });
+      const inBig = new Uint8Array(faces.length);
+      for (const fi of clusters[big] ?? []) inBig[fi] = 1;
+      clusters.forEach((members, ci) => {
+        const rep = faces[members[0]];
+        try {
+          if (ci === big) {
+            const others = faces.filter((_, fi) => !inBig[fi]).map((f) => [f.ring]);
+            emit(others.length ? toPols(polygonDifference(pols.map((pl) => [pl.outer, ...pl.holes]), others)) : pols, rep);
+            return;
+          }
+          // Остальные — объединение граней без граней прежних полигонов, что на них налегают (кроме самого большого: он
+          // уже уступил). Длинные заливки (закрытые дыры между путями) — без вычитания
+          const prior: [number, number][][][] = [], seen = new Set<number>();
+          for (const fi of members) {
+            const f = faces[fi], [x0, y0, x1, y1] = f.box;
+            if (fi >= nRib && Math.hypot(x1 - x0, y1 - y0) > FACE_CUT_MAX_M) continue;
+            for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++)
+              for (const fj of grid.get(gk2(gx, gy)) ?? []) {
+                if (cluster[fj] >= ci || inBig[fj] || seen.has(fj)) continue;
+                const b2 = faces[fj].box;
+                if (b2[0] < x1 && b2[2] > x0 && b2[1] < y1 && b2[3] > y0 && convexOverlap(f.ring, faces[fj].ring)) { seen.add(fj); prior.push([faces[fj].ring]); }
+              }
+          }
+          let cp: Pol[] = members.length === 1 ? [{ outer: rep.ring, holes: [] }] : unionRings(members.map((fi) => faces[fi].ring));
+          if (prior.length) cp = toPols(polygonDifference(cp.map((pl) => [pl.outer, ...pl.holes]), prior));
+          emit(cp, rep);
+        } catch { /* полигон пропущен */ }
       });
     }
     // Шахты лифтов — вертикальные рёбра между вершинами уровней (по высоте, соседние)

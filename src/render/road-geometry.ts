@@ -665,7 +665,7 @@ function travelDir(tags: Record<string, string>): number {
  * отрезков разных путей (с одинаковым названием, если оба названы) — четырёхугольник между их обращёнными друг к
  * другу краями, если зазор не шире MEDIAN_MAX_M. Ленты — по 4 угла (лево-a, лево-b, право-b, право-a).
  */
-export function medianFills(rib: [number, number][][], dirs: [number, number][], names: (string | undefined)[], ways: number[]): [number, number][][] {
+export function medianFills(rib: [number, number][][], dirs: [number, number][], names: (string | undefined)[], ways: number[], anyDir = false): [number, number][][] {
   const G = 32, grid = new Map<string, number[]>(), out: [number, number][][] = [];
   const cos = Math.cos(MEDIAN_MAX_ANGLE * Math.PI / 180);
   rib.forEach((r, i) => {
@@ -684,10 +684,10 @@ export function medianFills(rib: [number, number][][], dirs: [number, number][],
     // Обе стороны: край i на край j и край j на край i (на изгибах одна проекция оставляет непокрытые клинья)
     if (i === j || ways[i] === ways[j] || seen.has(`${i},${j}`)) continue;
     seen.add(`${i},${j}`);
-    if (names[i] && names[j] && names[i] !== names[j]) continue;
+    if (!anyDir && names[i] && names[j] && names[i] !== names[j]) continue;
     const [dix, diy] = dirs[i], [djx, djy] = dirs[j];
-    // Встречные: движение навстречу, почти параллельно
-    if (dix * djx + diy * djy > -cos) continue;
+    // Встречные: движение навстречу, почти параллельно (полотно моста — попутные: съезд, сходящийся с основной)
+    if (anyDir ? dix * djx + diy * djy < cos : dix * djx + diy * djy > -cos) continue;
     const ri = rib[i], rj = rib[j];
     // Обращённые друг к другу края: ближайшие по серединам
     let best = Infinity, si: [number, number][] = [], sj: [number, number][] = [];
@@ -4099,10 +4099,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const kind = +k.split('|')[0];
       const rings = list.map((ei) => [0, 1, 2, 3].map((c) => [ribbons[ei * 12 + c * 3], ribbons[ei * 12 + c * 3 + 1]] as [number, number]));
       // Параллельные проезжие части одной улицы — единым профилем: узкая разделительная полоса заливается
-      const fills = k.endsWith('|r') ? medianFills(rings, list.map((ei) => {
+      // Полотно одного моста (ключ |g) — тоже: съезд, сходящийся с основной проезжей частью, оставлял клин-щель между
+      // лентами (way/462817531 у way/462817528); там — попутные односторонние почти параллельные, без условия названия
+      const deck = /\|g\d+$/.test(k);
+      const fills = k.endsWith('|r') || deck ? medianFills(rings, list.map((ei) => {
         const e = edges[ei], d = travelDir(ways[e.way].tags), l = len(e) || 1;
         return [(xs[e.b] - xs[e.a]) / l * d, (ys[e.b] - ys[e.a]) / l * d] as [number, number];
-      }), list.map((ei) => ways[edges[ei].way].tags.name), list.map((ei) => edges[ei].way)) : [];
+      }), list.map((ei) => ways[edges[ei].way].tags.name), list.map((ei) => edges[ei].way), deck) : [];
       let pols: ReturnType<typeof unionRings>;
       const extra = [...fills, ...(nodePatches.get(k) ?? [])];
       try { pols = unionRings(extra.length ? [...rings, ...extra] : rings); } catch { continue; }

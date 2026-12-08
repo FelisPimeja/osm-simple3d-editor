@@ -4590,6 +4590,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const nz = ux * vy - uy * vx;
         if (Math.abs(nz) < 1e-6) return undefined;
         const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz;
+        // Почти отрезок в плане с разной высотой углов — вырожденная грань: её плоскость почти отвесна, и кусок полигона
+        // в ней вставал стенкой (угол съезда way/126463240, прижатый к краю сквозной ленты)
+        if (Math.hypot(nx, ny) > 2 * Math.abs(nz)) return undefined;
         return [-nx / nz, -ny / nz, a[2] + (nx * a[0] + ny * a[1]) / nz];
       };
       const addFace = (p: number[][]) => {

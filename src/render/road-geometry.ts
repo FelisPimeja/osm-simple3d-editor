@@ -252,8 +252,12 @@ const MERGE_ANGLE = 30;
 const MERGE_M = 40;
 /** Щель между лентами полотна моста заливается, только если их высоты расходятся не больше, м. */
 const MEDIAN_MAX_DZ_M = 0.3;
-/** Треугольник заливки слитых лент ниже этого (высота к длинной стороне, м) — вырожденный, не рисуется. */
-const MERGED_SLIVER_M = 0.05;
+/** Грань ленты плоская, если четвёртый угол отходит от плоскости трёх не больше, м (иначе — два треугольника). */
+const FACE_FLAT_M = 0.01;
+/** Точка на границе грани (допуск принадлежности), м. */
+const FACE_TOL_M = 0.02;
+/** Шаг точек контура слитых лент (высота каждой — в плоскости её грани), м. */
+const FACE_STEP_M = 2;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
 const SIDE_BY_SIDE_MIN_M = 10;
 /**
@@ -4116,53 +4120,111 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       try { pols = unionRings(extra.length ? [...rings, ...extra] : rings); } catch { continue; }
       // Заливки соседних отрезков у изломов края оставляют щёлки — мелкие дыры внутри полосы закрываются
       // Тонкие щели (ширина 2·площадь/периметр) — тоже: вырожденная дыра вдоль стыка заливки с лентой ломает
-      // триангуляцию (пропадали целые треугольники)
+      // триангуляцию (пропадали целые треугольники). Закрытые дыры — заливаются (ниже, как заплатки)
+      const closed: [number, number][][] = [];
       for (const pl of pols) pl.holes = pl.holes.filter((h) => {
         let a = 0, per = 0;
         h.forEach((p, i) => { const q = h[(i + 1) % h.length]; a += p[0] * q[1] - q[0] * p[1]; per += Math.hypot(q[0] - p[0], q[1] - p[1]); });
         a = Math.abs(a) / 2;
-        return (!extra.length || a >= MEDIAN_HOLE_M2) && 2 * a / (per || 1) >= HOLE_MIN_WIDTH_M;
+        const keep = (!extra.length || a >= MEDIAN_HOLE_M2) && 2 * a / (per || 1) >= HOLE_MIN_WIDTH_M;
+        if (!keep) closed.push(h);
+        return keep;
       });
-      const G = 16, grid = new Map<number, number[]>(), gk2 = (gx: number, gy: number) => gx * 1_000_003 + gy;
-      list.forEach((ei, li) => {
-        const r = rings[li], x0 = Math.floor(Math.min(...r.map((p) => p[0])) / G), x1 = Math.floor(Math.max(...r.map((p) => p[0])) / G);
-        const y0 = Math.floor(Math.min(...r.map((p) => p[1])) / G), y1 = Math.floor(Math.max(...r.map((p) => p[1])) / G);
-        for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const kk = gk2(gx, gy), l = grid.get(kk); if (l) l.push(ei); else grid.set(kk, [ei]); }
-      });
-      const zAt = (x: number, y: number) => {
-        let best = Infinity, z = 0;
-        for (const ei of grid.get(gk2(Math.floor(x / G), Math.floor(y / G))) ?? list) {
-          const R = (c: number, j: number) => ribbons[ei * 12 + c * 3 + j];
-          const ax = (R(0, 0) + R(3, 0)) / 2, ay = (R(0, 1) + R(3, 1)) / 2, bx = (R(1, 0) + R(2, 0)) / 2, by = (R(1, 1) + R(2, 1)) / 2;
-          const dx = bx - ax, dy = by - ay, l2 = dx * dx + dy * dy, t = l2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / l2)) : 0;
-          const d = Math.hypot(x - ax - t * dx, y - ay - t * dy);
-          if (d < best) { best = d; z = R(0, 2) + (R(1, 2) - R(0, 2)) * t; }
-        }
-        return z;
+      // --- Плоские грани: лента — плоский четырёхугольник (или два треугольника, если её углы не в одной плоскости:
+      // срезанные под углом концы на уклоне), заливки, заплатки узлов и закрытые дыры — плоские треугольники. Переломы
+      // поверхности — только по рёбрам между гранями. Слитый многоугольник режется на куски по граням (кусок — грань
+      // без уже взятых раньше), каждый кусок заливается точно в плоскости своей грани
+      type Face = { ring: [number, number][]; pl: [number, number, number]; box: [number, number, number, number] };
+      const faces: Face[] = [];
+      const plane = (p: number[][]): [number, number, number] | undefined => {
+        const [a, b, c] = p, ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+        const nz = ux * vy - uy * vx;
+        if (Math.abs(nz) < 1e-6) return undefined;
+        const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz;
+        return [-nx / nz, -ny / nz, a[2] + (nx * a[0] + ny * a[1]) / nz];
       };
+      const addFace = (p: number[][]) => {
+        const pl = plane(p);
+        if (!pl) return;
+        const ring = p.map((q) => [q[0], q[1]] as [number, number]);
+        faces.push({ ring, pl, box: [Math.min(...ring.map((q) => q[0])), Math.min(...ring.map((q) => q[1])), Math.max(...ring.map((q) => q[0])), Math.max(...ring.map((q) => q[1]))] });
+      };
+      for (const ei of list) {
+        const c = [0, 1, 2, 3].map((k) => [ribbons[ei * 12 + k * 3], ribbons[ei * 12 + k * 3 + 1], ribbons[ei * 12 + k * 3 + 2]]);
+        const pl = plane(c);
+        if (pl && Math.abs(pl[0] * c[3][0] + pl[1] * c[3][1] + pl[2] - c[3][2]) <= FACE_FLAT_M) addFace(c);
+        else { addFace([c[0], c[1], c[2]]); addFace([c[0], c[2], c[3]]); }
+      }
+      const nRib = faces.length;
+      const G = 16, grid = new Map<number, number[]>(), gk2 = (gx: number, gy: number) => gx * 1_000_003 + gy;
+      const toGrid = (fi: number) => {
+        const [x0, y0, x1, y1] = faces[fi].box;
+        for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++) { const kk = gk2(gx, gy), l = grid.get(kk); if (l) l.push(fi); else grid.set(kk, [fi]); }
+      };
+      for (let fi = 0; fi < nRib; fi++) toGrid(fi);
+      const zOn = (f: Face, x: number, y: number) => f.pl[0] * x + f.pl[1] * y + f.pl[2];
+      /** Грань, которой принадлежит точка: первая содержащая её (с допуском), иначе ближайшая. */
+      const owner = (x: number, y: number, upto = faces.length): Face | undefined => {
+        let best: Face | undefined, bd = Infinity;
+        for (const fi of grid.get(gk2(Math.floor(x / G), Math.floor(y / G))) ?? []) {
+          if (fi >= upto) continue;
+          const r = faces[fi].ring;
+          let inside = false, d = Infinity;
+          for (let i = 0, j = r.length - 1; i < r.length; j = i++) {
+            const [ax, ay] = r[i], [bx, by] = r[j];
+            if ((ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) inside = !inside;
+            d = Math.min(d, segDist([x, y], r[i], r[j]));
+          }
+          if (inside || d <= FACE_TOL_M) return faces[fi];
+          if (d < bd) { bd = d; best = faces[fi]; }
+        }
+        return best;
+      };
+      const zAt = (x: number, y: number) => { const f = owner(x, y, nRib); return f ? zOn(f, x, y) : 0; };
+      // Заливки, заплатки, закрытые дыры — треугольниками, высоты вершин — с граней лент
+      for (const ring of [...extra, ...closed]) {
+        let tris: number[][];
+        try { tris = ShapeUtils.triangulateShape(ring.map(([x, y]) => new Vector2(x, y)), []); } catch { continue; }
+        for (const t of tris) { const fi = faces.length; addFace(t.map((c) => [ring[c][0], ring[c][1], zAt(ring[c][0], ring[c][1])])); if (faces.length > fi) toGrid(fi); }
+      }
       /** Над землёй у точки с отметкой z: над рельефом (с ним) или над нулём. */
       const hAt = (x: number, y: number, z: number) => z - (terrain ? terrainAt(terrain, x, y) : 0);
-      for (const { outer, holes } of pols) {
-        for (const ring of [outer, ...holes]) ring.forEach((p, i) => {
-          const q = ring[(i + 1) % ring.length], zp = zAt(p[0], p[1]), zq = zAt(q[0], q[1]);
-          mergedOut.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
-        });
-        let tris: number[][];
-        try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
-        const pts = [outer, ...holes].flat();
-        for (const t of tris) {
-          // Вырожденный треугольник (вершины контура почти на одной прямой в плане) — без площади, но с разной высотой
-          // вершин: в 3D — вертикальная стенка вдоль края спускающейся ленты. Его не рисуем (высота треугольника < 5 см)
-          const [p0, p1, p2] = t.map((c) => pts[c]);
-          const a2 = Math.abs((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]));
-          const lmax = Math.max(Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), Math.hypot(p2[0] - p1[0], p2[1] - p1[1]), Math.hypot(p0[0] - p2[0], p0[1] - p2[1]));
-          if (a2 < MERGED_SLIVER_M * lmax) continue;
-          const zs = t.map((c) => zAt(pts[c][0], pts[c][1]));
-          t.forEach((c, k) => mergedTris.push(pts[c][0], pts[c][1], zs[k]));
-          t.forEach((c, k) => mergedTris.push(hAt(pts[c][0], pts[c][1], zs[k])));
-          mergedTris.push(kind);
+      // Контур: ребро — кусками не длиннее FACE_STEP_M, высота каждой точки — в плоскости её грани
+      for (const { outer, holes } of pols) for (const ring of [outer, ...holes]) ring.forEach((p, i) => {
+        const q = ring[(i + 1) % ring.length], m = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / FACE_STEP_M));
+        let px = p[0], py = p[1], pz = zAtAll(px, py);
+        for (let j = 1; j <= m; j++) {
+          const x = p[0] + (q[0] - p[0]) * j / m, y = p[1] + (q[1] - p[1]) * j / m, z = zAtAll(x, y);
+          mergedOut.push(px, py, pz, x, y, z, hAt(px, py, pz), hAt(x, y, z), kind);
+          px = x; py = y; pz = z;
         }
-      }
+      });
+      function zAtAll(x: number, y: number) { const f = owner(x, y); return f ? zOn(f, x, y) : 0; }
+      // Куски: грань ленты без граней лент раньше неё (по рамкам), заливка — в её плоскости
+      faces.forEach((f, fi) => {
+        const prior = new Set<number>();
+        const [x0, y0, x1, y1] = f.box;
+        // Заливки, заплатки и закрытые дыры (после лент) — целиком, без вычитания: узкая дыра между путями тянется на
+        // сотни метров, её треугольники накрывали тысячи граней (вычитание — по 0,1 с на каждый)
+        if (fi < nRib) for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++)
+          for (const fj of grid.get(gk2(gx, gy)) ?? []) if (fj < fi) { const b2 = faces[fj].box; if (b2[0] < x1 && b2[2] > x0 && b2[1] < y1 && b2[3] > y0) prior.add(fj); }
+        let pieces: [number, number][][][];
+        if (!prior.size) pieces = [[f.ring]];
+        else {
+          try { pieces = polygonDifference([[f.ring]], [...prior].map((fj) => [faces[fj].ring])).map((pol) => pol.map((r) => r.slice(0, -1))); } catch { return; }
+        }
+        for (const [outer, ...holes] of pieces) {
+          if (outer.length < 3) continue;
+          let tris: number[][];
+          try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
+          const pts = [outer, ...holes].flat();
+          for (const t of tris) {
+            for (const c of t) mergedTris.push(pts[c][0], pts[c][1], zOn(f, pts[c][0], pts[c][1]));
+            for (const c of t) mergedTris.push(hAt(pts[c][0], pts[c][1], zOn(f, pts[c][0], pts[c][1])));
+            mergedTris.push(kind);
+          }
+        }
+      });
     }
     // Шахты лифтов — вертикальные рёбра между вершинами уровней (по высоте, соседние)
     const shaftLines: number[] = [], shaftRibbons: number[] = [];

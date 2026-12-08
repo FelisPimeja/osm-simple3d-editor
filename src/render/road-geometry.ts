@@ -2123,6 +2123,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   }
   junctionCap?.();
 
+  /** Подъём пути от стрелки на земле — после выравнивания путей и ещё раз после последнего сглаживания. */
+  let railSwitchCap: (() => void) | undefined;
   // --- Железная дорога между близкими мостами не ныряет на землю: перегон между двумя поднятыми точками (не дальше
   // RAIL_FILL_MAX_M) поднимается до прямой между ними. Горб моста без пересечений тут не остановка — он тоже на прямой
   {
@@ -2219,6 +2221,51 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     fillChains();
     for (let round = 0; round < 3; round++) { liftJunctions(); matchParallel(); fillChains(); }
+
+    // Путь, уходящий со стрелки на земле к насыпи (подтянутый к высоте параллельного соседа), у стрелки на земле:
+    // ровно — пока его лента накрывает ленты остальных путей стрелки (полуширины / синус угла, до APPROACH_FLAT_MAX_M),
+    // дальше — с уклоном рельсов. Иначе он взлетает прямо из стрелки. Только если закреплённые высоты достижимы
+    const railLim = (d: number) => {
+      const x = Math.max(0, d - JUNCTION_FLAT_M);
+      return RAIL_GRADE * (x < JUNCTION_EASE_M ? (x * x) / (2 * JUNCTION_EASE_M) : x - JUNCTION_EASE_M / 2);
+    };
+    const lim = new Float64Array(n).fill(Infinity);
+    for (let v = 0; v < n; v++) {
+      if (!railJunction[v] || pinned[v]) continue;
+      const own = adj[v].filter((ei) => railE[ei]);
+      // Стрелка на земле: хотя бы два её пути у неё на земле (саму стрелку могла приподнять liftJunctions)
+      if (own.filter((ei) => Math.abs(height[other(edges[ei], v)]) <= 0.05).length < 2) continue;
+      lim[v] = 0;
+      const dir = (ei: number) => { const u = other(edges[ei], v), l = len(edges[ei]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };
+      for (const ei of own) {
+        const u0 = other(edges[ei], v);
+        if (Math.abs(height[u0]) <= 0.05) continue;
+        const [ax, ay] = dir(ei), ha = roadWidth(ways[edges[ei].way].tags) / 2;
+        let D = 0;
+        for (const ej of own) {
+          if (ej === ei) continue;
+          const [ox, oy] = dir(ej), sn = Math.abs(ax * oy - ay * ox), cs = Math.abs(ax * ox + ay * oy);
+          if (sn < Math.sin(2 * Math.PI / 180)) continue;
+          D = Math.max(D, (roadWidth(ways[edges[ej].way].tags) / 2 + ha * cs) / sn);
+        }
+        const shift = Math.max(0, Math.min(D, APPROACH_FLAT_MAX_M) - JUNCTION_FLAT_M);
+        const chain: [number, number][] = [];
+        let cur = ei, at = v, d = 0, ok = true;
+        while (d < 400) {
+          const w = other(edges[cur], at);
+          d += len(edges[cur]);
+          if (pinned[w]) { if (Math.abs(height[w]) > railLim(d - shift) + 0.05) ok = false; break; }
+          chain.push([w, d]);
+          if (railDeg[w] !== 2) break;
+          const next = adj[w].find((ej) => ej !== cur && railE[ej]);
+          if (next === undefined) break;
+          cur = next; at = w;
+        }
+        if (ok) for (const [w, dd] of chain) lim[w] = Math.min(lim[w], railLim(dd - shift));
+      }
+    }
+    railSwitchCap = () => { for (let v = 0; v < n; v++) if (lim[v] < Infinity) height[v] = Math.max(-lim[v], Math.min(lim[v], height[v])); };
+    railSwitchCap();
   }
   capUnder();
 
@@ -2376,6 +2423,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Какие отрезки рисуем: неплоские пути целиком, подходы — пока они над (под) землёй
   // Ровный выход к наземному перекрёстку — после всех сглаживаний
   junctionCap?.();
+  railSwitchCap?.();
   mergeLevel?.();
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);

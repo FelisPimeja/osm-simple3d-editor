@@ -250,6 +250,8 @@ const APPROACH_FLAT_MAX_M = 40;
 /** Слияние веток: угол между ними не больше, °; участок вровень с основной (и столько же — переход), м. */
 const MERGE_ANGLE = 30;
 const MERGE_M = 40;
+/** Щель между лентами полотна моста заливается, только если их высоты расходятся не больше, м. */
+const MEDIAN_MAX_DZ_M = 0.3;
 /** Треугольник заливки слитых лент ниже этого (высота к длинной стороне, м) — вырожденный, не рисуется. */
 const MERGED_SLIVER_M = 0.05;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
@@ -665,7 +667,7 @@ function travelDir(tags: Record<string, string>): number {
  * отрезков разных путей (с одинаковым названием, если оба названы) — четырёхугольник между их обращёнными друг к
  * другу краями, если зазор не шире MEDIAN_MAX_M. Ленты — по 4 угла (лево-a, лево-b, право-b, право-a).
  */
-export function medianFills(rib: [number, number][][], dirs: [number, number][], names: (string | undefined)[], ways: number[], anyDir = false): [number, number][][] {
+export function medianFills(rib: [number, number][][], dirs: [number, number][], names: (string | undefined)[], ways: number[], anyDir = false, zs?: number[]): [number, number][][] {
   const G = 32, grid = new Map<string, number[]>(), out: [number, number][][] = [];
   const cos = Math.cos(MEDIAN_MAX_ANGLE * Math.PI / 180);
   rib.forEach((r, i) => {
@@ -685,6 +687,8 @@ export function medianFills(rib: [number, number][][], dirs: [number, number][],
     if (i === j || ways[i] === ways[j] || seen.has(`${i},${j}`)) continue;
     seen.add(`${i},${j}`);
     if (!anyDir && names[i] && names[j] && names[i] !== names[j]) continue;
+    // Ленты на разной высоте (съезд уже спускается с полотна) — не одно полотно: щель между ними не заливаем
+    if (zs && Math.abs(zs[i] - zs[j]) > MEDIAN_MAX_DZ_M) continue;
     const [dix, diy] = dirs[i], [djx, djy] = dirs[j];
     // Встречные: движение навстречу, почти параллельно (полотно моста — попутные: съезд, сходящийся с основной)
     if (anyDir ? dix * djx + diy * djy < cos : dix * djx + diy * djy > -cos) continue;
@@ -4105,7 +4109,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const fills = k.endsWith('|r') || deck ? medianFills(rings, list.map((ei) => {
         const e = edges[ei], d = travelDir(ways[e.way].tags), l = len(e) || 1;
         return [(xs[e.b] - xs[e.a]) / l * d, (ys[e.b] - ys[e.a]) / l * d] as [number, number];
-      }), list.map((ei) => ways[edges[ei].way].tags.name), list.map((ei) => edges[ei].way), deck) : [];
+      }), list.map((ei) => ways[edges[ei].way].tags.name), list.map((ei) => edges[ei].way), deck,
+        deck ? list.map((ei) => (ribbons[ei * 12 + 2] + ribbons[ei * 12 + 5] + ribbons[ei * 12 + 8] + ribbons[ei * 12 + 11]) / 4) : undefined) : [];
       let pols: ReturnType<typeof unionRings>;
       const extra = [...fills, ...(nodePatches.get(k) ?? [])];
       try { pols = unionRings(extra.length ? [...rings, ...extra] : rings); } catch { continue; }

@@ -258,6 +258,8 @@ const FACE_FLAT_M = 0.01;
 const FACE_TOL_M = 0.02;
 /** Шаг точек контура слитых лент (высота каждой — в плоскости её грани), м. */
 const FACE_STEP_M = 2;
+/** Заливки и заплатки длиннее (диагональ рамки), м, рисуются целиком, без вычитания лент. */
+const FACE_CUT_MAX_M = 40;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
 const SIDE_BY_SIDE_MIN_M = 10;
 /**
@@ -4204,10 +4206,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       faces.forEach((f, fi) => {
         const prior = new Set<number>();
         const [x0, y0, x1, y1] = f.box;
-        // Заливки, заплатки и закрытые дыры (после лент) — целиком, без вычитания: узкая дыра между путями тянется на
+        // Заливки, заплатки и закрытые дыры (после лент) — тоже без уже взятых (иначе наложения: заливка заходит на
+        // ленты, они рисуются дважды). Кроме длинных (рамка больше FACE_CUT_MAX_M): узкая дыра между путями тянется на
         // сотни метров, её треугольники накрывали тысячи граней (вычитание — по 0,1 с на каждый)
-        if (fi < nRib) for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++)
-          for (const fj of grid.get(gk2(gx, gy)) ?? []) if (fj < fi) { const b2 = faces[fj].box; if (b2[0] < x1 && b2[2] > x0 && b2[1] < y1 && b2[3] > y0) prior.add(fj); }
+        if (fi < nRib || Math.hypot(x1 - x0, y1 - y0) <= FACE_CUT_MAX_M) for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++)
+          for (const fj of grid.get(gk2(gx, gy)) ?? []) if (fj < fi && !prior.has(fj)) { const b2 = faces[fj].box; if (b2[0] < x1 && b2[2] > x0 && b2[1] < y1 && b2[3] > y0 && convexOverlap(f.ring, faces[fj].ring)) prior.add(fj); }
         let pieces: [number, number][][][];
         if (!prior.size) pieces = [[f.ring]];
         else {
@@ -4252,6 +4255,19 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     ways: usedWays.size,
     cuts,
   };
+}
+
+/** Выпуклые многоугольники перекрываются (не только касаются: зазор по разделяющей оси до 1 мм — не перекрытие). */
+function convexOverlap(p: [number, number][], q: [number, number][]): boolean {
+  for (const r of [p, q]) for (let i = 0; i < r.length; i++) {
+    const [ax, ay] = r[i], [bx, by] = r[(i + 1) % r.length], nx = ay - by, ny = bx - ax, l = Math.hypot(nx, ny);
+    if (l < 1e-9) continue;
+    let p0 = Infinity, p1 = -Infinity, q0 = Infinity, q1 = -Infinity;
+    for (const [x, y] of p) { const d = (x * nx + y * ny) / l; p0 = Math.min(p0, d); p1 = Math.max(p1, d); }
+    for (const [x, y] of q) { const d = (x * nx + y * ny) / l; q0 = Math.min(q0, d); q1 = Math.max(q1, d); }
+    if (p1 <= q0 + 1e-3 || q1 <= p0 + 1e-3) return false;
+  }
+  return true;
 }
 
 /** Расстояние от точки до отрезка. */

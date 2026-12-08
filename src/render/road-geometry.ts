@@ -2668,14 +2668,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         padOf[v] = pi;
         walks.forEach((wk, i) => {
           let D = armD[i];
-          // Закреплённая высота на ветке, к которой не успеть от края площадки, — площадка на ветке короче
-          for (const { w, d } of wk) if (pinned[w]) {
-            const dz = Math.abs(height[w] - zOf(pad, xs[w], ys[w]));
-            if (dz > 0.05) D = Math.min(D, Math.max(0, d - dz / grade));
+          // Упор на ветке — закреплённая высота (мост) или другой узел (три и больше отрезков): его высоту площадка не
+          // трогает. Не успеть к нему от края площадки — площадка на ветке короче; не успеть и от самого узла — ветка
+          // остаётся своим профилем (иначе узел у соседнего перекрёстка проваливался к площадке на земле, ТТК у
+          // way/301160868 и way/11651355 — с 5 м до 1.6 м, а у моста way/23581490 — стенка 2 м)
+          const stop = wk.findIndex(({ w }) => pinned[w] || adj[w].length > 2);
+          if (stop >= 0) {
+            const { w, d } = wk[stop], dz = Math.abs(height[w] - zOf(pad, xs[w], ys[w]));
+            if (dz > 0.05) D = Math.min(D, d - dz / grade);
+            if (D < 0) return;
           }
           let edgeZ = pad.h;
-          for (const { w, d } of wk) {
-            if (pinned[w]) break;
+          for (let k = 0; k < wk.length; k++) {
+            const { w, d } = wk[k];
+            if (k === stop) break;
             if (d <= D) { height[w] = zOf(pad, xs[w], ys[w]); edgeZ = height[w]; padOf[w] = pi; continue; }
             const lim = grade * (d - D);
             const h = Math.max(edgeZ - lim, Math.min(edgeZ + lim, height[w]));

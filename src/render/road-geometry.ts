@@ -243,6 +243,15 @@ const ROAD_MAX_GRADE = 0.1;
 const BRIDGE_SHARE_M = 20;
 /** У такого перекрёстка подход последние метры идёт ровно (к стыку — по прямой, без перелома)… */
 const JUNCTION_FLAT_M = 8;
+/** Площадка стыка: зона ветки — пока её лента перекрывает соседние (полуширины / синус) + запас, м; не длиннее, м. */
+const PAD_MARGIN_M = 4;
+const PAD_MAX_M = 60;
+/** Угол между ветками для расчёта зоны — не меньше, ° (почти параллельные иначе дали бы бесконечную зону). */
+const PAD_MIN_ANGLE = 8;
+/** Сквозной путь площадки: пара веток расходится не меньше чем на 180° − этот угол. */
+const PAD_THROUGH_ANGLE = 30;
+/** Разгон от края площадки к своему профилю ветки — проверяется на этой длине, м. */
+const PAD_RAMP_M = 200;
 /** …а затем уклон нарастает плавно (дуга) на этой длине, м. */
 const JUNCTION_EASE_M = 16;
 /** Ровный участок подхода у узла, где его лента накрывает ленты других дорог, — не длиннее, м. */
@@ -2567,6 +2576,91 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   junctionCap?.();
   railSwitchCap?.();
   mergeLevel?.();
+
+  // --- Площадки стыков: в узле, где сходятся три и больше пути (дороги с дорогами, рельсы с рельсами), все ветки на
+  // длине, где их ленты перекрывают ленты соседних веток (полуширины / синус угла, + запас), лежат в одной плоскости.
+  // Плоскость — через узел, с уклоном сквозного пути (пара веток почти по прямой), иначе ровная. Дальше от края
+  // площадки ветка уходит на свою высоту не круче своего уклона. Ветка, упёршаяся в закреплённую высоту (мост), не
+  // успевающую к плоскости, — площадка на ней короче. Углы лент в зоне площадки — тоже в её плоскости (ниже)
+  type Pad = { x: number; y: number; h: number; gx: number; gy: number };
+  const pads: Pad[] = [];
+  /** Площадка вершины (в её зоне), −1 — нет. */
+  const padOf = new Int32Array(n).fill(-1);
+  {
+    const zOf = (p: Pad, x: number, y: number) => p.h + p.gx * (x - p.x) + p.gy * (y - p.y);
+    for (let v = 0; v < n; v++) {
+      for (const rail of [false, true]) {
+        const arms = adj[v].filter((ei) => isRailTags(ways[edges[ei].way].tags) === rail && !PATHS.has(ways[edges[ei].way].tags.highway));
+        if (arms.length < 3) continue;
+        const dir = (ei: number) => { const u = other(edges[ei], v), l = len(edges[ei]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };
+        const hw = (ei: number) => roadWidth(ways[edges[ei].way].tags) / 2;
+        // Ветка: вершины по своему пути (через вершины без развилок) до PAD_MAX_M + разгон
+        const walkArm = (ei: number, limit: number) => {
+          const res: { w: number; d: number }[] = [];
+          let cur = ei, at = v, d = 0;
+          while (d < limit) {
+            const w = other(edges[cur], at);
+            d += len(edges[cur]);
+            res.push({ w, d });
+            const next = adj[w].find((ej) => ej !== cur && edges[ej].way === edges[cur].way) ?? (adj[w].length === 2 ? adj[w].find((ej) => ej !== cur) : undefined);
+            if (next === undefined || adj[w].length > 2 && edges[next].way !== edges[cur].way) break;
+            cur = next; at = w;
+          }
+          return res;
+        };
+        const grade = rail ? RAIL_GRADE : ROAD_GRADE;
+        const armD = arms.map((ei) => {
+          const [ax, ay] = dir(ei);
+          let D = 0;
+          for (const ej of arms) {
+            if (ej === ei) continue;
+            const [ox, oy] = dir(ej), sn = Math.max(Math.abs(ax * oy - ay * ox), Math.sin(PAD_MIN_ANGLE * Math.PI / 180)), cs = Math.abs(ax * ox + ay * oy);
+            D = Math.max(D, (hw(ej) + hw(ei) * cs) / sn);
+          }
+          return Math.min(PAD_MAX_M, D + PAD_MARGIN_M);
+        });
+        const walks = arms.map((ei, i) => walkArm(ei, armD[i] + PAD_RAMP_M));
+        // Всё на земле — площадка и так ровная
+        if (Math.abs(height[v]) < 0.01 && walks.every((wk) => wk.every(({ w }) => Math.abs(height[w]) < 0.01))) continue;
+        // Сквозной путь: пара веток почти по прямой — уклон плоскости вдоль неё. Узел на земле — площадка ровная (иначе
+        // ветка на земле напротив поднимающейся уходила бы под землю)
+        let gx = 0, gy = 0, bestDot = -Math.cos(PAD_THROUGH_ANGLE * Math.PI / 180);
+        if (Math.abs(height[v]) >= GROUND_EPS) for (let i = 0; i < arms.length; i++) for (let j = i + 1; j < arms.length; j++) {
+          const [ax, ay] = dir(arms[i]), [bx, by] = dir(arms[j]), dot = ax * bx + ay * by;
+          if (dot > bestDot) continue;
+          bestDot = dot;
+          const at = (wk: typeof walks[0], D: number) => wk.find((q) => q.d >= D) ?? wk[wk.length - 1];
+          const pa = at(walks[i], armD[i]), pb = at(walks[j], armD[j]);
+          if (!pa || !pb) continue;
+          const ux = (xs[pa.w] - xs[pb.w]), uy = (ys[pa.w] - ys[pb.w]), l2 = ux * ux + uy * uy;
+          if (l2 < 1) continue;
+          const s = (height[pa.w] - height[pb.w]) / l2;
+          gx = s * ux; gy = s * uy;
+        }
+        const pad: Pad = { x: xs[v], y: ys[v], h: height[v], gx, gy }, pi = pads.length;
+        pads.push(pad);
+        if (!pinned[v]) height[v] = pad.h;
+        padOf[v] = pi;
+        walks.forEach((wk, i) => {
+          let D = armD[i];
+          // Закреплённая высота на ветке, к которой не успеть от края площадки, — площадка на ветке короче
+          for (const { w, d } of wk) if (pinned[w]) {
+            const dz = Math.abs(height[w] - zOf(pad, xs[w], ys[w]));
+            if (dz > 0.05) D = Math.min(D, Math.max(0, d - dz / grade));
+          }
+          let edgeZ = pad.h;
+          for (const { w, d } of wk) {
+            if (pinned[w]) break;
+            if (d <= D) { height[w] = zOf(pad, xs[w], ys[w]); edgeZ = height[w]; padOf[w] = pi; continue; }
+            const lim = grade * (d - D);
+            const h = Math.max(edgeZ - lim, Math.min(edgeZ + lim, height[w]));
+            if (h === height[w] && d > D + PAD_RAMP_M / 2) break;
+            height[w] = h;
+          }
+        });
+      }
+    }
+  }
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
   edges.forEach((e, i) => { if (drawn[i]) { drawnAdj[e.a].push(i); drawnAdj[e.b].push(i); } });
@@ -4102,6 +4196,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         return [(xs[e.b] - xs[e.a]) / l * d, (ys[e.b] - ys[e.a]) / l * d] as [number, number];
       }), roadsList.map((ei) => ways[edges[ei].way].tags.name), roadsList.map((ei) => edges[ei].way));
     }
+    // Углы лент у вершин в зоне площадки — в её плоскости (поперечный уклон ветки, пришедшей не вдоль уклона площадки)
+    edges.forEach((e, ei) => {
+      for (const [v, cs] of [[e.a, [0, 3]], [e.b, [1, 2]]] as [number, number[]][]) {
+        const pi = padOf[v];
+        if (pi < 0) continue;
+        const p = pads[pi];
+        for (const c of cs) ribbons[ei * 12 + c * 3 + 2] = base[v] + p.h + p.gx * (ribbons[ei * 12 + c * 3] - p.x) + p.gy * (ribbons[ei * 12 + c * 3 + 1] - p.y);
+      }
+    });
     const byKey = new Map<string, number[]>();
     edges.forEach((_, ei) => { const k = mergedKey(ei); if (k === undefined) return; const l = byKey.get(k); if (l) l.push(ei); else byKey.set(k, [ei]); });
     const mergedOut: number[] = [], mergedTris: number[] = [];

@@ -225,6 +225,8 @@ const DECK_FILL_ITERATIONS = 400;
 const RAIL_FILL_MAX_M = 1000;
 const RAIL_FILL_MIN_M = 0.5;
 /** Соседний параллельный путь — не дальше, м (междупутье с запасом на несколько путей). */
+/** Пролёт полотна моста между пересечениями, который держится прямой (не провисает уклоном подходов), не длиннее, м. */
+const DECK_SPAN_MAX_M = 1500;
 const RAIL_PARALLEL_M = 15;
 /** Путь пучка опускается до соседей не дальше этого от места, где его цепочка выходит на землю, м (подход к насыпи). */
 const BUNDLE_GROUND_M = 400;
@@ -1726,6 +1728,40 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
     for (const v of deckAdj.keys()) if (Number.isFinite(best[v])) height[v] = Math.max(height[v], best[v]);
+    // Пролёт между пересечениями — не ниже прямой между ними по полотну. Ближайшее пересечение каждой вершины (по
+    // полотну) и путь к нему; ребро, концы которого тянутся к разным пересечениям, замыкает путь от одного до другого —
+    // вершины на нём поднимаются до прямой. Итеративное усреднение ниже на длинном пролёте (сотни метров, развилка
+    // съезда посередине) не сходилось: середина оставалась спущенной уклоном до земли (way/462817534)
+    /** Вершины пролётов между пересечениями: держат высоту, как и сами пересечения (не часть подхода). */
+    const span = new Uint8Array(n);
+    {
+      const dist = new Float64Array(n).fill(Infinity), src = new Int32Array(n).fill(-1), prev = new Int32Array(n).fill(-1);
+      const heap = new MinHeap();
+      for (const v of coreHeight.keys()) { dist[v] = 0; src[v] = v; heap.push(v, 0); }
+      while (heap.size) {
+        const [v, k] = heap.pop();
+        if (k > dist[v]) continue;
+        for (const ei of deckAdj.get(v) ?? []) {
+          const u = other(edges[ei], v), d = k + len(edges[ei]);
+          if (d >= dist[u]) continue;
+          dist[u] = d; src[u] = src[v]; prev[u] = v;
+          heap.push(u, d);
+        }
+      }
+      const lift = (v: number, h0: number, slope: number, d0: number) => {
+        for (let w = v; w >= 0 && !coreHeight.has(w); w = prev[w]) { height[w] = Math.max(height[w], h0 + slope * (d0 - dist[w])); span[w] = 1; }
+      };
+      for (const [v, es] of deckAdj) for (const ei of es) {
+        const u = other(edges[ei], v);
+        if (u < v || src[u] < 0 || src[v] < 0 || src[u] === src[v]) continue;
+        const L = dist[v] + len(edges[ei]) + dist[u];
+        if (L > DECK_SPAN_MAX_M) continue;
+        const hv = height[src[v]], hu = height[src[u]], s = (hu - hv) / L;
+        // от пересечения v: высота hv + s × путь; от пересечения u — так же с его стороны
+        lift(v, hv + s * dist[v], -s, dist[v]);
+        lift(u, hu - s * dist[u], s, dist[u]);
+      }
+    }
     // И над пересечениями: низкое пересечение между двумя высокими поднимается до прямой между ними (только вверх)
     // Вершины полотна и пары соседей по нему (в развилке — все пары: провал на стыке путей тоже заполняется)
     const deckNb: number[][] = [];
@@ -1767,11 +1803,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     // smoothstep подхода начинался бы с нулевого уклона у конца моста и профиль шёл волной (уклон — полого — уклон)
     const free = new Uint8Array(n);
     // Концы полотна — где к нему примыкает путь на земле (подход); съезд-мост посреди полотна — не конец
-    const queue = [...deckAdj.keys()].filter((v) => !coreHeight.has(v) && (adj[v].length === 1 || adj[v].some((ei) => !raised(edges[ei].way))));
+    // Пролёт между пересечениями — не конец: съезд-мост, спускающийся к земле с его середины, не делает его подходом
+    const holds = (v: number) => coreHeight.has(v) || span[v] === 1;
+    const queue = [...deckAdj.keys()].filter((v) => !holds(v) && (adj[v].length === 1 || adj[v].some((ei) => !raised(edges[ei].way))));
     for (const v of queue) free[v] = 1;
     while (queue.length) {
       const v = queue.pop()!;
-      for (const ei of deckAdj.get(v)!) { const u = other(edges[ei], v); if (!free[u] && !coreHeight.has(u)) { free[u] = 1; queue.push(u); } }
+      for (const ei of deckAdj.get(v)!) { const u = other(edges[ei], v); if (!free[u] && !holds(u)) { free[u] = 1; queue.push(u); } }
     }
     for (const v of deckAdj.keys()) if (height[v] > 0 && !free[v]) pinned[v] = 1;
   }

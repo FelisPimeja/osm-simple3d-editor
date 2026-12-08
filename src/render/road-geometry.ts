@@ -250,6 +250,8 @@ const APPROACH_FLAT_MAX_M = 40;
 /** Слияние веток: угол между ними не больше, °; участок вровень с основной (и столько же — переход), м. */
 const MERGE_ANGLE = 30;
 const MERGE_M = 40;
+/** Треугольник заливки слитых лент ниже этого (высота к длинной стороне, м) — вырожденный, не рисуется. */
+const MERGED_SLIVER_M = 0.05;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
 const SIDE_BY_SIDE_MIN_M = 10;
 /**
@@ -4141,6 +4143,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         try { tris = ShapeUtils.triangulateShape(outer.map(([x, y]) => new Vector2(x, y)), holes.map((h) => h.map(([x, y]) => new Vector2(x, y)))); } catch { continue; }
         const pts = [outer, ...holes].flat();
         for (const t of tris) {
+          // Вырожденный треугольник (вершины контура почти на одной прямой в плане) — без площади, но с разной высотой
+          // вершин: в 3D — вертикальная стенка вдоль края спускающейся ленты. Его не рисуем (высота треугольника < 5 см)
+          const [p0, p1, p2] = t.map((c) => pts[c]);
+          const a2 = Math.abs((p1[0] - p0[0]) * (p2[1] - p0[1]) - (p2[0] - p0[0]) * (p1[1] - p0[1]));
+          const lmax = Math.max(Math.hypot(p1[0] - p0[0], p1[1] - p0[1]), Math.hypot(p2[0] - p1[0], p2[1] - p1[1]), Math.hypot(p0[0] - p2[0], p0[1] - p2[1]));
+          if (a2 < MERGED_SLIVER_M * lmax) continue;
           const zs = t.map((c) => zAt(pts[c][0], pts[c][1]));
           t.forEach((c, k) => mergedTris.push(pts[c][0], pts[c][1], zs[k]));
           t.forEach((c, k) => mergedTris.push(hAt(pts[c][0], pts[c][1], zs[k])));

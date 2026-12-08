@@ -2274,7 +2274,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Сглаживание вдоль линий: только подходы; полотно мостов (закреплённые вершины), развилки и концы держат
   // свою высоту — иначе короткий мост проседает к краям ниже габарита
   // Лестницу не сглаживаем: иначе её крутой уклон расплывётся на соседние дорожки
-  const nb = adj.map((es, v) => (es.length === 2 && !pinned[v] && !es.some((ei) => steps[ei] || transitionRamp(edges[ei].way)) ? [other(edges[es[0]], v), other(edges[es[1]], v)] : undefined));
+  // Вершина обычной дороги (без моста, тоннеля, уровня), лежащая до сглаживания на земле, на земле и остаётся: иначе
+  // подъём соседнего пути через общий узел «затекал» на неё сглаживанием (сантиметры над землёй, потом — кочка
+  // после пределов у перекрёстка, конец way/10631090)
+  const groundHold = (v: number) => height[v] === 0 && adj[v].every((ei) => wayHeight[edges[ei].way] === undefined && !railE0[ei]);
+  const nb = adj.map((es, v) => (es.length === 2 && !pinned[v] && !groundHold(v) && !es.some((ei) => steps[ei] || transitionRamp(edges[ei].way)) ? [other(edges[es[0]], v), other(edges[es[1]], v)] : undefined));
   const tmp = new Float64Array(n);
   for (let it = 0; it < SMOOTH_ITERATIONS; it++) {
     for (let v = 0; v < n; v++) { const p = nb[v]; tmp[v] = p ? height[v] * 0.5 + (height[p[0]] + height[p[1]]) * 0.25 : height[v]; }

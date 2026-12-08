@@ -278,6 +278,9 @@ const NOTCH_MIN_D_M = 0.05;
 /** Узкая щель на контуре: устье не шире, м, — срезается и при глубине до, м. */
 const NOTCH_SLOT_W_M = 1.5;
 const NOTCH_SLOT_D_M = 20;
+/** Пологий вырез: хорда до, м, глубина — не больше этой доли хорды (и не больше NOTCH_D_M). */
+const NOTCH_SHALLOW_W_M = 25;
+const NOTCH_SHALLOW_K = 0.15;
 /** Грани в одной плоскости (один полигон): уклоны расходятся не больше (сумма по осям), высоты углов — не больше, м. Главное — высоты: начало подъёма с плавно растущим уклоном (на 0,1–0,2 % за отрезок) иначе резалось на каждом отрезке. */
 const PLANE_GRAD_TOL = 0.02;
 const PLANE_Z_TOL = 0.03;
@@ -4321,13 +4324,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
             const cx = p2[0] - p0[0], cy = p2[1] - p0[1], c = Math.hypot(cx, cy);
             const cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]);
             // Внутренность — слева (внешнее кольцо против часовой, дыры по часовой): вогнутая — поворот направо
-            if (cross >= 0 || c < 1e-3 || c > NOTCH_W_M) continue;
+            if (cross >= 0 || c < 1e-3 || c > NOTCH_SHALLOW_W_M) continue;
             const depth = Math.abs((p1[0] - p0[0]) * cy - (p1[1] - p0[1]) * cx) / c;
             // Почти на прямой (меньше NOTCH_MIN_D_M) — не выгрыз: вырожденный треугольник зацикливал вычитание (Clipper)
             // Узкая щель вдоль края (устье до NOTCH_SLOT_W_M) — и глубокая, до NOTCH_SLOT_D_M: клин между лентами,
             // сошедшимися под малым углом. Развилка дорог — не она: устье между расходящимися ветками широкое
             const slot = c <= NOTCH_SLOT_W_M && depth <= NOTCH_SLOT_D_M;
-            if ((depth > NOTCH_D_M && !slot) || depth < NOTCH_MIN_D_M) continue;
+            // Пологий вырез вдоль края (смена ширины, несовпавшие края соседних лент): длинная хорда, малая глубина
+            const shallow = depth <= NOTCH_D_M && depth <= c * NOTCH_SHALLOW_K;
+            if (!((c <= NOTCH_W_M && depth <= NOTCH_D_M) || slot || shallow) || depth < NOTCH_MIN_D_M) continue;
             notches.push([p0, p1, p2]);
             ring.splice(i, 1); i--; changed = true;
           }
@@ -4335,15 +4340,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       // Контур — исходный вместе с треугольниками выгрызов (объединением: хорда могла пересечь соседний край, правка
       // колец на месте давала самопересечения, и вычитание зацикливалось)
-      // Заливке — исходное объединение (вычитание по очищенному контуру у JS-Clipper зацикливалось: рёбра в долях
-      // сантиметра от соседних); выгрызы в ней — свои треугольники
-      const polsFill = pols;
       if (notches.length) { try { pols = cleanPolygons([...pols, ...notches.map((t) => ({ outer: t, holes: [] }))]); } catch { /* как есть */ } }
       // Заливки, заплатки, закрытые дыры, выгрызы — треугольниками в плоскости грани ленты под их серединой (не по
       // высотам углов с разных лент: иначе каждый треугольник — своя плоскость, отдельный полигон у стыка)
-      let nNotch0 = Infinity;
-      for (const [ri, ring] of [...extra, ...closed, ...notches].entries()) {
-        if (ri === extra.length + closed.length) nNotch0 = faces.length;
+      for (const ring of [...extra, ...closed, ...notches]) {
         let tris: number[][];
         try { tris = ShapeUtils.triangulateShape(ring.map(([x, y]) => new Vector2(x, y)), []); } catch { continue; }
         for (const t of tris) {
@@ -4432,10 +4432,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const rep = faces[members[0]];
         try {
           if (ci === big) {
-            const others = faces.filter((_, fi) => !inBig[fi]).map((f) => [f.ring]);
-            emit(others.length ? toPols(polygonDifference(polsFill.map((pl) => [pl.outer, ...pl.holes]), others)) : polsFill, rep);
-            // Выгрызы этого полигона — сверх исходного объединения, своими треугольниками (без рёбер: та же плоскость)
-            for (const fi of members) if (fi >= nNotch0) emit([{ outer: faces[fi].ring, holes: [] }], rep, false);
+            // Самый большой полигон (обычно всё на земле, тысячи граней) — по граням: грань без налегающих граней
+            // остальных полигонов и своих граней раньше неё (одно вычитание всех чужих граней из объединения ключа у
+            // JS-Clipper давало неверный результат — клинья без заливки); рёбра — не рисуем (одна плоскость), контур — общий
+            for (const fi of members) {
+              const f = faces[fi], [x0, y0, x1, y1] = f.box, prior: [number, number][][][] = [];
+              const seen = new Set<number>();
+              // Длинные заливки (закрытые дыры между путями) — целиком
+              if (!(fi >= nRib && Math.hypot(x1 - x0, y1 - y0) > FACE_CUT_MAX_M)) for (let gx = Math.floor(x0 / G); gx <= Math.floor(x1 / G); gx++) for (let gy = Math.floor(y0 / G); gy <= Math.floor(y1 / G); gy++)
+                for (const fj of grid.get(gk2(gx, gy)) ?? []) {
+                  if (fj === fi || seen.has(fj) || (inBig[fj] && fj > fi)) continue;
+                  seen.add(fj);
+                  const b2 = faces[fj].box;
+                  if (b2[0] < x1 && b2[2] > x0 && b2[1] < y1 && b2[3] > y0 && convexOverlap(f.ring, faces[fj].ring)) prior.push([faces[fj].ring]);
+                }
+              try { emit(prior.length ? toPols(polygonDifference([[f.ring]], prior)) : [{ outer: f.ring, holes: [] }], rep, false); } catch { /* грань пропущена */ }
+            }
             return;
           }
           // Остальные — объединение граней без граней прежних полигонов, что на них налегают (кроме самого большого: он

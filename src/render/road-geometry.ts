@@ -2599,120 +2599,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   railSwitchCap?.();
   mergeLevel?.();
 
-  /** Площадка вершины (в её зоне), −1 — нет. */
-  const padOf = new Int32Array(n).fill(-1);
-  /** Узел площадки (её середина). */
-  const padNode = new Uint8Array(n);
-  // --- Встречные проезжие части (полотна одной дороги в разные стороны, рядом и почти параллельно, один уровень) спускаются
-  // с моста вровень, как пучок путей у рельсов: поднятая вершина опускается до соседнего полотна (к нижнему), но не ниже
-  // того, что нужно ей или соседу, чтобы с уклоном дороги подняться к своей закреплённой высоте (мосту). Потом без обрывов:
-  // опущенное полотно, примыкающее к высокому, поднимается к нему с уклоном дороги. Подходы встречных полотен ТТК
-  // (way/218245870 и way/398700595) расходились по высоте на 2 м: каждый спускался от своего моста сам по себе.
-  // Дважды: до площадок стыков (площадка строится по выровненным высотам) и после (спуск ветки от площадки на земле;
-  // вершины площадок тогда не трогаем — их плоскость)
-  const pairCarriageways = () => {
-    const carriage = edges.map((e) => {
-      const t = ways[e.way].tags;
-      return !isRailTags(t) && !PATHS.has(t.highway) && travelDir(t) !== 0;
-    });
-    const isRoad = edges.map((e) => !isRailTags(ways[e.way].tags));
-    const wOf = ways.map((w) => roadWidth(w.tags));
-    const floor = new Float64Array(n).fill(-Infinity);
-    {
-      const heap = new MinHeap();
-      for (let v = 0; v < n; v++) if (pinned[v] && height[v] > 0 && adj[v].some((ei) => isRoad[ei])) { floor[v] = height[v]; heap.push(v, -height[v]); }
-      while (heap.size) {
-        const [v, k] = heap.pop();
-        if (-k < floor[v]) continue;
-        for (const ei of adj[v]) {
-          if (!isRoad[ei]) continue;
-          const u = other(edges[ei], v), h = floor[v] - ROAD_GRADE * len(edges[ei]);
-          if (h <= 0 || h <= floor[u]) continue;
-          floor[u] = h;
-          heap.push(u, -h);
-        }
-      }
-    }
-    const sameDeck = (a: number, b: number) => {
-      const ta = ways[a].tags, tb = ways[b].tags;
-      return level[a] === level[b] && isBridge(ta) === isBridge(tb) && isTunnel(ta) === isTunnel(tb);
-    };
-    // Поднятое без обрывов (ниже) — твёрдая нижняя граница: встречное полотно поднимается до неё, а не уходит ниже
-    // (иначе после подъёма одного полотна к его мосту пара снова расходилась)
-    const firm = new Float64Array(n).fill(-Infinity);
-    const touched = new Uint8Array(n);
-    for (let pass = 0; pass < 4; pass++) {
-    let lowered = false;
-    for (let round = 0; round < 30; round++) {
-      let changed = false;
-      for (let v = 0; v < n; v++) {
-        if (pinned[v] || padNode[v] || height[v] <= GROUND_EPS) continue;
-        const own = adj[v].filter((ei) => carriage[ei]);
-        if (!own.length || own.length !== adj[v].length) continue;
-        const e0 = edges[own[0]], l0 = len(e0) || 1, dx = (xs[e0.b] - xs[e0.a]) / l0, dy = (ys[e0.b] - ys[e0.a]) / l0;
-        const gx = Math.floor(xs[v] / CELL), gy = Math.floor(ys[v] / CELL);
-        let h = height[v], up = -Infinity, rise = -Infinity, paired = false;
-        for (let ax = -1; ax <= 1; ax++) for (let ay = -1; ay <= 1; ay++) for (const fj of grid.get(gk(gx + ax, gy + ay)) ?? []) {
-          const f = edges[fj];
-          if (!carriage[fj] || own.some((ei) => edges[ei].way === f.way) || !sameDeck(e0.way, f.way)) continue;
-          if (f.a === v || f.b === v) continue;
-          const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
-          // Встречные: направления движения противоположны (попутный съезд рядом — своя дорога, свой профиль)
-          if ((dx * vx + dy * vy) * travelDir(ways[e0.way].tags) * travelDir(ways[f.way].tags) > -SIDE_BY_SIDE_COS) continue;
-          const t = (xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy;
-          if (t < 0 || t > lf) continue;
-          const off = Math.abs((xs[v] - xs[f.a]) * -vy + (ys[v] - ys[f.a]) * vx);
-          if (off > (wOf[e0.way] + wOf[f.way]) / 2 + SIDE_BY_SIDE_TOL_M) continue;
-          const hf = height[f.a] + (height[f.b] - height[f.a]) * (t / lf);
-          // Другая дорога на другом уровне рядом (съезд под эстакадой) — не своя пара
-          if (Math.abs(height[v] - hf) > RAMP_MATCH_DH_M) continue;
-          // Ниже, чем сосед может спуститься (ему подниматься к своему мосту), — не опускаемся: иначе одно полотно
-          // уходило бы к земле, а второе не могло (их мосты кончаются не напротив)
-          const fa = Math.max(floor[f.a], 0), fb = Math.max(floor[f.b], 0), ff = fa + (fb - fa) * (t / lf);
-          h = Math.min(h, hf);
-          up = Math.max(up, ff);
-          rise = Math.max(rise, firm[f.a] === -Infinity || firm[f.b] === -Infinity ? -Infinity : firm[f.a] + (firm[f.b] - firm[f.a]) * (t / lf));
-          // Сосед на своём пределе (ниже ему нельзя: поднимается к мосту с полным уклоном) — поднимаемся к нему
-          if (hf <= ff + 0.05) rise = Math.max(rise, hf);
-          paired = true;
-        }
-        if (!paired) continue;
-        h = Math.max(h, Math.min(up, height[v]), floor[v], firm[v], Math.min(rise, height[v] + RAMP_MATCH_DH_M), 0);
-        if (Math.abs(h - height[v]) > 1e-3) { height[v] = h; changed = true; lowered = true; touched[v] = 1; }
-      }
-      if (!changed) break;
-    }
-    let raisedAny = false;
-    if (lowered) {
-      const heap = new MinHeap();
-      for (let v = 0; v < n; v++) if (height[v] > GROUND_EPS && adj[v].some((ei) => isRoad[ei])) heap.push(v, -height[v]);
-      while (heap.size) {
-        const [v, k] = heap.pop();
-        if (-k < height[v]) continue;
-        for (const ei of adj[v]) {
-          if (!isRoad[ei]) continue;
-          const u = other(edges[ei], v), h = height[v] - ROAD_GRADE * len(edges[ei]);
-          if (pinned[u] || padNode[u] || h <= height[u] + 1e-3) continue;
-          height[u] = h; firm[u] = Math.max(firm[u], h); raisedAny = true;
-          heap.push(u, -h);
-        }
-      }
-    }
-    if (!raisedAny) break;
-    }
-    // Без горбов: подтянутая к соседу вершина не выше обеих своих соседних по пути (конец моста ниже соседа по паре —
-    // поднятая рядом с ним вершина стояла бы бугром)
-    for (let it = 0; it < 20; it++) {
-      let flat = false;
-      for (let v = 0; v < n; v++) {
-        if (!touched[v] || pinned[v] || adj[v].length !== 2) continue;
-        const a = height[other(edges[adj[v][0]], v)], b = height[other(edges[adj[v][1]], v)];
-        if (height[v] > Math.max(a, b) + 1e-3) { height[v] = Math.max(a, b); flat = true; }
-      }
-      if (!flat) break;
-    }
-  };
-
   // --- Площадки стыков: в узле, где сходятся три и больше пути (дороги с дорогами, рельсы с рельсами), все ветки на
   // длине, где их ленты перекрывают ленты соседних веток (полуширины / синус угла, + запас), лежат в одной плоскости.
   // Плоскость — через узел, с уклоном сквозного пути (пара веток почти по прямой), иначе ровная. Дальше от края
@@ -2720,6 +2606,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // успевающую к плоскости, — площадка на ней короче. Углы лент в зоне площадки — тоже в её плоскости (ниже)
   type Pad = { x: number; y: number; h: number; gx: number; gy: number };
   const pads: Pad[] = [];
+  /** Площадка вершины (в её зоне), −1 — нет. */
+  const padOf = new Int32Array(n).fill(-1);
   {
     const zOf = (p: Pad, x: number, y: number) => p.h + p.gx * (x - p.x) + p.gy * (y - p.y);
     for (let v = 0; v < n; v++) {
@@ -2778,7 +2666,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         pads.push(pad);
         if (!pinned[v]) height[v] = pad.h;
         padOf[v] = pi;
-        padNode[v] = 1;
         walks.forEach((wk, i) => {
           let D = armD[i];
           // Упор на ветке — закреплённая высота (мост) или другой узел (три и больше отрезков): его высоту площадка не
@@ -2805,7 +2692,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
   }
-  pairCarriageways();
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
   edges.forEach((e, i) => { if (drawn[i]) { drawnAdj[e.a].push(i); drawnAdj[e.b].push(i); } });

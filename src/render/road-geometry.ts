@@ -2684,8 +2684,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const pads: Pad[] = [];
   /** Площадка вершины (в её зоне), −1 — нет. */
   const padOf = new Int32Array(n).fill(-1);
-  /** Узел площадки (её середина). */
-  const padNode = new Uint8Array(n);
   {
     const zOf = (p: Pad, x: number, y: number) => p.h + p.gx * (x - p.x) + p.gy * (y - p.y);
     for (let v = 0; v < n; v++) {
@@ -2744,7 +2742,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         pads.push(pad);
         if (!pinned[v]) height[v] = pad.h;
         padOf[v] = pi;
-        padNode[v] = 1;
         walks.forEach((wk, i) => {
           let D = armD[i];
           // Упор на ветке — закреплённая высота (мост) или другой узел (три и больше отрезков): его высоту площадка не
@@ -2787,22 +2784,49 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         floor[u] = h; heap.push(u, -h);
       }
     }
-    const next = Float64Array.from(height);
-    for (let v = 0; v < n; v++) {
-      if (pinned[v] || padNode[v] || !pairOf[v].length) continue;
-      let hi = Infinity;
-      // Высота соседа в точке проекции — до площадок и после (две записи на отрезок: его концы a и b)
+    // Предел и подъём — полем вдоль своей линии (от вершин с парой расходятся с уклоном дороги), а не по отдельным
+    // вершинам: соседние вершины с парой и без неё иначе шли бы через одну вверх-вниз (волны у подножия)
+    const spread = (seed: Float64Array, dir: 1 | -1) => {
+      const heap = new MinHeap();
+      for (let v = 0; v < n; v++) if (Number.isFinite(seed[v])) heap.push(v, seed[v] * dir);
+      while (heap.size) {
+        const [v, k] = heap.pop();
+        if (k !== seed[v] * dir) continue;
+        for (const ei of adj[v]) {
+          const u = other(edges[ei], v), c = seed[v] + dir * ROAD_GRADE * len(edges[ei]);
+          if (pinned[u] || padOf[u] >= 0 || c * dir >= seed[u] * dir) continue;
+          seed[u] = c; heap.push(u, c * dir);
+        }
+      }
+    };
+    const pairAt = (v: number, h: Float64Array, pick: (was: number, now: number) => number | undefined) => {
+      let r: number | undefined;
       for (let k = 0; k < pairOf[v].length; k += 2) {
         const a = pairOf[v][k], b = pairOf[v][k + 1], t = a.d / ((a.d + b.d) || 1);
-        const was = prePad[a.u] + (prePad[b.u] - prePad[a.u]) * t, now = height[a.u] + (height[b.u] - height[a.u]) * t;
-        if (now < was - 1e-3) hi = Math.min(hi, now);
+        const x = pick(prePad[a.u] + (prePad[b.u] - prePad[a.u]) * t, h[a.u] + (h[b.u] - h[a.u]) * t);
+        if (x !== undefined) r = r === undefined ? x : Math.min(r, x);
       }
-      let h = height[v];
-      if (hi < h && hi >= floor[v] - 0.05) h = Math.max(hi, 0);
-      next[v] = h;
+      return r;
+    };
+    // Высота соседа в точке проекции — до площадок и после (две записи на отрезок: его концы a и b)
+    const hi = new Float64Array(n).fill(Infinity);
+    for (let v = 0; v < n; v++) {
+      if (pinned[v] || padOf[v] >= 0 || !pairOf[v].length) continue;
+      const x = pairAt(v, height, (was, now) => (now < was - 1e-3 ? now : undefined));
+      if (x !== undefined && x < height[v]) hi[v] = x;
     }
+    // Вершина без пары между вершинами с парой — предел по прямой между ними (иначе через одну 0 и полметра)
+    for (let it = 0; it < 8; it++) for (let v = 0; v < n; v++) {
+      if (pinned[v] || padOf[v] >= 0 || adj[v].length !== 2) continue;
+      const a = hi[other(edges[adj[v][0]], v)], b = hi[other(edges[adj[v][1]], v)];
+      if (Number.isFinite(a) && Number.isFinite(b)) hi[v] = Math.min(hi[v], (a + b) / 2);
+    }
+    spread(hi, 1);
+    const next = Float64Array.from(height);
+    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && hi[v] < next[v]) next[v] = Math.max(hi[v], floor[v], 0);
     // Наоборот: свою ветку площадка опустила, а соседнее полотно за ней не может (ему подниматься к своему мосту) —
     // ветка остаётся вровень с соседом (не выше, чем была до площадки)
+    const lo = new Float64Array(n).fill(-Infinity);
     for (let v = 0; v < n; v++) {
       if (pinned[v] || padOf[v] >= 0 || next[v] >= prePad[v] - 1e-3 || !pairOf[v].length) continue;
       let nb = -Infinity;
@@ -2810,8 +2834,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const a = pairOf[v][k], b = pairOf[v][k + 1], t = a.d / ((a.d + b.d) || 1);
         nb = Math.max(nb, next[a.u] + (next[b.u] - next[a.u]) * t);
       }
-      if (nb > next[v] + 0.05) next[v] = Math.min(prePad[v], nb);
+      if (nb > next[v] + 0.05) lo[v] = Math.min(prePad[v], nb);
     }
+    for (let it = 0; it < 8; it++) for (let v = 0; v < n; v++) {
+      if (pinned[v] || padOf[v] >= 0 || adj[v].length !== 2) continue;
+      const a = lo[other(edges[adj[v][0]], v)], b = lo[other(edges[adj[v][1]], v)];
+      if (Number.isFinite(a) && Number.isFinite(b)) lo[v] = Math.max(lo[v], Math.min((a + b) / 2, prePad[v]));
+    }
+    spread(lo, -1);
+    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && lo[v] > next[v]) next[v] = Math.min(prePad[v], lo[v]);
     height.set(next);
   }
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);

@@ -56,6 +56,15 @@ export function heightColor(h: number): THREE.Color {
   const t = Math.min(1, Math.sqrt(Math.abs(h) / FULL_M)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(t));
   return stops[i].clone().lerp(stops[i + 1], t - i);
 }
+/** Цвет высоты (как heightColor) — тремя числами в массив, без объектов: отладочный слой красит сотни тысяч вершин. */
+const GREY = new THREE.Color('#808080');
+function pushHeightColor(h: number, out: number[]) {
+  if (!Number.isFinite(h) || Math.abs(h) < FLAT_M) { out.push(GREY.r, GREY.g, GREY.b); return; }
+  const stops = h > 0 ? UP : DOWN;
+  const t = Math.min(1, Math.sqrt(Math.abs(h) / FULL_M)) * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(t)), f = t - i;
+  const a = stops[i], b = stops[i + 1];
+  out.push(a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f);
+}
 /**
  * Ж/д — двойная линия с постоянным на экране промежутком: широкая линия цвета высоты и поверх узкая цвета фона.
  * Тоннель — пунктир: штрих и промежуток, м. Мост — светло-серая подложка.
@@ -159,6 +168,8 @@ export class RoadsDebug implements RoadsDebugHook {
   private rampPos = new Float32Array(0);
   private rampWays = new Int32Array(0);
   private objects: Partial<Record<RoadDebugMode, THREE.Object3D>> = {};
+  /** Сборка слоёв выключенных режимов — до включения. */
+  private pending: Partial<Record<RoadDebugMode, () => void>> = {};
   private highlight?: THREE.Object3D;
   /** Выбранные (Shift+клик добавляет и убирает); последний — основной. */
   picks: RoadDebugPick[] = [];
@@ -174,8 +185,15 @@ export class RoadsDebug implements RoadsDebugHook {
 
   hideModel() { return this.hideRoads || this.modes.ramps; }
 
+  /** Слой режима строится, когда режим включён: выключенные слои не стоят времени при каждой сшивке ячеек. */
+  private lazy(mode: RoadDebugMode, build: () => void) {
+    if (this.modes[mode]) build(); else this.pending[mode] = build;
+  }
+
   setMode(mode: RoadDebugMode, on: boolean) {
     this.modes[mode] = on;
+    const build = on ? this.pending[mode] : undefined;
+    if (build) { delete this.pending[mode]; build(); }
     const o = this.objects[mode];
     if (o) o.visible = on;
     if (!on && this.picks.some((p) => p.mode === mode)) this.setPicks(this.picks.filter((p) => p.mode !== mode));
@@ -263,15 +281,15 @@ export class RoadsDebug implements RoadsDebugHook {
     };
     for (let i = 0; i < nl; i++) {
       const j = i * LS, k = kind[L[j + 6]];
-      const a = [L[j], L[j + 1], L[j + 2] + LINE_LIFT], b = [L[j + 3], L[j + 4], L[j + 5] + LINE_LIFT];
-      const ca = heightColor(L[j + 8]), cb = heightColor(L[j + 9]);
+      const ax = L[j], ay = L[j + 1], az = L[j + 2] + LINE_LIFT, bx = L[j + 3], by = L[j + 4], bz = L[j + 5] + LINE_LIFT;
+      if (k.bridge) { const key = `${k.cat}/${k.px}`; let cs = casings.get(key); if (!cs) casings.set(key, cs = { px: k.px, p: [] }); cs.p.push(ax, ay, az, bx, by, bz); }
+      const out = batch(k.cat, k.px, k.rail, k.steps ? 'dot' : k.tunnel ? 'dash' : false);
+      out.p.push(ax, ay, az, bx, by, bz);
+      const c0 = out.c.length;
+      pushHeightColor(L[j + 8], out.c); pushHeightColor(L[j + 9], out.c);
       // Дорожки — бледнее: цвет высоты разбавлен цветом фона
       // Лестницы — точками, поэтому не бледнее: иначе не читаются
-      if (k.path && !k.steps) { ca.lerp(RAIL_GAP, PATH_PALE); cb.lerp(RAIL_GAP, PATH_PALE); }
-      if (k.bridge) { const key = `${k.cat}/${k.px}`; let cs = casings.get(key); if (!cs) casings.set(key, cs = { px: k.px, p: [] }); cs.p.push(...a, ...b); }
-      const out = batch(k.cat, k.px, k.rail, k.steps ? 'dot' : k.tunnel ? 'dash' : false);
-      out.p.push(...a, ...b);
-      out.c.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b);
+      if (k.path && !k.steps) for (let q = c0; q < c0 + 6; q++) { const bg = q % 3 === 0 ? RAIL_GAP.r : q % 3 === 1 ? RAIL_GAP.g : RAIL_GAP.b; out.c[q] += (bg - out.c[q]) * PATH_PALE; }
     }
     const lines = new THREE.Group();
     const catOf = (key: string) => this.kindGroup(lines, key.split('/')[0] as RoadLineKind);
@@ -302,6 +320,7 @@ export class RoadsDebug implements RoadsDebugHook {
     for (const [cat, e] of ends) if (e.p.length) this.kindGroup(lines, cat).add(endPoints(new Float32Array(e.p), new Float32Array(e.c), cat === 'foot' || cat === 'indoor' ? PATH_END_PX : END_PX));
     this.add('lines', lines, 12);
 
+    this.lazy('piers', () => {
     // Опоры
     const P = d.piers, np = P.length / 5;
     const pierBy = new Map<RoadLineKind, { p: number[]; c: number[] }>();
@@ -315,16 +334,19 @@ export class RoadsDebug implements RoadsDebugHook {
     for (const [cat, e] of pierBy) { const o = fatLines(new Float32Array(e.p), LINE_PX, new Float32Array(e.c)); o.renderOrder = 13; this.kindGroup(piers, cat).add(o); }
     this.add('piers', piers, 13);
 
+    });
+    const R = d.ribbons;
+    this.lazy('ribbons', () => {
     // Сырые ленты: заливка и контур
-    const R = d.ribbons, nr = R.length / 12;
+    const nr = R.length / 12;
     const ribBy = new Map<RoadLineKind, { rp: number[]; rc: number[]; op: number[]; oc: number[] }>();
     for (let i = 0; i < nr; i++) {
       if (kind[L[i * LS + 6]].cat === 'indoor') continue; // indoor-коридоры — без лент
-      const wi = L[i * LS + 6], c = colorOf[wi], q = (k: number) => [R[i * 12 + k * 3], R[i * 12 + k * 3 + 1], R[i * 12 + k * 3 + 2] + RIBBON_LIFT];
+      const wi = L[i * LS + 6], c = colorOf[wi], o = i * 12;
       let e = ribBy.get(kind[wi].cat); if (!e) ribBy.set(kind[wi].cat, e = { rp: [], rc: [], op: [], oc: [] });
-      const [p0, p1, p2, p3] = [q(0), q(1), q(2), q(3)];
-      e.rp.push(...p0, ...p1, ...p2, ...p0, ...p2, ...p3);
-      e.op.push(...p0, ...p1, ...p1, ...p2, ...p2, ...p3, ...p3, ...p0);
+      const v = (k: number, arr: number[]) => { arr.push(R[o + k * 3], R[o + k * 3 + 1], R[o + k * 3 + 2] + RIBBON_LIFT); };
+      v(0, e.rp); v(1, e.rp); v(2, e.rp); v(0, e.rp); v(2, e.rp); v(3, e.rp);
+      v(0, e.op); v(1, e.op); v(1, e.op); v(2, e.op); v(2, e.op); v(3, e.op); v(3, e.op); v(0, e.op);
       for (let k = 0; k < 6; k++) e.rc.push(c.r, c.g, c.b);
       for (let k = 0; k < 8; k++) e.oc.push(c.r, c.g, c.b);
     }
@@ -337,6 +359,8 @@ export class RoadsDebug implements RoadsDebugHook {
     }
     this.add('ribbons', ribbons, 10);
 
+    });
+    this.lazy('merged', () => {
     // Объединённые ленты: заливка и контуры цветом по высоте над землёй (как линии)
     // По видам путей (фильтр видов)
     const mBy = new Map<RoadLineKind, { tp: number[]; tc: number[]; mp: number[]; mc: number[] }>();
@@ -344,13 +368,13 @@ export class RoadsDebug implements RoadsDebugHook {
     const MT = d.mergedTris ?? new Float32Array(0);
     for (let i = 0; i + 13 <= MT.length; i += 13) {
       const e = mOf(MT[i + 12]);
-      for (let k = 0; k < 3; k++) { const c = heightColor(MT[i + 9 + k]); e.tp.push(MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2] + MERGED_LIFT); e.tc.push(c.r, c.g, c.b); }
+      for (let k = 0; k < 3; k++) { pushHeightColor(MT[i + 9 + k], e.tc); e.tp.push(MT[i + k * 3], MT[i + k * 3 + 1], MT[i + k * 3 + 2] + MERGED_LIFT); }
     }
     const M = d.merged ?? new Float32Array(0);
     for (let i = 0; i + 9 <= M.length; i += 9) {
-      const e = mOf(M[i + 8]), ca = heightColor(M[i + 6]), cb = heightColor(M[i + 7]);
+      const e = mOf(M[i + 8]);
       e.mp.push(M[i], M[i + 1], M[i + 2] + MERGED_LIFT, M[i + 3], M[i + 4], M[i + 5] + MERGED_LIFT);
-      e.mc.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b);
+      pushHeightColor(M[i + 6], e.mc); pushHeightColor(M[i + 7], e.mc);
     }
     const merged = new THREE.Group();
     for (const [cat, e] of mBy) {
@@ -360,6 +384,8 @@ export class RoadsDebug implements RoadsDebugHook {
     }
     this.add('merged', merged, 12);
 
+    });
+    this.lazy('ramps', () => {
     // Рампы: объём (непрозрачный и стекло) путей, которые не мост и не тоннель, — только у их отрезков, нарисованных
     // объёмом (у ж/д на земле объёмом и рельсы — их не берём)
     const rampEdges = new Map<number, number[]>();
@@ -368,11 +394,24 @@ export class RoadsDebug implements RoadsDebugHook {
       if (!L[i * LS + 7] || isBridge(ways[wi].tags) || isTunnel(ways[wi].tags)) continue;
       const l = rampEdges.get(wi); if (l) l.push(i); else rampEdges.set(wi, [i]);
     }
+    // Отрезки рамп — в сетку (клетка RAMP_CELL м, отрезок — во все клетки своей рамки с запасом): треугольник ищет
+    // только среди отрезков своей клетки, а не среди всех отрезков пути
+    const RAMP_CELL = 20, rampGrid = new Map<number, number[]>(), rk = (gx: number, gy: number) => gx * 100003 + gy;
+    const rampR = new Float64Array(nl);
+    for (const list of rampEdges.values()) for (const i of list) {
+      const j = i * LS, r = Math.hypot(R[i * 12] - R[i * 12 + 9], R[i * 12 + 1] - R[i * 12 + 10]) / 2 + RAMP_REACH_M;
+      rampR[i] = r;
+      const x0 = Math.floor((Math.min(L[j], L[j + 3]) - r) / RAMP_CELL), x1 = Math.floor((Math.max(L[j], L[j + 3]) + r) / RAMP_CELL);
+      const y0 = Math.floor((Math.min(L[j + 1], L[j + 4]) - r) / RAMP_CELL), y1 = Math.floor((Math.max(L[j + 1], L[j + 4]) + r) / RAMP_CELL);
+      for (let gx = x0; gx <= x1; gx++) for (let gy = y0; gy <= y1; gy++) { const k = rk(gx, gy); const c = rampGrid.get(k); if (c) c.push(i); else rampGrid.set(k, [i]); }
+    }
     const nearRamp = (wi: number, x: number, y: number) => {
-      for (const i of rampEdges.get(wi) ?? []) {
-        const j = i * LS, dx = L[j + 3] - L[j], dy = L[j + 4] - L[j + 1], l2 = dx * dx + dy * dy;
+      for (const i of rampGrid.get(rk(Math.floor(x / RAMP_CELL), Math.floor(y / RAMP_CELL))) ?? []) {
+        const j = i * LS;
+        if (L[j + 6] !== wi) continue;
+        const dx = L[j + 3] - L[j], dy = L[j + 4] - L[j + 1], l2 = dx * dx + dy * dy;
         const t = l2 ? Math.max(0, Math.min(1, ((x - L[j]) * dx + (y - L[j + 1]) * dy) / l2)) : 0;
-        const r = Math.hypot(R[i * 12] - R[i * 12 + 9], R[i * 12 + 1] - R[i * 12 + 10]) / 2 + RAMP_REACH_M;
+        const r = rampR[i];
         if ((x - L[j] - t * dx) ** 2 + (y - L[j + 1] - t * dy) ** 2 <= r * r) return true;
       }
       return false;
@@ -405,6 +444,8 @@ export class RoadsDebug implements RoadsDebugHook {
     }
     this.add('ramps', ramps, 5);
 
+    });
+
     // Выбор держится, если путь остался (по id)
     if (this.picks.length) {
       this.setPicks(this.picks.flatMap((p) => {
@@ -426,6 +467,7 @@ export class RoadsDebug implements RoadsDebugHook {
   clear() {
     for (const o of [...Object.values(this.objects), this.highlight]) if (o) { this.group.remove(o); dispose(o); }
     this.objects = {};
+    this.pending = {};
     this.kindGroups.clear();
     this.highlight = undefined;
     this.data = undefined;

@@ -795,10 +795,10 @@ export class RoadsLayer implements CustomLayerInterface {
     if (data.solid.positions.length && !onTerrain) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
     this.paint();
     this.filterKey = '#';
-    if (data.debug) this.debugHook?.install(data, ways, all, ([lng, lat]) => {
+    if (data.debug) timed('дороги: слой отладки', () => this.debugHook?.install(data, ways, all, ([lng, lat]) => {
       const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0);
       return [(c.x - origin.x) / m, -(c.y - origin.y) / m, onTerrain ? terrainGround.at([lng, lat]) : 0];
-    });
+    }));
     this.onBuilt?.();
   }
 

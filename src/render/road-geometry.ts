@@ -1865,6 +1865,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const es = adj[v];
     const groundRoad = es.some((ei) => { const w = edges[ei].way, t = ways[w].tags; return !PATHS.has(t.highway) && !isRailTags(t) && wayHeight[w] === undefined; });
     if (!groundRoad || !es.some((ei) => wayHeight[edges[ei].way] !== undefined)) continue;
+    // Переход насквозь (дорожка уровня проходит через узел, а не кончается в нём, way/91324594 layer=1 через
+    // съезды к мосту way/1428246388) — не упор: узел на подъёме к мосту, и закреплённый на земле он давал ступеньку
+    const through = es.filter((ei) => wayHeight[edges[ei].way] !== undefined).every((ei) => es.some((ej) => ej !== ei && edges[ej].way === edges[ei].way));
+    if (through) continue;
     if (es.every((ei) => wayHeight[edges[ei].way] === undefined || PATHS.has(ways[edges[ei].way].tags.highway))) { pinned[v] = 1; height[v] = 0; }
   }
 

@@ -2692,7 +2692,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   {
     const floor = new Float64Array(n).fill(-Infinity);
     const heap = new MinHeap();
-    for (let v = 0; v < n; v++) if (pinned[v]) { floor[v] = height[v]; heap.push(v, -height[v]); }
+    // Полотно моста на своей высоте (и свободный край, пока ровный) — опора: рампа от него не круче уклона дороги (иначе трамплин у моста)
+    const deckV = (v: number) => pinned[v] || adj[v].some((ei) => { const h = wayHeight[edges[ei].way] ?? 0; return h > 0 && height[edges[ei].a] >= h - 0.05 && height[edges[ei].b] >= h - 0.05; });
+    for (let v = 0; v < n; v++) if (deckV(v)) { floor[v] = height[v]; heap.push(v, -height[v]); }
     while (heap.size) {
       const [v, k] = heap.pop();
       if (-k < floor[v]) continue;
@@ -2704,7 +2706,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     const shift = new Float64Array(n).fill(Infinity);
     for (let v = 0; v < n; v++) {
-      if (pinned[v] || !pairOf[v].length || height[v] <= GROUND_EPS) continue;
+      if (deckV(v) || !pairOf[v].length || height[v] <= GROUND_EPS) continue;
       let nb = Infinity;
       for (let k = 0; k < pairOf[v].length; k += 2) {
         const p = pairOf[v][k], q = pairOf[v][k + 1], t = p.d / ((p.d + q.d) || 1);
@@ -2714,7 +2716,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (target < height[v] - 0.05) shift[v] = target - height[v];
     }
     for (let it = 0; it < 8; it++) for (let v = 0; v < n; v++) {
-      if (pinned[v] || adj[v].length !== 2) continue;
+      if (deckV(v) || adj[v].length !== 2) continue;
       const p = shift[other(edges[adj[v][0]], v)], q = shift[other(edges[adj[v][1]], v)];
       if (Number.isFinite(p) && Number.isFinite(q)) shift[v] = Math.min(shift[v], (p + q) / 2);
     }
@@ -2724,12 +2726,53 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (k !== shift[v]) continue;
       for (const ei of adj[v]) {
         const u = other(edges[ei], v), c = shift[v] + PAIR_SHIFT_RATE * len(edges[ei]);
-        if (pinned[u] || c >= 0 || c >= shift[u]) continue;
+        if (deckV(u) || c >= 0 || c >= shift[u]) continue;
         shift[u] = c; heap.push(u, c);
       }
     }
-    for (let v = 0; v < n; v++) if (!pinned[v] && shift[v] < 0) height[v] = Math.min(height[v], Math.max(height[v] + shift[v], floor[v], 0));
-  }
+    for (let v = 0; v < n; v++) if (!deckV(v) && shift[v] < 0) height[v] = Math.min(height[v], Math.max(height[v] + shift[v], floor[v], 0));
+      // Затем наоборот: полотно ниже встречного (его мост кончается раньше, а встречному ниже нельзя) поднимается к нему —
+    // не выше, чем успеть с уклоном дороги к закреплённым высотам и перекрёсткам на земле впереди (way/156362689 и
+    // way/218245861 шли на 2 м ниже встречного way/424210187)
+    const ceil = new Float64Array(n).fill(Infinity);
+    for (let v = 0; v < n; v++) if (pinned[v]) { ceil[v] = height[v]; heap.push(v, height[v]); }
+    while (heap.size) {
+      const [v, k] = heap.pop();
+      if (k > ceil[v]) continue;
+      for (const ei of adj[v]) {
+        const u = other(edges[ei], v), c = ceil[v] + ROAD_GRADE * len(edges[ei]);
+        if (c >= ceil[u]) continue;
+        ceil[u] = c; heap.push(u, c);
+      }
+    }
+    const rise = new Float64Array(n).fill(-Infinity);
+    for (let v = 0; v < n; v++) {
+      if (deckV(v) || !pairOf[v].length) continue;
+      let nb = -Infinity;
+      for (let k = 0; k < pairOf[v].length; k += 2) {
+        const p = pairOf[v][k], q = pairOf[v][k + 1], t = p.d / ((p.d + q.d) || 1);
+        nb = Math.max(nb, height[p.u] + (height[q.u] - height[p.u]) * t);
+      }
+      const target = Math.min(nb, ceil[v]);
+      if (target > height[v] + 0.05) rise[v] = target - height[v];
+    }
+    for (let it = 0; it < 8; it++) for (let v = 0; v < n; v++) {
+      if (deckV(v) || adj[v].length !== 2) continue;
+      const p = rise[other(edges[adj[v][0]], v)], q = rise[other(edges[adj[v][1]], v)];
+      if (Number.isFinite(p) && Number.isFinite(q)) rise[v] = Math.max(rise[v], (p + q) / 2);
+    }
+    for (let v = 0; v < n; v++) if (Number.isFinite(rise[v])) heap.push(v, -rise[v]);
+    while (heap.size) {
+      const [v, k] = heap.pop();
+      if (-k !== rise[v]) continue;
+      for (const ei of adj[v]) {
+        const u = other(edges[ei], v), c = rise[v] - PAIR_SHIFT_RATE * len(edges[ei]);
+        if (deckV(u) || c <= 0 || c <= rise[u]) continue;
+        rise[u] = c; heap.push(u, -c);
+      }
+    }
+    for (let v = 0; v < n; v++) if (!deckV(v) && rise[v] > 0) height[v] = Math.max(height[v], Math.min(height[v] + rise[v], ceil[v]));
+}
   /** Высоты до площадок: что изменили площадки — переносится на встречное полотно (ниже). */
   const prePad = Float64Array.from(height);
   const pads: Pad[] = [];
@@ -2799,11 +2842,21 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           // трогает. Не успеть к нему от края площадки — площадка на ветке короче; не успеть и от самого узла — ветка
           // остаётся своим профилем (иначе узел у соседнего перекрёстка проваливался к площадке на земле, ТТК у
           // way/301160868 и way/11651355 — с 5 м до 1.6 м, а у моста way/23581490 — стенка 2 м)
-          const stop = wk.findIndex(({ w }) => pinned[w] || adj[w].length > 2);
+          // (и начало чужого моста — его свободный край: иначе рампа от площадки уходила вниз прямо от края, трамплин
+          // у моста way/23016323 перед way/424210187; свой мост ветки спускается дальше с ней)
+          const armWay = edges[arms[i]].way;
+          const stop = wk.findIndex(({ w }) => pinned[w] || adj[w].length > 2 || adj[w].some((ej) => { const h = wayHeight[edges[ej].way] ?? 0; return edges[ej].way !== armWay && h > 0 && height[edges[ej].a] >= h - 0.05 && height[edges[ej].b] >= h - 0.05; }));
           if (stop >= 0) {
             const { w, d } = wk[stop], dz = Math.abs(height[w] - zOf(pad, xs[w], ys[w]));
             if (dz > 0.05) D = Math.min(D, d - dz / grade);
             if (D < 0) return;
+            // Успеть надо от края зоны (её высоты на плоскости там), а не от продолжения плоскости до упора: на рампе
+            // наклонная плоскость у упора почти на его высоте, а край зоны — ниже (трамплин перед мостом way/23016323)
+            const zAt = (dd: number) => { let z = pad.h; for (const r of wk) { if (r.d > dd) break; z = zOf(pad, xs[r.w], ys[r.w]); } return z; };
+            const lastIn = (dd: number) => { let x = 0; for (const r of wk) { if (r.d > dd) break; x = r.d; } return x; };
+            while (D > 0 && Math.abs(height[w] - zAt(D)) > grade * (d - lastIn(D)) + 0.05) D -= 1;
+            // разгон — от последней вершины зоны
+            if (D < armD[i]) D = lastIn(D);
           }
           let edgeZ = pad.h;
           for (let k = 0; k < wk.length; k++) {
@@ -2828,7 +2881,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   {
     const floor = new Float64Array(n).fill(-Infinity);
     const heap = new MinHeap();
-    for (let v = 0; v < n; v++) if (pinned[v]) { floor[v] = height[v]; heap.push(v, -height[v]); }
+    const deckV = (v: number) => pinned[v] || adj[v].some((ei) => { const h = wayHeight[edges[ei].way] ?? 0; return h > 0 && height[edges[ei].a] >= h - 0.05 && height[edges[ei].b] >= h - 0.05; });
+    for (let v = 0; v < n; v++) if (deckV(v)) { floor[v] = height[v]; heap.push(v, -height[v]); }
     while (heap.size) {
       const [v, k] = heap.pop();
       if (-k < floor[v]) continue;
@@ -2881,7 +2935,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (let v = 0; v < n; v++) if (hi[v] < height[v]) shift[v] = hi[v] - height[v];
     spread(shift, 1, PAIR_SHIFT_RATE);
     const next = Float64Array.from(height);
-    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && shift[v] < 0) next[v] = Math.min(height[v], Math.max(height[v] + shift[v], floor[v], 0));
+    for (let v = 0; v < n; v++) if (!deckV(v) && padOf[v] < 0 && shift[v] < 0) next[v] = Math.min(height[v], Math.max(height[v] + shift[v], floor[v], 0));
     // Наоборот: свою ветку площадка опустила, а соседнее полотно за ней не может (ему подниматься к своему мосту) —
     // ветка остаётся вровень с соседом (не выше, чем была до площадки)
     const lo = new Float64Array(n).fill(-Infinity);

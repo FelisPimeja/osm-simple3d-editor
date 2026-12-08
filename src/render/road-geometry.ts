@@ -226,6 +226,8 @@ const RAIL_FILL_MAX_M = 1000;
 const RAIL_FILL_MIN_M = 0.5;
 /** Соседний параллельный путь — не дальше, м (междупутье с запасом на несколько путей). */
 const RAIL_PARALLEL_M = 15;
+/** Путь пучка опускается до соседей не дальше этого от места, где его цепочка выходит на землю, м (подход к насыпи). */
+const BUNDLE_GROUND_M = 400;
 /** Стрелка, до которой подъём к мосту дошёл ниже этого, остаётся на земле, м. */
 const RAIL_JUNCTION_GROUND_M = 1.5;
 /**
@@ -2291,10 +2293,37 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       floor.set(best);
     }
+    // Опускаются только вершины цепочек, выходящих на землю, не дальше BUNDLE_GROUND_M от этого конца: главный ход по насыпи между
+    // мостами, рядом с которым спускается парк путей, остаётся на своей высоте. Концы цепочки (стрелки) — нет: стрелка
+    // съезда с главного хода — его вершина
+    const toGround = new Uint8Array(n);
+    {
+      const seen = new Uint8Array(edges.length);
+      for (let s0 = 0; s0 < n; s0++) {
+        if (!railDeg[s0] || railDeg[s0] === 2) continue;
+        for (const e0 of adj[s0]) {
+          if (!railE[e0] || seen[e0]) continue;
+          const vs = [s0], ds = [0];
+          let v = s0, ei = e0;
+          for (;;) {
+            seen[ei] = 1;
+            const u = other(edges[ei], v);
+            vs.push(u); ds.push(ds[ds.length - 1] + len(edges[ei]));
+            if (railDeg[u] !== 2) break;
+            const next = adj[u].find((ej) => ej !== ei && railE[ej]);
+            if (next === undefined) break;
+            v = u; ei = next;
+          }
+          const last = vs.length - 1, total = ds[last];
+          const g0 = Math.abs(height[vs[0]]) <= 0.05, g1 = Math.abs(height[vs[last]]) <= 0.05;
+          for (let i = 1; i < last; i++) if ((g0 && ds[i] <= BUNDLE_GROUND_M) || (g1 && total - ds[i] <= BUNDLE_GROUND_M)) toGround[vs[i]] = 1;
+        }
+      }
+    }
     for (let round = 0; round < 30; round++) {
       let changed = false;
       for (let v = 0; v < n; v++) {
-        if (!railDeg[v] || pinned[v] || !raisedChain[v] || height[v] <= 0.05) continue;
+        if (!railDeg[v] || pinned[v] || !raisedChain[v] || !toGround[v] || height[v] <= 0.05) continue;
         const own = adj[v].filter((ei) => railE[ei]);
         const e0 = edges[own[0]], l0 = len(e0) || 1, dx = (xs[e0.b] - xs[e0.a]) / l0, dy = (ys[e0.b] - ys[e0.a]) / l0;
         const gx = Math.floor(xs[v] / CELL), gy = Math.floor(ys[v] / CELL);
@@ -2312,6 +2341,22 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (h < height[v] - 1e-3) { height[v] = h; changed = true; }
       }
       if (!changed) break;
+    }
+    // Без обрывов: опущенный путь, примыкающий к высокому, поднимается к нему с уклоном рельсов
+    {
+      const heap = new MinHeap();
+      for (let v = 0; v < n; v++) if (railDeg[v] && height[v] > 0.05) heap.push(v, -height[v]);
+      while (heap.size) {
+        const [v, k] = heap.pop();
+        if (-k < height[v]) continue;
+        for (const ei of adj[v]) {
+          if (!railE[ei]) continue;
+          const u = other(edges[ei], v), h = height[v] - RAIL_GRADE * len(edges[ei]);
+          if (pinned[u] || h <= height[u] + 1e-3) continue;
+          height[u] = h;
+          heap.push(u, -h);
+        }
+      }
     }
   }
   capUnder();

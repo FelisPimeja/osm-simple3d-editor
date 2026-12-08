@@ -275,8 +275,8 @@ const FACE_CUT_MAX_M = 40;
 const NOTCH_W_M = 3;
 const NOTCH_D_M = 1.5;
 const NOTCH_MIN_D_M = 0.05;
-/** Грани в одной плоскости (один полигон): уклоны расходятся не больше (сумма по осям), высоты углов — не больше, м. */
-const PLANE_GRAD_TOL = 0.004;
+/** Грани в одной плоскости (один полигон): уклоны расходятся не больше (сумма по осям), высоты углов — не больше, м. Главное — высоты: начало подъёма с плавно растущим уклоном (на 0,1–0,2 % за отрезок) иначе резалось на каждом отрезке. */
+const PLANE_GRAD_TOL = 0.02;
 const PLANE_Z_TOL = 0.03;
 /** Пути считаются идущими рядом, если рядом не меньше этой длины, м. */
 const SIDE_BY_SIDE_MIN_M = 10;
@@ -4370,11 +4370,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         return f.ring.every(([x, y]) => Math.abs(zOn(f, x, y) - zOn(rep, x, y)) <= PLANE_Z_TOL);
       };
       const clusters: number[][] = [];
-      // Всё на земле (плоскость z = 0) — один полигон, даже не связанный: иначе сеть на земле распадалась на тысячи
-      // отдельных кусков, у каждого — своё вычитание
-      const flat: number[] = [];
-      faces.forEach((f, fi) => { if (Math.abs(f.pl[0]) + Math.abs(f.pl[1]) <= PLANE_GRAD_TOL && f.ring.every(([x, y]) => Math.abs(zOn(f, x, y)) <= PLANE_Z_TOL)) { cluster[fi] = 0; flat.push(fi); } });
-      if (flat.length) clusters.push(flat);
+      // Всё на земле — один полигон, даже не связанный: иначе сеть на земле распадалась на тысячи отдельных кусков, у
+      // каждого — своё вычитание.
+      // Горизонтальные грани на одной высоте (на земле — поверхность полотна, 8 см) — тоже один полигон
+      const flatBy = new Map<number, number[]>();
+      faces.forEach((f, fi) => {
+        if (Math.abs(f.pl[0]) + Math.abs(f.pl[1]) > 1e-4) return;
+        const kz = Math.round(f.pl[2] / PLANE_Z_TOL), l = flatBy.get(kz);
+        if (l) l.push(fi); else flatBy.set(kz, [fi]);
+      });
+      for (const l of flatBy.values()) { for (const fi of l) cluster[fi] = clusters.length; clusters.push(l); }
       for (let s0 = 0; s0 < faces.length; s0++) {
         if (cluster[s0] >= 0) continue;
         const ci = clusters.length, members = [s0], rep = faces[s0];

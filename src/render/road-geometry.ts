@@ -2854,7 +2854,23 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const rise = new Float64Array(n).fill(-Infinity);
     for (let v = 0; v < n; v++) if (lo[v] > next[v]) rise[v] = lo[v] - next[v];
     spread(rise, -1, PAIR_SHIFT_RATE);
-    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && rise[v] > 0) next[v] = Math.min(prePad[v], next[v] + rise[v]);
+    // Не выше, чем отсюда успеть с уклоном дороги к закреплённым высотам и площадкам (перекрёсток на земле впереди:
+    // поднятый вслед за встречным way/156362689 обрывался на 2.6 м в узле с way/218245861)
+    const ceil = new Float64Array(n).fill(Infinity);
+    {
+      const heap = new MinHeap();
+      for (let v = 0; v < n; v++) if (pinned[v] || padOf[v] >= 0) { ceil[v] = next[v]; heap.push(v, next[v]); }
+      while (heap.size) {
+        const [v, k] = heap.pop();
+        if (k > ceil[v]) continue;
+        for (const ei of adj[v]) {
+          const u = other(edges[ei], v), c = ceil[v] + ROAD_GRADE * len(edges[ei]);
+          if (c >= ceil[u]) continue;
+          ceil[u] = c; heap.push(u, c);
+        }
+      }
+    }
+    for (let v = 0; v < n; v++) if (!pinned[v] && padOf[v] < 0 && rise[v] > 0) next[v] = Math.max(next[v], Math.min(prePad[v], next[v] + rise[v], ceil[v]));
     height.set(next);
   }
   // Без одиночных бугров: свободная вершина дороги не выше обеих соседних по пути (подтянутая раньше к параллельному

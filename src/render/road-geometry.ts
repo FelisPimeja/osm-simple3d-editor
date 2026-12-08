@@ -2689,7 +2689,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // своего предела (подняться с уклоном дороги к своему мосту). До площадок стыков: узел слияния на высоте встречного,
   // площадка строится уже от неё (way/71912543 у way/218245861 спускался на 60 м позже). Сдвиг вниз гаснет вдоль
   // линии (PAIR_SHIFT_RATE), а не по вершинам — без волн
-  const prePair = (partnerH: Float64Array, lift = true) => {
+  const prePair = (partnerH: Float64Array) => {
     const floor = new Float64Array(n).fill(-Infinity);
     const heap = new MinHeap();
     // Полотно моста на своей высоте (и свободный край, пока ровный) — опора: рампа от него не круче уклона дороги (иначе трамплин у моста)
@@ -2734,7 +2734,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       // Затем наоборот: полотно ниже встречного (его мост кончается раньше, а встречному ниже нельзя) поднимается к нему —
     // не выше, чем успеть с уклоном дороги к закреплённым высотам и перекрёсткам на земле впереди (way/156362689 и
     // way/218245861 шли на 2 м ниже встречного way/424210187)
-    if (!lift) return;
     const ceil = new Float64Array(n).fill(Infinity);
     for (let v = 0; v < n; v++) if (pinned[v]) { ceil[v] = height[v]; heap.push(v, height[v]); }
     while (heap.size) {
@@ -2752,7 +2751,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       let nb = -Infinity;
       for (let k = 0; k < pairOf[v].length; k += 2) {
         const p = pairOf[v][k], q = pairOf[v][k + 1], t = p.d / ((p.d + q.d) || 1);
-        nb = Math.max(nb, partnerH[p.u] + (partnerH[q.u] - partnerH[p.u]) * t);
+        const h = partnerH[p.u] + (partnerH[q.u] - partnerH[p.u]) * t, f = Math.max(floor[p.u], 0) + (Math.max(floor[q.u], 0) - Math.max(floor[p.u], 0)) * t;
+        // Только к соседу на его пределе (спускается с полным уклоном от своего моста, ниже ему нельзя): полотно держит
+        // уровень и спускается вровень с ним. К любому выше — нет: оба тянулись бы друг к другу и менялись местами (волны)
+        if (h <= f + 0.05) nb = Math.max(nb, h);
       }
       const target = Math.min(nb, ceil[v]);
       if (target > height[v] + 0.05) rise[v] = target - height[v];
@@ -2807,8 +2809,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           let D = 0;
           for (const ej of arms) {
             if (ej === ei) continue;
-            const [ox, oy] = dir(ej), sn = Math.max(Math.abs(ax * oy - ay * ox), Math.sin(PAD_MIN_ANGLE * Math.PI / 180)), cs = Math.abs(ax * ox + ay * oy);
-            D = Math.max(D, (hw(ej) + hw(ei) * cs) / sn);
+            const [ox, oy] = dir(ej), dot = ax * ox + ay * oy;
+            // Ветка в другую сторону (продолжение пути за узлом, тупой угол) — ленты за узлом не перекрываются: зона —
+            // на полширины соседней (а не до PAD_MAX_M, как у почти параллельных: way/218245861 за узлом с
+            // way/218245871 лежал на земле 60 м)
+            if (dot <= 0) { D = Math.max(D, hw(ej)); continue; }
+            const sn = Math.max(Math.abs(ax * oy - ay * ox), Math.sin(PAD_MIN_ANGLE * Math.PI / 180));
+            D = Math.max(D, (hw(ej) + hw(ei) * dot) / sn);
           }
           return Math.min(PAD_MAX_M, D + PAD_MARGIN_M);
         });
@@ -2884,7 +2891,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   runPads();
   const afterPads1 = Float64Array.from(height);
   height.set(beforePads);
-  prePair(afterPads1, false);
+  prePair(afterPads1);
   const prePad = Float64Array.from(height);
   runPads();
   // Встречное полотно — вслед за площадкой: ветка, которую площадка опустила, задаёт предел и соседнему

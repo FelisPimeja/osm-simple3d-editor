@@ -2238,8 +2238,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       lim[v] = 0;
       const dir = (ei: number) => { const u = other(edges[ei], v), l = len(edges[ei]) || 1; return [(xs[u] - xs[v]) / l, (ys[u] - ys[v]) / l]; };
       for (const ei of own) {
-        const u0 = other(edges[ei], v);
-        if (Math.abs(height[u0]) <= 0.05) continue;
         const [ax, ay] = dir(ei), ha = roadWidth(ways[edges[ei].way].tags) / 2;
         let D = 0;
         for (const ej of own) {
@@ -2248,20 +2246,25 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           if (sn < Math.sin(2 * Math.PI / 180)) continue;
           D = Math.max(D, (roadWidth(ways[edges[ej].way].tags) / 2 + ha * cs) / sn);
         }
-        const shift = Math.max(0, Math.min(D, APPROACH_FLAT_MAX_M) - JUNCTION_FLAT_M);
-        const chain: [number, number][] = [];
-        let cur = ei, at = v, d = 0, ok = true;
-        while (d < 400) {
-          const w = other(edges[cur], at);
-          d += len(edges[cur]);
-          if (pinned[w]) { if (Math.abs(height[w]) > railLim(d - shift) + 0.05) ok = false; break; }
-          chain.push([w, d]);
-          if (railDeg[w] !== 2) break;
-          const next = adj[w].find((ej) => ej !== cur && railE[ej]);
-          if (next === undefined) break;
-          cur = next; at = w;
+        // Ровный участок не помещается до закреплённой высоты (мост близко) — подъём сразу от стрелки
+        const full = Math.max(0, Math.min(D, APPROACH_FLAT_MAX_M) - JUNCTION_FLAT_M);
+        for (const shift of full > 0 ? [full, 0] : [0]) {
+          const chain: [number, number][] = [];
+          let cur = ei, at = v, d = 0, ok = true;
+          while (d < 400) {
+            const w = other(edges[cur], at);
+            d += len(edges[cur]);
+            if (pinned[w]) { if (Math.abs(height[w]) > railLim(d - shift) + 0.05) ok = false; break; }
+            chain.push([w, d]);
+            if (railDeg[w] !== 2) break;
+            const next = adj[w].find((ej) => ej !== cur && railE[ej]);
+            if (next === undefined) break;
+            cur = next; at = w;
+          }
+          if (!ok) continue;
+          for (const [w, dd] of chain) lim[w] = Math.min(lim[w], railLim(dd - shift));
+          break;
         }
-        if (ok) for (const [w, dd] of chain) lim[w] = Math.min(lim[w], railLim(dd - shift));
       }
     }
     railSwitchCap = () => { for (let v = 0; v < n; v++) if (lim[v] < Infinity) height[v] = Math.max(-lim[v], Math.min(lim[v], height[v])); };

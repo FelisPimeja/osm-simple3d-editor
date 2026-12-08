@@ -275,6 +275,9 @@ const FACE_CUT_MAX_M = 40;
 const NOTCH_W_M = 3;
 const NOTCH_D_M = 1.5;
 const NOTCH_MIN_D_M = 0.05;
+/** Узкая щель на контуре: устье не шире, м, — срезается и при глубине до, м. */
+const NOTCH_SLOT_W_M = 1.5;
+const NOTCH_SLOT_D_M = 20;
 /** Грани в одной плоскости (один полигон): уклоны расходятся не больше (сумма по осям), высоты углов — не больше, м. Главное — высоты: начало подъёма с плавно растущим уклоном (на 0,1–0,2 % за отрезок) иначе резалось на каждом отрезке. */
 const PLANE_GRAD_TOL = 0.02;
 const PLANE_Z_TOL = 0.03;
@@ -4321,7 +4324,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
             if (cross >= 0 || c < 1e-3 || c > NOTCH_W_M) continue;
             const depth = Math.abs((p1[0] - p0[0]) * cy - (p1[1] - p0[1]) * cx) / c;
             // Почти на прямой (меньше NOTCH_MIN_D_M) — не выгрыз: вырожденный треугольник зацикливал вычитание (Clipper)
-            if (depth > NOTCH_D_M || depth < NOTCH_MIN_D_M) continue;
+            // Узкая щель вдоль края (устье до NOTCH_SLOT_W_M) — и глубокая, до NOTCH_SLOT_D_M: клин между лентами,
+            // сошедшимися под малым углом. Развилка дорог — не она: устье между расходящимися ветками широкое
+            const slot = c <= NOTCH_SLOT_W_M && depth <= NOTCH_SLOT_D_M;
+            if ((depth > NOTCH_D_M && !slot) || depth < NOTCH_MIN_D_M) continue;
             notches.push([p0, p1, p2]);
             ring.splice(i, 1); i--; changed = true;
           }

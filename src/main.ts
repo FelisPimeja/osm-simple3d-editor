@@ -20824,10 +20824,12 @@ document.addEventListener('click', (e) => {
 
 async function doUpload() {
   if (uploading || deletingIndoorWalls) return;
-  await bgCheck?.catch(() => {});
-  const s = server();
+  // Флаг — до ожидания фоновой проверки: иначе второй клик за это время проходит проверку выше
+  // и правки уходят двумя changeset (#93: второй получает 409 на версиях до первой отправки)
   uploading = true;
   renderChanges();
+  await bgCheck?.catch(() => {});
+  const s = server();
   try {
     const repaired = repairNewRelationRings();
     if (repaired.length) console.warn('[upload] пути колец пересобраны по геометрии:', repaired.join(', '));

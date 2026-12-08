@@ -149,6 +149,20 @@ export function unionRings(rings: [number, number][][]): { outer: [number, numbe
   return pols.map(({ outer, holes: hs }) => ({ outer, holes: hs }));
 }
 
+/** Многоугольники (внешнее кольцо и дыры) — в порядок: самопересечения после правки контура снимаются объединением. */
+export function cleanPolygons(pols: { outer: [number, number][]; holes: [number, number][][] }[]): { outer: [number, number][]; holes: [number, number][][] }[] {
+  const paths = pols.flatMap((pl) => [dedupe(toPath(pl.outer, true)), ...pl.holes.map((h) => dedupe(toPath(h, false)))]).filter((p) => p.length >= 3);
+  const out = ops.union(paths).map((p) => despike(dedupe(p))).filter((p) => p.length >= 3);
+  const outers = out.filter((p) => area(p) > 0), holes = out.filter((p) => area(p) < 0);
+  const res = outers.map((o) => ({ o, outer: fromPath(o), holes: [] as [number, number][][] }));
+  for (const h of holes) {
+    let best = -1, bestA = Infinity;
+    res.forEach((pl, i) => { const a = area(pl.o); if (a < bestA && inRing(h[0], pl.o)) { best = i; bestA = a; } });
+    if (best >= 0) res[best].holes.push(fromPath(h));
+  }
+  return res.map(({ outer, holes: hs }) => ({ outer, holes: hs }));
+}
+
 /** Замер последней разбивки (мс): подготовка контуров и ячейки. */
 export const partitionStats = { prep: 0, cells: 0, fps: 0, quads: 0 };
 export function partition(fps: Footprint[]): OwnedPiece[] {

@@ -3,7 +3,7 @@ import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, ROAD_LINE_KINDS, r
 import { ShapeUtils, Vector2 } from 'three';
 import { type Polygon as ClipPolygon } from 'polygon-clipping';
 import { pointInRing, type LonLat } from '../osm/model';
-import { partition, polygonDifference, unionRings, type Footprint } from './road-partition';
+import { cleanPolygons, partition, polygonDifference, unionRings, type Footprint } from './road-partition';
 
 /**
  * Объёмные мосты, тоннели и развязки (эксперимент).
@@ -246,6 +246,8 @@ const JUNCTION_FLAT_M = 8;
 /** Площадка стыка: зона ветки — пока её лента перекрывает соседние (полуширины / синус) + запас, м; не длиннее, м. */
 const PAD_MARGIN_M = 4;
 const PAD_MAX_M = 60;
+/** Узел площадки ниже этого над землёй — площадка ровно на земле, м. */
+const PAD_GROUND_M = 0.3;
 /** Угол между ветками для расчёта зоны — не меньше, ° (почти параллельные иначе дали бы бесконечную зону). */
 const PAD_MIN_ANGLE = 8;
 /** Сквозной путь площадки: пара веток расходится не меньше чем на 180° − этот угол. */
@@ -269,6 +271,10 @@ const FACE_TOL_M = 0.02;
 const FACE_STEP_M = 2;
 /** Заливки и заплатки длиннее (диагональ рамки), м, рисуются целиком, без вычитания лент. */
 const FACE_CUT_MAX_M = 40;
+/** Выгрыз на контуре слитых лент: хорда между соседями вогнутой вершины не длиннее, м, вершина от неё не дальше, м. */
+const NOTCH_W_M = 3;
+const NOTCH_D_M = 1.5;
+const NOTCH_MIN_D_M = 0.05;
 /** Грани в одной плоскости (один полигон): уклоны расходятся не больше (сумма по осям), высоты углов — не больше, м. */
 const PLANE_GRAD_TOL = 0.004;
 const PLANE_Z_TOL = 0.03;
@@ -2647,7 +2653,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           const s = (height[pa.w] - height[pb.w]) / l2;
           gx = s * ux; gy = s * uy;
         }
-        const pad: Pad = { x: xs[v], y: ys[v], h: height[v], gx, gy }, pi = pads.length;
+        // Узел почти на земле (подъём только начинается) — площадка ровно на земле: иначе она в паре сантиметров над
+        // землёй, наклонная, и полотно у перекрёстка распадалось на несколько плоскостей
+        const nearGround = !pinned[v] && Math.abs(height[v]) < PAD_GROUND_M;
+        const pad: Pad = { x: xs[v], y: ys[v], h: nearGround ? 0 : height[v], gx: nearGround ? 0 : gx, gy: nearGround ? 0 : gy }, pi = pads.length;
         pads.push(pad);
         if (!pinned[v]) height[v] = pad.h;
         padOf[v] = pi;
@@ -4296,11 +4305,48 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         return best;
       };
       const zAt = (x: number, y: number) => { const f = owner(x, y, nRib); return f ? zOn(f, x, y) : 0; };
-      // Заливки, заплатки, закрытые дыры — треугольниками, высоты вершин — с граней лент
-      for (const ring of [...extra, ...closed]) {
+      // Выгрызы на контуре (сложные примыкания, углы заплаток) — спрямляются: вогнутая вершина, у которой хорда между
+      // соседями не длиннее NOTCH_W_M и вершина от неё не дальше NOTCH_D_M, срезается (на копии кольца, по нескольку
+      // проходов); треугольник — к контуру и как заплатка
+      const notches: [number, number][][] = [];
+      if (ROAD_LINE_KINDS[kind] === 'road') for (const pl of pols) for (const ring0 of [pl.outer, ...pl.holes]) {
+        const ring = ring0.slice();
+        for (let pass = 0, changed = true; changed && pass < 4 && ring.length > 3; pass++) {
+          changed = false;
+          for (let i = 0; i < ring.length && ring.length > 3; i++) {
+            const p0 = ring[(i + ring.length - 1) % ring.length], p1 = ring[i], p2 = ring[(i + 1) % ring.length];
+            const cx = p2[0] - p0[0], cy = p2[1] - p0[1], c = Math.hypot(cx, cy);
+            const cross = (p1[0] - p0[0]) * (p2[1] - p1[1]) - (p1[1] - p0[1]) * (p2[0] - p1[0]);
+            // Внутренность — слева (внешнее кольцо против часовой, дыры по часовой): вогнутая — поворот направо
+            if (cross >= 0 || c < 1e-3 || c > NOTCH_W_M) continue;
+            const depth = Math.abs((p1[0] - p0[0]) * cy - (p1[1] - p0[1]) * cx) / c;
+            // Почти на прямой (меньше NOTCH_MIN_D_M) — не выгрыз: вырожденный треугольник зацикливал вычитание (Clipper)
+            if (depth > NOTCH_D_M || depth < NOTCH_MIN_D_M) continue;
+            notches.push([p0, p1, p2]);
+            ring.splice(i, 1); i--; changed = true;
+          }
+        }
+      }
+      // Контур — исходный вместе с треугольниками выгрызов (объединением: хорда могла пересечь соседний край, правка
+      // колец на месте давала самопересечения, и вычитание зацикливалось)
+      // Заливке — исходное объединение (вычитание по очищенному контуру у JS-Clipper зацикливалось: рёбра в долях
+      // сантиметра от соседних); выгрызы в ней — свои треугольники
+      const polsFill = pols;
+      if (notches.length) { try { pols = cleanPolygons([...pols, ...notches.map((t) => ({ outer: t, holes: [] }))]); } catch { /* как есть */ } }
+      // Заливки, заплатки, закрытые дыры, выгрызы — треугольниками в плоскости грани ленты под их серединой (не по
+      // высотам углов с разных лент: иначе каждый треугольник — своя плоскость, отдельный полигон у стыка)
+      let nNotch0 = Infinity;
+      for (const [ri, ring] of [...extra, ...closed, ...notches].entries()) {
+        if (ri === extra.length + closed.length) nNotch0 = faces.length;
         let tris: number[][];
         try { tris = ShapeUtils.triangulateShape(ring.map(([x, y]) => new Vector2(x, y)), []); } catch { continue; }
-        for (const t of tris) { const fi = faces.length; addFace(t.map((c) => [ring[c][0], ring[c][1], zAt(ring[c][0], ring[c][1])])); if (faces.length > fi) toGrid(fi); }
+        for (const t of tris) {
+          const cx = (ring[t[0]][0] + ring[t[1]][0] + ring[t[2]][0]) / 3, cy = (ring[t[0]][1] + ring[t[1]][1] + ring[t[2]][1]) / 3;
+          const o = owner(cx, cy, nRib);
+          const fi = faces.length;
+          addFace(t.map((c) => [ring[c][0], ring[c][1], o ? zOn(o, ring[c][0], ring[c][1]) : zAt(ring[c][0], ring[c][1])]));
+          if (faces.length > fi) toGrid(fi);
+        }
       }
       /** Над землёй у точки с отметкой z: над рельефом (с ним) или над нулём. */
       const hAt = (x: number, y: number, z: number) => z - (terrain ? terrainAt(terrain, x, y) : 0);
@@ -4348,10 +4394,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       type Pol = { outer: [number, number][]; holes: [number, number][][] };
       const toPols = (ps: [number, number][][][]): Pol[] => ps.map((pol) => ({ outer: pol[0].slice(0, -1), holes: pol.slice(1).map((r) => r.slice(0, -1)) }));
       /** Залить полигоны в плоскости rep; их рёбра — переломы (на внешнем контуре совпадают с ним — он поверх). */
-      const emit = (cp: Pol[], rep: Face) => {
+      const emit = (cp: Pol[], rep: Face, seams = true) => {
         for (const { outer, holes } of cp) {
           if (outer.length < 3) continue;
-          for (const r of [outer, ...holes]) r.forEach((p, i) => {
+          if (seams) for (const r of [outer, ...holes]) r.forEach((p, i) => {
             const q = r[(i + 1) % r.length], zp = zOn(rep, p[0], p[1]), zq = zOn(rep, q[0], q[1]);
             mergedSeams.push(p[0], p[1], zp, q[0], q[1], zq, hAt(p[0], p[1], zp), hAt(q[0], q[1], zq), kind);
           });
@@ -4376,7 +4422,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         try {
           if (ci === big) {
             const others = faces.filter((_, fi) => !inBig[fi]).map((f) => [f.ring]);
-            emit(others.length ? toPols(polygonDifference(pols.map((pl) => [pl.outer, ...pl.holes]), others)) : pols, rep);
+            emit(others.length ? toPols(polygonDifference(polsFill.map((pl) => [pl.outer, ...pl.holes]), others)) : polsFill, rep);
+            // Выгрызы этого полигона — сверх исходного объединения, своими треугольниками (без рёбер: та же плоскость)
+            for (const fi of members) if (fi >= nNotch0) emit([{ outer: faces[fi].ring, holes: [] }], rep, false);
             return;
           }
           // Остальные — объединение граней без граней прежних полигонов, что на них налегают (кроме самого большого: он

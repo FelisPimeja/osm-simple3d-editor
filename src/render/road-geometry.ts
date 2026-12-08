@@ -2689,7 +2689,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // своего предела (подняться с уклоном дороги к своему мосту). До площадок стыков: узел слияния на высоте встречного,
   // площадка строится уже от неё (way/71912543 у way/218245861 спускался на 60 м позже). Сдвиг вниз гаснет вдоль
   // линии (PAIR_SHIFT_RATE), а не по вершинам — без волн
-  {
+  const prePair = (partnerH: Float64Array, lift = true) => {
     const floor = new Float64Array(n).fill(-Infinity);
     const heap = new MinHeap();
     // Полотно моста на своей высоте (и свободный край, пока ровный) — опора: рампа от него не круче уклона дороги (иначе трамплин у моста)
@@ -2710,7 +2710,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       let nb = Infinity;
       for (let k = 0; k < pairOf[v].length; k += 2) {
         const p = pairOf[v][k], q = pairOf[v][k + 1], t = p.d / ((p.d + q.d) || 1);
-        nb = Math.min(nb, height[p.u] + (height[q.u] - height[p.u]) * t);
+        nb = Math.min(nb, partnerH[p.u] + (partnerH[q.u] - partnerH[p.u]) * t);
       }
       const target = Math.max(nb, floor[v], 0);
       if (target < height[v] - 0.05) shift[v] = target - height[v];
@@ -2734,6 +2734,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       // Затем наоборот: полотно ниже встречного (его мост кончается раньше, а встречному ниже нельзя) поднимается к нему —
     // не выше, чем успеть с уклоном дороги к закреплённым высотам и перекрёсткам на земле впереди (way/156362689 и
     // way/218245861 шли на 2 м ниже встречного way/424210187)
+    if (!lift) return;
     const ceil = new Float64Array(n).fill(Infinity);
     for (let v = 0; v < n; v++) if (pinned[v]) { ceil[v] = height[v]; heap.push(v, height[v]); }
     while (heap.size) {
@@ -2751,7 +2752,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       let nb = -Infinity;
       for (let k = 0; k < pairOf[v].length; k += 2) {
         const p = pairOf[v][k], q = pairOf[v][k + 1], t = p.d / ((p.d + q.d) || 1);
-        nb = Math.max(nb, height[p.u] + (height[q.u] - height[p.u]) * t);
+        nb = Math.max(nb, partnerH[p.u] + (partnerH[q.u] - partnerH[p.u]) * t);
       }
       const target = Math.min(nb, ceil[v]);
       if (target > height[v] + 0.05) rise[v] = target - height[v];
@@ -2772,13 +2773,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
     for (let v = 0; v < n; v++) if (!deckV(v) && rise[v] > 0) height[v] = Math.max(height[v], Math.min(height[v] + rise[v], ceil[v]));
-}
+  };
   /** Высоты до площадок: что изменили площадки — переносится на встречное полотно (ниже). */
-  const prePad = Float64Array.from(height);
   const pads: Pad[] = [];
   /** Площадка вершины (в её зоне), −1 — нет. */
   const padOf = new Int32Array(n).fill(-1);
-  {
+  const runPads = () => {
+    pads.length = 0; padOf.fill(-1);
     const zOf = (p: Pad, x: number, y: number) => p.h + p.gx * (x - p.x) + p.gy * (y - p.y);
     for (let v = 0; v < n; v++) {
       for (const rail of [false, true]) {
@@ -2874,7 +2875,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         });
       }
     }
-  }
+  };
+  // Встречные полотна и площадки — в два прохода: выравнивание пар до площадок, площадки; затем выравнивание заново от
+  // исходных высот, но по высотам встречного после его площадок (площадка на земле у одного полотна — встречное тоже
+  // опускается к ней, насколько позволяет его мост), и площадки заново (way/156362689 и way/424210187 у way/218245861)
+  prePair(height);
+  const beforePads = Float64Array.from(height);
+  runPads();
+  const afterPads1 = Float64Array.from(height);
+  height.set(beforePads);
+  prePair(afterPads1, false);
+  const prePad = Float64Array.from(height);
+  runPads();
   // Встречное полотно — вслед за площадкой: ветка, которую площадка опустила, задаёт предел и соседнему
   // полотну в точках его проекции (её новая высота плюс уклон дороги на расстояние до них), если оно от своих
   // закреплённых высот успевает (подход у перекрёстка на земле ложится на землю раньше — и встречный тоже)

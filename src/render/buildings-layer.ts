@@ -8778,7 +8778,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     let o = it.glassStart * 3;
     glassRanges(it).forEach(([a], i) => {
       const src = glassParts(it)[i];
-      const tint = a === 0 ? it.glassWallColour : it.glassRoofColour;
+      const tint = glassWallRange(it, a) ? it.glassWallColour : it.glassRoofColour;
       // Цвет стекла из тегов в монохроме — светлое стекло; стекло по умолчанию — как есть
       const c = selected ? HIGHLIGHT : tint ? (this.monochrome ? GLASS_MONO : tint) : GLASS;
       for (let v = 0; v < src.length; v += 3, o += 3) { gc[o] = c.r; gc[o + 1] = c.g; gc[o + 2] = c.b; }
@@ -9980,8 +9980,13 @@ let glassEnabled = true;
 /** Диапазоны вершин здания, рисуемые стеклом: [от, до). */
 /** Вершины стеклянного буфера части по порядку: стены (подрезанные соседями, если посчитано) и крыша. */
 function glassParts(it: Item): Float32Array[] {
-  return glassRanges(it).map(([a, b]) => a === 0 && it.glassPlanTrim?.src === it.positions ? it.glassPlanTrim.walls
-    : a === 0 && it.glassTrim?.src === it.positions ? it.glassTrim.walls : it.positions.subarray(a * 3, b * 3));
+  return glassRanges(it).map(([a, b]) => glassWallRange(it, a) && it.glassPlanTrim?.src === it.positions ? it.glassPlanTrim.walls
+    : glassWallRange(it, a) && it.glassTrim?.src === it.positions ? it.glassTrim.walls : it.positions.subarray(a * 3, b * 3));
+}
+
+/** Диапазон стекла с начала a — стены (а не крыша): у части без стен (building:part=roof) крыша тоже начинается с 0 (#91). */
+function glassWallRange(it: Item, a: number): boolean {
+  return a === 0 && it.glassWalls && it.wallVertices > 0;
 }
 
 function glassRanges(it: Item): [number, number][] {

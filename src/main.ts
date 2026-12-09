@@ -11927,7 +11927,8 @@ function isInteriorDoor(f: IndoorFeature, g: BuildingGroup): boolean {
 /** Вход (entrance=*) на этаже, но не на его наружной оболочке. */
 function innerEntrance(f: IndoorFeature, outer: ReturnType<typeof outerDoorTest>): boolean {
   // Без сечения этажа (оболочка ещё строится) — не судим: контур здания дал бы ложное «внутри»
-  return isDoor(f) && !!f.tags.entrance && f.levels.length > 0 && !outer(f) && !!outer.exact?.(f);
+  // На контуре здания — вход снаружи (открытый первый этаж под нависающими этажами, #243 форума)
+  return isDoor(f) && !!f.tags.entrance && f.levels.length > 0 && !outer(f) && !!outer.exact?.(f) && !outer.onOutline?.(f);
 }
 
 /** Допуск «узел на стене», м. */
@@ -11937,7 +11938,7 @@ const DOOR_ON_WALL = 0.3;
  * Наружные двери здания g: узел на сечении здания на своём этаже (у частей разной высоты — по этажу) или на
  * контуре этажа indoor=level. Сечение — только у здания режима; у другого — его контур. Сечения — раз на этаж.
  */
-function outerDoorTest(g: BuildingGroup, indoor: IndoorFeature[]): ((f: IndoorFeature) => boolean) & { exact?: (f: IndoorFeature) => boolean; through?: (f: IndoorFeature) => LonLat | undefined } {
+function outerDoorTest(g: BuildingGroup, indoor: IndoorFeature[]): ((f: IndoorFeature) => boolean) & { exact?: (f: IndoorFeature) => boolean; through?: (f: IndoorFeature) => LonLat | undefined; onOutline?: (f: IndoorFeature) => boolean } {
   // Этажи и контур — при первой двери: проверка зовёт тест у каждого объекта
   let levels: Level[] | undefined, outline: LonLat[][] | undefined;
   const byLevel = new Map<number, LonLat[][]>();
@@ -11978,7 +11979,13 @@ function outerDoorTest(g: BuildingGroup, indoor: IndoorFeature[]): ((f: IndoorFe
   };
   const test = (f: IndoorFeature) => isDoor(f) && f.levels.some((n) => rings(n).some((ring) => nearRing(f.point!, ring, DOOR_ON_WALL)))
     || isDoor(f) && !!f.point && ((b) => !!b && f.levels.some((n) => rings(n).some((ring) => nearRing(b, ring, DOOR_ON_WALL))))(through(f));
-  return Object.assign(test, { exact: (f: IndoorFeature) => f.levels.every((n) => (rings(n), exactLevels.has(n))), through });
+  // Узел на контуре здания (след, outline): по конвенции навес и открытый первый этаж внутри контура, а вход — на нём
+  const onOutline = (f: IndoorFeature) => {
+    if (!f.point) return false;
+    outline ??= groupFeatures(g).filter((b) => b.kind === 'building').flatMap((b) => b.polygons.flatMap((p) => [p.outer, ...p.inners]));
+    return outline.some((ring) => nearRing(f.point!, ring, DOOR_ON_WALL));
+  };
+  return Object.assign(test, { exact: (f: IndoorFeature) => f.levels.every((n) => (rings(n), exactLevels.has(n))), through, onOutline });
 }
 
 /** Входы на контуре здания (узлы entrance=*): id, теги с правками сессии и точка. */

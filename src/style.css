@@ -236,6 +236,8 @@ body.mobile:has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobi
 #op-indicator .retry { border: 1px solid #f59e0b; background: #fff; color: #9a3412; border-radius: 10px; padding: 1px 8px; font: inherit; cursor: pointer; }
 #op-indicator .retry[hidden] { display: none; }
 @keyframes op-pulse { 50% { opacity: .25; } }
+/* Скрытая галка (dev-только и т. п.) — display: flex у .toggle иначе перебивает атрибут hidden */
+.toggle[hidden] { display: none; }
 .toggle { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; cursor: pointer; user-select: none; }
 .toggle .hint { margin: 0; }
 .toggle:has(input:disabled), .toggle:has(select:disabled) { opacity: .5; cursor: default; }

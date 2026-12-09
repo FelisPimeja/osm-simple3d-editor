@@ -1905,5 +1905,7 @@
   "Кэш дорог сброшен, тайлов перезапрашивается: {n}": "Roads cache reset, tiles to reload: {n}",
   "Рельсовый путь другого уровня ({kind}: {name}) соединён общим узлом {node} с дорогой на земле — его утянет на её уровень.": "A rail track on another level ({kind}: {name}) shares node {node} with a road — it will be pulled to the road level.",
   "отсоединить рельсовый путь от узла": "detach the rail track from the node",
-  "Путь на {n} уровнях (level={level}) — скорее всего, повторение на этажах: тогда в level — один уровень, остальные — в repeat_on (или отдельными путями). Если это пандус между уровнями — поставьте incline.": "The way is on {n} levels (level={level}) — most likely repetition on floors: then keep one level in level and the rest in repeat_on (or use separate ways). If it is a ramp between levels, add incline."
+  "Путь на {n} уровнях (level={level}) — скорее всего, повторение на этажах: тогда в level — один уровень, остальные — в repeat_on (или отдельными путями). Если это пандус между уровнями — поставьте incline.": "The way is on {n} levels (level={level}) — most likely repetition on floors: then keep one level in level and the rest in repeat_on (or use separate ways). If it is a ramp between levels, add incline.",
+  "Отладка дорог": "Roads debug",
+  "Только в dev: панель отладки дорог и железных дорог — оси, опоры, ленты, рампы": "Dev only: roads and railways debug panel (axes, piers, ribbons, ramps)"
 }

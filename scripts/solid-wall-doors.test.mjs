@@ -167,3 +167,59 @@ test('a facade bent by about one degree at the door is one face: the notch fits 
  const r=cutSolidWall([[ring]],face.at,face.face,1.82);
  assert.equal(r.pieces.length,2);
 });
+
+test('recorded window clicks can cross short faces of a gently curved wall',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const fixture=JSON.parse(await readFile(new URL('./fixtures/window-curved-wall.json',import.meta.url),'utf8'));
+ for(const at of fixture.attempts){
+  const face=nearestSolidFace(fixture.polygons,at);assert.ok(face);
+  const result=cutSolidWall(fixture.polygons,face.at,face.face,1);
+  assert.ok(result.pieces.length);assert.equal(result.front.length,3);
+  assert.ok(result.gap.every(p=>p.every(Number.isFinite)));
+ }
+});
+test('a short face still cannot carry an opening across a sharp wall corner or a real end',()=>{
+ const base=[[[[0,0],[2,0],[2,1],[0,1],[0,0]]]];
+ for(const at of [[.1,0],[1.9,0]]){
+  const face=nearestSolidFace(base,at);assert.ok(face);
+  assert.throws(()=>cutSolidWall(base,face.at,face.face,1));
+ }
+});
+
+test('doors on the recorded curved wall retain their binding when moved or resized',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {polygons,attempts}=JSON.parse(await readFile(new URL('./fixtures/window-curved-wall.json',import.meta.url),'utf8'));
+ for(const width of [.8,1,1.2]){
+  const face=nearestSolidFace(polygons,attempts[0]);
+  const cut=cutSolidWall(polygons,face.at,face.face,width);
+  const known=new Map();let next=1;
+  const id=p=>{const key=p.join(',');if(!known.has(key))known.set(key,next++);return known.get(key);};
+  const fragments=cut.pieces.map((poly,i)=>({key:`way/${i+1}`,kind:'wall',tags:{indoor:'wall',area:'yes',level:'1'},levels:[1],polygons:[{
+   outer:poly[0].slice(0,-1),outerIds:poly[0].slice(0,-1).map(id),inners:poly.slice(1).map(r=>r.slice(0,-1)),innerIds:poly.slice(1).map(r=>r.slice(0,-1).map(id))}]}));
+  const door={key:'node/10000',kind:'poi',point:cut.front[1],tags:{indoor:'door',door:'yes',width:String(width),level:'1'},levels:[1],polygons:[]};
+  const connector={key:'way/10000',kind:'wall',line:true,tags:{indoor:'wall',level:'1'},levels:[1],polygons:[{outer:cut.front,outerIds:[id(cut.front[0]),10000,id(cut.front[2])],inners:[]}]};
+  const all=JSON.parse(JSON.stringify([...fragments,door,connector]));
+  const binding=findSolidDoorBinding(all,door,identity);assert.ok(binding,`door ${width}m must retain jamb binding`);
+  const restored=restoreSolidDoor(binding,identity);
+  const moved=nearestSolidFace(restored,attempts[3]);assert.ok(moved);
+  assert.doesNotThrow(()=>cutSolidWall(restored,moved.at,moved.face,width,attempts[3]),`move door ${width}m`);
+  const resize=nearestSolidFace(restored,door.point);assert.ok(resize);
+  assert.doesNotThrow(()=>cutSolidWall(restored,resize.at,resize.face,1,door.point),`resize door ${width}m`);
+ }
+});
+
+test('recorded window -1 retains its solid-wall binding across a bend and restores the lintel footprint',async()=>{
+ const {readFile}=await import('node:fs/promises');
+ const {items,basis:[o,x,y]}=JSON.parse(await readFile(new URL('./fixtures/window-lintel-1.json',import.meta.url),'utf8'));
+ const local=p=>[(p[0]-o[0])/(x[0]-o[0]),(p[1]-o[1])/(y[1]-o[1])];
+ const original=items.find(f=>f.key==='node/-1');
+ for(const tags of [original.tags,{indoor:'door',door:'yes',width:'0.8',level:'1'}]){
+  const opening={...original,tags};
+  const binding=findSolidDoorBinding(JSON.parse(JSON.stringify(items)),opening,local);
+  assert.ok(binding,'opening at the curved face must be recoverable');assert.equal(binding.connector.key,'way/-1034');
+  const restored=restoreSolidDoor(binding,local),gap=[binding.gap];
+  assert.deepEqual(pc.xor(pc.intersection(restored,gap),gap),[],'full gap footprint is restored below and above the window');
+  const at=local(opening.point),face=nearestSolidFace(restored,at);assert.ok(face);
+  assert.doesNotThrow(()=>cutSolidWall(restored,face.at,face.face,.8,at),'move or recut still works');
+ }
+});

@@ -289,7 +289,7 @@ export function parseBuildings(elements: OsmElement[]): ParseResult {
       indoor.push({ key: `node/${n.id}`, tags: n.tags, kind: 'poi', polygons: [], point: [n.lon, n.lat], levels: [], noLevel: true });
       continue;
     }
-    if (n.tags?.level === undefined || !isIndoorPoi(n.tags)) continue;
+    if (n.tags?.level === undefined || (!isIndoorPoi(n.tags) && !isWallWindow(n.tags))) continue;
     const levels = parseLevels(n.tags.level);
     for (const l of parseLevels(n.tags.repeat_on)) if (!levels.includes(l)) levels.push(l);
     if (levels.length) indoor.push({ key: `node/${n.id}`, tags: n.tags, kind: 'poi', polygons: [], point: [n.lon, n.lat], levels });

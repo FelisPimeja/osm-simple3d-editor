@@ -43,3 +43,54 @@ test('union with a hole reuses the original outer way and creates untagged inner
  assert.deepEqual(result.edits[1].create.tags,{});
  assert.deepEqual(result.edits[1].create.line.ids,[5,6,7,8,5]);
 });
+
+test('a bridge may join selected walls while preserving detached components of a multipolygon',async()=>{
+ const {connectedIndoorUnion}=await import('../src/edit/indoor-union.ts');
+ const rect=(x,y,w=1,h=1)=>[[[x,y],[x+w,y],[x+w,y+h],[x,y+h],[x,y]]];
+ const wall=[rect(0,0),rect(10,0),rect(20,0),rect(30,0)],other=[rect(2,0)],bridge=[rect(1,0)];
+ assert.equal(connectedIndoorUnion([wall,other,bridge]),true);
+ assert.equal(connectedIndoorUnion([wall,other]),false);
+ assert.equal(connectedIndoorUnion([wall,other,[rect(1,2)]]),false);
+ assert.equal(connectedIndoorUnion([[rect(0,0)],[rect(1,1)]]),false,'corner-only contact does not join objects');
+});
+test('multipart union preserves all outer/inner rings and retains the original way history',async()=>{
+ const {indoorUnionMultiEdits}=await import('../src/edit/indoor-union.ts');
+ let node=0,next=-10;
+ const ring=points=>points.map(p=>({p,id:++node}));
+ const parts=[[
+  ring([[0,0],[3,0],[3,3],[0,3]]),ring([[1,1],[1,2],[2,2],[2,1]])
+ ],[ring([[10,0],[11,0],[11,1],[10,1]])],[ring([[20,0],[21,0],[21,1],[20,1]])],[ring([[30,0],[31,0],[31,1],[30,1]])]];
+ const keep={...wall,key:'way/123',tags:{...wall.tags,area:'yes'}};
+ const made=indoorUnionMultiEdits(keep,keep.tags,parts,()=>next--);
+ assert.equal(made.feature.polygons.length,4);assert.equal(made.feature.polygons[0].inners.length,1);
+ const relation=made.edits.at(-1).create;
+ assert.equal(relation.relMembers.filter(m=>m.role==='outer').length,4);assert.equal(relation.relMembers.filter(m=>m.role==='inner').length,1);
+ assert.deepEqual(relation.relMembers[0],{type:'way',ref:123,role:'outer'});
+ assert.equal(made.edits[0].key,'way/123');assert.equal(made.edits[0].create,undefined);assert.deepEqual(made.edits[0].tags,{});
+ assert.deepEqual(made.edits[0].line.ids,[...parts[0][0].map(n=>n.id),parts[0][0][0].id]);
+ assert.equal(relation.tags.indoor,'wall');assert.equal(relation.tags.type,'multipolygon');
+ assert.deepEqual(relation.polygons,made.feature.polygons);
+});
+test('multipart union of relations creates member ways rather than treating a relation as a way',async()=>{
+ const {indoorUnionMultiEdits}=await import('../src/edit/indoor-union.ts');let next=-1;
+ const ring=[{p:[0,0],id:1},{p:[1,0],id:2},{p:[0,1],id:3}];
+ const made=indoorUnionMultiEdits({...wall,key:'relation/50'},wall.tags,[[ring],[ring.map(n=>({...n,p:[n.p[0]+5,n.p[1]]}))]],()=>next--);
+ assert.ok(made.edits.slice(0,-1).every(e=>e.create&&e.key.startsWith('way/')));
+ assert.ok(made.edits.at(-1).create.relMembers.every(m=>m.ref<0));
+});
+
+test('recorded free-area round trip preserves shared wall boundaries and detached parts',async()=>{
+ const {readFile}=await import('node:fs/promises');const {default:pc}=await import('polygon-clipping');
+ const {prepareIndoorUnion,connectedIndoorUnion}=await import('../src/edit/indoor-union.ts');
+ const {inputs}=JSON.parse(await readFile(new URL('./fixtures/merge-wall-roundtrip.json',import.meta.url),'utf8'));
+ assert.equal(connectedIndoorUnion(inputs),false,'recorded numerical discrepancy reproduces the rejection');
+ const before=JSON.stringify(inputs),prepared=prepareIndoorUnion(inputs);
+ assert.equal(connectedIndoorUnion(prepared),true);assert.equal(pc.union(...prepared).length,4,'merge bridge while retaining three detached parts');
+ assert.equal(JSON.stringify(inputs),before,'source data unchanged');
+});
+test('boundary preparation keeps real gaps and point-only contacts disconnected',async()=>{
+ const {prepareIndoorUnion,connectedIndoorUnion}=await import('../src/edit/indoor-union.ts');
+ const rect=x=>[[[[x,0],[x+1,0],[x+1,1],[x,1],[x,0]]]];
+ assert.equal(connectedIndoorUnion(prepareIndoorUnion([rect(0),rect(1.0001)])),false);
+ assert.equal(connectedIndoorUnion(prepareIndoorUnion([rect(0),rect(1)])),true);
+});

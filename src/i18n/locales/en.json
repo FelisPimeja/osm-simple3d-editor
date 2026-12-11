@@ -1920,5 +1920,10 @@
   "Событий: {n}": "Events: {n}",
   "Журнал хранится в этой вкладке и содержит геометрию и правки.": "The log is stored in this tab and contains geometry and edits.",
   "Следующий номер: {value} (шаг {step}). Tab или ↵ — подставить.": "Next number: {value} (step {step}). Tab or ↵ to accept.",
-  "Номер {value} уже используется на этом этаже: {objects}.": "Number {value} is already used on this floor: {objects}."
+  "Номер {value} уже используется на этом этаже: {objects}.": "Number {value} is already used on this floor: {objects}.",
+  "Наведите курсор на стену — клик ставит окно. Esc — отмена.": "Point at a wall and click to place a window. Esc to cancel.",
+  "Проём ставится только на стену — наведите на неё.": "An opening must be placed on a wall — point at one.",
+  "Поставлено окно {key}.": "Placed window {key}.",
+  "Окно: клик по стене — поставить. Esc — отмена.": "Window: click a wall to place. Esc to cancel.",
+  "Добавить окно на стену (X)": "Add a window to this wall (X)"
 }

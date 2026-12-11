@@ -44,7 +44,22 @@ export function cutSolidWall(polys:WallPolygon[],at:Pt,face:[Pt,Pt],width:number
  if(length<1e-6) throw new Error(tr('Грань стены имеет нулевую длину.'));
  const tangent:Pt=[v[0]/length,v[1]/length];
  const t=dot(sub(at,face[0]),tangent);
- if(t<width/2+0.005||t>length-width/2-0.005) throw new Error(tr('Для проёма не хватает места на выбранной грани стены.'));
+ if(t<width/2+0.005||t>length-width/2-0.005){
+  // A rounded wall may have many short faces. Accept a cut across gentle bends
+  // only when the actual front boundary covers its entire width near this plane.
+  const lo=t-width/2-.005,hi=t+width/2+.005,spans:[number,number][]=[];
+  for(const poly of polys)for(const ring of poly)for(let i=0;i+1<ring.length;i++){
+   const a=sub(ring[i],face[0]),b=sub(ring[i+1],face[0]),d=sub(b,a),len=Math.hypot(...d);
+   if(!len||Math.abs(dot(d,tangent))/len<Math.cos(Math.PI/12))continue;
+   const x=dot(a,tangent),y=dot(b,tangent);if(Math.abs(y-x)<1e-8)continue;
+   const left=Math.max(lo,Math.min(x,y)),right=Math.min(hi,Math.max(x,y));if(right<=left)continue;
+   const depth=(s:number)=>cross(plus(a,d,(s-x)/(y-x)),tangent);
+   if(Math.max(Math.abs(depth(left)),Math.abs(depth(right)))>FACE_BEND)continue;
+   spans.push([left,right]);
+  }
+  let covered=lo;for(const [a,b] of spans.sort((a,b)=>a[0]-b[0])){if(a>covered+1e-6)break;covered=Math.max(covered,b);}
+  if(covered<hi-1e-6)throw new Error(tr('Для проёма не хватает места на выбранной грани стены.'));
+ }
  // Match the centimetre-tolerant straight face recovered from rounded OSM nodes.
  polys=polys.map(poly=>poly.map(r=>r.map(p=>{
   const along=dot(sub(p,face[0]),tangent),distance=Math.abs(cross(sub(p,face[0]),tangent));
@@ -126,6 +141,9 @@ export function findSolidDoorBinding(all:IndoorFeature[],door:IndoorFeature,loca
   const a=local(p.outer[0]),b=local(p.outer.at(-1)!),v=sub(b,a),len=Math.hypot(...v);
   if(len<0.01) continue;
   const tangent:Pt=[v[0]/len,v[1]/len];
+  // Cutting across a gentle bend changes the line joining the two front
+  // corners. The jambs still follow the original face normal, not this chord.
+  const squareTolerance=Math.min(Math.sin(Math.PI/12),JAMB_SQUARE+2*FACE_BEND/len);
   const sides=(node:number,at:Pt)=>index.solid.filter(f=>f.levels.some(l=>door.levels.includes(l))).flatMap(f=>f.polygons.flatMap(poly=>[poly.outer,...poly.inners].flatMap((ring,ri)=>{
    const rids=ri?poly.innerIds?.[ri-1]:poly.outerIds;if(!rids) return [];
    const count=f.line?ring.length-1:ring.length;
@@ -135,7 +153,7 @@ export function findSolidDoorBinding(all:IndoorFeature[],door:IndoorFeature,loca
     if(rids[i]!==node&&(Math.hypot(...sub(front,at))>JAMB_SNAP||Math.hypot(...sub(front,doorAt))>JAMB_REACH)) continue;
     for(const j of [(i+count-1)%count,(i+1)%count]){
      const back=local(ring[j]),d=sub(back,front),length=Math.hypot(...d);
-     if(length>0.005&&Math.abs(dot(d,tangent))/length<JAMB_SQUARE) out.push({f,front,back,direction:[d[0]/length,d[1]/length],length});
+     if(length>0.005&&Math.abs(dot(d,tangent))/length<squareTolerance) out.push({f,front,back,direction:[d[0]/length,d[1]/length],length});
     }
    }
    return out;
@@ -153,6 +171,33 @@ export function findSolidDoorBinding(all:IndoorFeature[],door:IndoorFeature,loca
   }
  }
 }
+/** Restore all window gaps together: each connected group of walls is unioned only once.
+ * Door gaps are left intact; this changes render geometry only. */
+export function restoreWindowWalls(all:IndoorFeature[],bindings:SolidDoorBinding[],local:(p:LonLat)=>Pt,world:(p:Pt)=>LonLat):IndoorFeature[]{
+ const groups:{walls:Map<string,IndoorFeature>;gaps:WallPolygon[]}[]=[];
+ const removed=new Set<string>();
+ for(const b of bindings){
+  removed.add(b.connector.key);for(const j of b.jambLines)removed.add(j.key);
+  const touching=groups.filter(g=>b.walls.some(w=>g.walls.has(w.key)));
+  const group=touching[0]??{walls:new Map<string,IndoorFeature>(),gaps:[]};
+  if(!touching.length)groups.push(group);
+  for(const other of touching.slice(1)){
+   for(const [k,w] of other.walls)group.walls.set(k,w);
+   group.gaps.push(...other.gaps);groups.splice(groups.indexOf(other),1);
+  }
+  for(const w of b.walls)group.walls.set(w.key,w);
+  group.gaps.push([b.gap]);
+ }
+ const replacements=new Map<string,IndoorFeature>();
+ for(const g of groups){
+  const walls=[...g.walls.values()],keeper=walls[0];
+  const restored=pc.union(walls.flatMap(w=>wallLocalPolygons(w,local)),...g.gaps.map(gap=>[gap]));
+  replacements.set(keeper.key,{...keeper,polygons:restored.map(p=>({outer:p[0].slice(0,-1).map(world),inners:p.slice(1).map(r=>r.slice(0,-1).map(world))}))});
+  for(const w of walls.slice(1))removed.add(w.key);
+ }
+ return all.filter(f=>!removed.has(f.key)).map(f=>replacements.get(f.key)??f);
+}
+
 export function restoreSolidDoor(binding:SolidDoorBinding,local:(p:LonLat)=>Pt):WallPolygon[] {
  const polys=binding.walls.flatMap(f=>wallLocalPolygons(f,local));
  return pc.union(polys,[binding.gap]);
@@ -198,7 +243,7 @@ export function projectedOpeningIndoor(all:IndoorFeature[],edits:ObjectEdit[]):I
     if(e.delete){state.delete(e.key);continue;}
     const old=state.get(e.key),data=e.create??e;
     const tags=data.tags??old?.tags??{};
-    if(!tags.indoor&&!tags.door&&!tags.entrance){state.delete(e.key);continue;}
+    if(!tags.indoor&&!tags.door&&!tags.entrance&&!tags.window){state.delete(e.key);continue;}
     const line=data.line,polygons=line?[{outer:line.coords,outerIds:line.ids,inners:[]}]:data.polygons??old?.polygons??[];
     const point=e.key.startsWith('node/')?polygons[0]?.outer[0]??old?.point:undefined;
     state.set(e.key,{key:e.key,tags,kind:point?'poi':(tags.indoor as IndoorKind)??old?.kind??'wall',line:!!line||old?.line,polygons,point,levels:(()=>{const levels=[...new Set([...parseLevels(tags.level),...parseLevels(tags.repeat_on)])];return levels.length?levels:[0];})()});

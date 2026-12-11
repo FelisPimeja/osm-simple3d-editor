@@ -1,3 +1,5 @@
+import { wallHighlightOffsets } from './wall-highlight';
+import { cutIndoorWindows, windowOnWall, windowReveals, windowRevealEdges, type IndoorWindow, type LocalWindow } from './indoor-windows';
 import { roofOnlyPart } from '../osm/inherit';
 import { wireframeEdges } from './wireframe-edges';
 import { openRoofOutline } from './open-roof';
@@ -154,6 +156,10 @@ const INDOOR_SELECT_WIRE_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x60a5f
 /** Маркер двери на полу проёма: плоский кружок (вид сверху и сбоку) — на любом ракурсе виден. */
 export const DOOR_GEO = new THREE.SphereGeometry(0.08, 16, 8).scale(1, 1, 0.35);
 export const DOOR_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x000000 });
+const WINDOW_POINT_MATERIAL = new THREE.MeshBasicMaterial({ color:0x000000,depthTest:false,depthWrite:false });
+const WINDOW_SELECTED_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x2563eb, side: THREE.DoubleSide, depthTest: true, depthWrite: false });
+const WINDOW_HIDDEN_MATERIAL = new THREE.MeshBasicMaterial({color:0x2563eb,side:THREE.DoubleSide,transparent:true,opacity:.5,depthFunc:THREE.GreaterDepth,depthWrite:false});
+const WINDOW_SILL_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xa1db44, side: THREE.DoubleSide, depthTest: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 const DOOR_SILL_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xf97316, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 const DOOR_AXIS_MATERIAL = new THREE.LineDashedMaterial({ color: 0x2563eb, dashSize: 0.12, gapSize: 0.08, depthTest: false, depthWrite: false });
 export const DOOR_SELECTED_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x2563eb });
@@ -343,6 +349,7 @@ export interface IndoorLevel {
   escalators?: EscalatorItem[];
   /** Все эскалаторы здания (и не видные с этажа): проёмы в планах нижних этажей. */
   cutEscalators?: EscalatorItem[];
+  windows?: IndoorWindow[];
   doors?: LonLat[];
   /** Matching rear-face cuts for a doorway through a solid wall. */
   doorCuts?: { at: LonLat; width: number; polygon?: LonLat[] }[];
@@ -358,7 +365,7 @@ export interface IndoorLevel {
   underground?: { z: number; outlines: Polygon[][]; pits: Polygon[][] }[];
   /** Этажи ниже, не видные сквозь проёмы: коробка из контура indoor=level от пола до потолка (пунктир, без скрытых граней). */
   boxes?: { bottom: number; top: number; polygons: Polygon[]; /** Виден сквозь проёмы (план нарисован). */ seen: boolean; /** Где крыши нет: проёмы текущего этажа над этим этажом. */ cover: LonLat[][][]; /** Рёбра верха пунктиром и под полом этажа: абриса оболочки нет (комплекс без здания). */ topEdges?: boolean }[];
-  below?: { cut: number; items: IndoorItem[]; /** Площади лестниц и эскалаторов этажа. */ outlines?: IndoorItem[]; doors?: LonLat[]; doorCuts?: { at: LonLat; width: number; polygon?: LonLat[] }[]; doorModels?: DoorItem[]; /** Собственные проёмы этого этажа. */ voids?: LonLat[][][] }[];
+  below?: { windows?: IndoorWindow[]; cut: number; items: IndoorItem[]; /** Площади лестниц и эскалаторов этажа. */ outlines?: IndoorItem[]; doors?: LonLat[]; doorCuts?: { at: LonLat; width: number; polygon?: LonLat[] }[]; doorModels?: DoorItem[]; /** Собственные проёмы этого этажа. */ voids?: LonLat[][][] }[];
 }
 
 export interface RenderedFeature { feature: Feature3D; roofApproximated: boolean }
@@ -1579,11 +1586,32 @@ export class BuildingsLayer implements CustomLayerInterface {
   }
 
   /** Длина стрелок — px пикселей: метров на пиксель у начала значка — по самой длинной на экране из трёх осей. */
+  private windowContours=new Set<THREE.Object3D>();
+  private updateWindowContours(){
+    const g=this.groups.get(FOCUS_GROUP);if(!g)return;
+    for(const line of this.windowContours){
+      let root:THREE.Object3D=line;while(root.parent)root=root.parent;
+      if(!(root instanceof THREE.Scene)){this.windowContours.delete(line);continue;}
+      const {center,normal}=line.userData.windowFace as {center:THREE.Vector2;normal:THREE.Vector2};
+      const eye=g.silhouetteEye.value;
+      line.visible=(eye.x-center.x)*normal.x+(eye.y-center.y)*normal.y>=0;
+    }
+  }
+  private windowHandles=new Set<THREE.Mesh>();
+  private fixedWindowHandle(handle:THREE.Mesh){this.windowHandles.add(handle);return handle;}
   private scaleGizmos() {
-    if (!this.gizmos.size) return;
+    if (!this.gizmos.size&&!this.windowHandles.size) return;
     const project = this.focusProjector();
     if (!project) return;
     const p = new THREE.Vector3();
+    for(const handle of this.windowHandles){
+      let root:THREE.Object3D=handle;while(root.parent)root=root.parent;
+      if(!(root instanceof THREE.Scene)){this.windowHandles.delete(handle);continue;}
+      const a=project(handle.position);if(!a)continue;
+      let pixels=0;
+      for(const axis of [[1,0,0],[0,1,0],[0,0,1]]){const b=project(p.copy(handle.position).add(new THREE.Vector3(...axis)));if(b)pixels=Math.max(pixels,Math.hypot(b[0]-a[0],b[1]-a[1]));}
+      if(pixels>1e-6)handle.scale.setScalar(6/(.09*pixels));
+    }
     for (const o of this.gizmos) {
       // Значок убрали со сцены (сменился инструмент, вышли из режима здания) — больше не следим
       let root: THREE.Object3D = o;
@@ -1605,6 +1633,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const renderer = this.renderer!;
     this.lastMain = new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]);
     this.scaleGizmos();
+    this.updateWindowContours();
     const main = this.drawMain(options);
     let triangles = 0;
     // Окружение — полупрозрачное, поверх здания (прозрачное рисуется после непрозрачного)
@@ -2298,6 +2327,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   private indoorGlassBlockers: number[] = [];
   private escalatorObjects = new Map<string, THREE.Group>();
   /** Точные рёбра вырезанных проёмов, собранные при построении стен текущего этажа. */
+  private windowPickSurfaces = new Map<string, number[]>();
   private doorOpeningEdges = new Map<string, Map<string, number[]>>();
 
   /** Точки дверей этажа (узлы OSM): маркеры на линии основания стены в проёме. */
@@ -2399,7 +2429,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   }
 
   doorAnchor(key: string): THREE.Vector3 | undefined {
-    const d = this.doors.find(d => d.key === key), g = this.groups.get(FOCUS_GROUP);
+    const d = this.doors.find(d => d.key === key) ?? this.level?.windows?.find(w => w.key === key), g = this.groups.get(FOCUS_GROUP);
     if (!d || !g) return;
     const [x, y] = g.toLocal(this.doorAt(d));
     return new THREE.Vector3(x, y, d.z);
@@ -2525,6 +2555,31 @@ export class BuildingsLayer implements CustomLayerInterface {
         root.add(axis);
       }
     }
+    for(const w of this.level.windows??[]){
+      const [x,y]=g.toLocal(this.doorAt(w));
+      const sel=this.indoorSelected.includes(w.key)||this.indoorIssueHighlighted.includes(w.key);
+      let angle=0,nearest=Infinity;
+      const front=w.polygon?.slice(0,2).map(g.toLocal);
+      if(front?.length===2)angle=Math.atan2(front[1][1]-front[0][1],front[1][0]-front[0][0]);
+      else for(const [a,b] of segments(this.level.items)){
+        const dx=b[0]-a[0],dy=b[1]-a[1],l2=dx*dx+dy*dy;if(l2<1e-8)continue;
+        const t=Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/l2));
+        const d=Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy);if(d<nearest){nearest=d;angle=Math.atan2(dy,dx);}
+      }
+      const back=w.polygon?.slice(2,4).map(g.toLocal);
+      const cx=front?.length===2&&back?.length===2?(front[0][0]+front[1][0]+back[0][0]+back[1][0])/4:x;
+      const cy=front?.length===2&&back?.length===2?(front[0][1]+front[1][1]+back[0][1]+back[1][1])/4:y;
+      const depth=front?.length===2&&back?.length===2?Math.abs(((back[0][0]+back[1][0]-front[0][0]-front[1][0])/2)*-Math.sin(angle)+((back[0][1]+back[1][1]-front[0][1]-front[1][1])/2)*Math.cos(angle)):0;
+      const sill=new THREE.Mesh(new THREE.PlaneGeometry(w.size.width,depth+.3),sel?WINDOW_SELECTED_MATERIAL:WINDOW_SILL_MATERIAL);
+      sill.name='indoor-window-floor-marker';sill.userData.doorKey=w.key;sill.position.set(cx,cy,w.z+.03);sill.rotation.z=angle;sill.renderOrder=999;sill.frustumCulled=false;root.add(sill);
+      if(sel){
+        const hidden=new THREE.Mesh(sill.geometry.clone(),WINDOW_HIDDEN_MATERIAL);hidden.name='indoor-window-floor-hidden';hidden.userData.doorKey=w.key;hidden.position.copy(sill.position);hidden.rotation.copy(sill.rotation);hidden.renderOrder=999;root.add(hidden);
+        if(this.indoorSelected.length===1){const place=this.planWindowPlace(Number(w.key.split('/')[1]));if(place)for(const [kind,v] of windowHandlePoints(place)){const handle=this.fixedWindowHandle(new THREE.Mesh(WINDOW_HANDLE_GEO,WINDOW_HANDLE_MATERIAL));handle.name=`indoor-window-handle-${kind}`;handle.position.copy(v);handle.renderOrder=1001;handle.frustumCulled=false;root.add(handle);}}
+        const dot=new THREE.Mesh(DOOR_GEO,WINDOW_POINT_MATERIAL);dot.name='indoor-window-insertion';dot.userData.doorKey=w.key;dot.position.set(x,y,w.z+.04);dot.renderOrder=1000;root.add(dot);
+        const axisGeometry=new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x,y,w.z+.04),new THREE.Vector3(x,y,w.z+w.size.breast+w.size.height)]);
+        const axis=new THREE.LineSegments(axisGeometry,DOOR_AXIS_MATERIAL);axis.name='indoor-window-axis';axis.userData.doorKey=w.key;axis.computeLineDistances();axis.renderOrder=1000;root.add(axis);
+      }
+    }
     for (const child of root.children) {
       const offset = this.doorMoveOffsets.get(child.userData.doorKey);
       child.userData.doorBasePosition = child.position.clone().sub(offset ?? new THREE.Vector3());
@@ -2537,10 +2592,22 @@ export class BuildingsLayer implements CustomLayerInterface {
   pickDoor(point: [number, number]): string | undefined {
     const g = this.groups.get(FOCUS_GROUP);
     if (!g || !this.map || !this.lastMain || !this.level) return;
+    const ray=this.focusRay(point);
+    if(ray){
+      let hit: {key:string;distance:number}|undefined;
+      const a=new THREE.Vector3(),b=new THREE.Vector3(),c=new THREE.Vector3(),at=new THREE.Vector3();
+      for(const [key,faces] of this.windowPickSurfaces)for(let i=0;i<faces.length;i+=9){
+        a.fromArray(faces,i);b.fromArray(faces,i+3);c.fromArray(faces,i+6);
+        if(ray.intersectTriangle(a,b,c,false,at)){
+          const distance=at.distanceToSquared(ray.origin);if(!hit||distance<hit.distance)hit={key,distance};
+        }
+      }
+      if(hit)return hit.key;
+    }
     const m = this.lastMain.clone().multiply(g.model);
     const canvas = this.map.getCanvas();
     let best: { key: string; d: number } | undefined;
-    for (const door of this.doors) {
+    for (const door of [...this.doors, ...(this.level.windows ?? []).map(w => ({key:w.key,at:w.at,z:w.z}))]) {
       const [x, y] = g.toLocal(door.at);
       const v = new THREE.Vector4(x, y, door.z + 0.04, 1).applyMatrix4(m);
       if (v.w <= 0) continue;
@@ -2665,15 +2732,29 @@ export class BuildingsLayer implements CustomLayerInterface {
       const dpr = canvas.width / canvas.clientWidth;
       const geo = new LineSegmentsGeometry();
       geo.setPositions(edges);
-      const material = new LineMaterial({ color: 0x2563eb, linewidth: 3 * dpr, depthTest: false, depthWrite: false });
+      const material = new LineMaterial({ color: 0x2563eb, linewidth: 3 * dpr, depthTest: !!this.level?.windows?.some(w=>w.key===key), depthWrite: false });
       material.resolution.set(canvas.width, canvas.height);
       const line = new LineSegments2(geo, material);
+      if(this.level?.windows?.some(w=>w.key===key)){
+        const dashed=new LineMaterial({color:0x2563eb,linewidth:dpr,dashed:true,dashSize:.12,gapSize:.08,depthFunc:THREE.GreaterDepth,depthWrite:false});
+        dashed.resolution.set(canvas.width,canvas.height);
+        const hidden=new LineSegments2(geo,dashed);hidden.name='indoor-window-hidden-edges';hidden.userData.doorKey=key;hidden.position.copy(this.doorMoveOffsets.get(key)??new THREE.Vector3());hidden.computeLineDistances();hidden.renderOrder=1000;root.add(hidden);
+      }
       line.userData.doorKey = key;
       line.position.copy(this.doorMoveOffsets.get(key) ?? new THREE.Vector3());
       line.renderOrder = 1000;
       line.frustumCulled = false;
       root.add(line);
     }
+  }
+
+  /** Shared opening geometry for wall rendering and selection overlays. */
+  private planWindowsLocal(g:MeshGroup,floor:number):LocalWindow[]{
+    const sources=this.contextPlanning?[]:[this.level,...(this.level?.below??[])];
+    return sources.flatMap(level => level?.windows ?? []).filter(w => Math.abs(w.z-floor)<0.01).map(w => ({
+      key:w.key, at:g.toLocal(w.at), z:this.entrancePreview?.id===Number(w.key.split('/')[1])?this.entrancePreview.place.z:w.z+w.size.breast, width:this.entrancePreview?.id===Number(w.key.split('/')[1])?this.entrancePreview.place.width??w.size.width:w.size.width, height:this.entrancePreview?.id===Number(w.key.split('/')[1])?this.entrancePreview.place.window?.height??w.size.height:w.size.height,
+      tags:w.tags, polygon:w.polygon?.map(g.toLocal), outline:this.entrancePreview?.id===Number(w.key.split('/')[1])?this.entrancePreview.place.window?.outline:windowOutline(w.tags,w.size.width,w.size.height),
+    }));
   }
 
   /** Подсветка одного выбранного indoor-объекта: пол с контуром или (стена, колонна) вертикальные грани. */
@@ -2683,6 +2764,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       const top = wallTopOf(it, this.levelCut ?? this.level!.cut);
       const shell = g === this.groups.get(FOCUS_GROUP) ? planShell(g) : undefined;
       const faces: number[] = [], edges: number[] = [];
+      const windows=this.planWindowsLocal(g,it.z);
       // Проёмы этого этажа: те же, что вырезаны в самой стене
       const openings = it.railing && !tallGlass(it) && !it.fence ? [] : [...(this.level!.doors ?? []).map((at) => {
         const [x, y] = g.toLocal(at);
@@ -2701,6 +2783,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         const closed = !it.line || (rp.length > 2 && Math.hypot(rp[0][0] - rp.at(-1)![0], rp[0][1] - rp.at(-1)![1]) < 1e-3);
         if (closed && rp.length > 1 && Math.hypot(rp[0][0] - rp.at(-1)![0], rp[0][1] - rp.at(-1)![1]) < 1e-3) rp.pop();
         const n = closed ? rp.length : rp.length - 1;
+        const highlightOffsets=wallHighlightOffsets(rp,closed,HIGHLIGHT_LIFT);
         for (let i = 0; i < n; i++) {
           const [ax, ay] = rp[i], [bx, by] = rp[(i + 1) % rp.length];
           const len = Math.hypot(bx - ax, by - ay);
@@ -2720,12 +2803,14 @@ export class BuildingsLayer implements CustomLayerInterface {
             // Две копии по обе стороны стены на HIGHLIGHT_LIFT: грани стены и фасада лежат в той же плоскости с
             // точностью до миллиметров, и сдвига глубины не хватало — подсветка мерцала полосами. Копия со стороны
             // камеры теперь всегда перед гранью, задняя — за стеной
-            const nx = -(by - ay) / (len || 1) * HIGHLIGHT_LIFT, ny = (bx - ax) / (len || 1) * HIGHLIGHT_LIFT;
             for (const [t0, t1, za, zb] of shellPieces(shell, x(lo), y(lo), x(hi), y(hi), z0, z1)) {
               const u0 = lo + (hi - lo) * t0, u1 = lo + (hi - lo) * t1;
               for (const k of [1, -1]) {
-                const ox = nx * k, oy = ny * k;
-                faces.push(x(u0) + ox, y(u0) + oy, z0, x(u1) + ox, y(u1) + oy, z0, x(u1) + ox, y(u1) + oy, zb, x(u0) + ox, y(u0) + oy, z0, x(u1) + ox, y(u1) + oy, zb, x(u0) + ox, y(u0) + oy, za);
+                const a=highlightOffsets[i],b=highlightOffsets[(i+1)%rp.length];
+                const offset=(t:number):Pt=>[(a[0]+(b[0]-a[0])*t)*k,(a[1]+(b[1]-a[1])*t)*k];
+                const [ox,oy]=offset(u0),[px,py]=offset(u1);
+                const face=[x(u0) + ox, y(u0) + oy, z0, x(u1) + px, y(u1) + py, z0, x(u1) + px, y(u1) + py, zb, x(u0) + ox, y(u0) + oy, z0, x(u1) + px, y(u1) + py, zb, x(u0) + ox, y(u0) + oy, za];
+                faces.push(...cutIndoorWindows(face,windows,[x(u0)+ox,y(u0)+oy],[x(u1)+px,y(u1)+py]));
               }
             }
           };
@@ -2973,6 +3058,7 @@ export class BuildingsLayer implements CustomLayerInterface {
 
   private applyLevel() {
     this.doorOpeningEdges.clear();
+    this.windowPickSurfaces.clear();
     this.indoorWallPositions = [];
     this.indoorStrokes = new Float32Array();
     this.indoorEdgeOccluders = [];
@@ -3783,7 +3869,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const key = [objId(g), shell ? objId(shell) : 0, top, +this.graphics.edges, +glassEnabled,
       items.map((it) => `${it.key}:${it.kind}:${it.z}:${objId(it.polygons)}:${+!!it.line}:${it.colour ?? ''}:${it.paint ?? ''}:${it.doorWidth ?? ''}:${+!!it.shaft}:${+!!it.noFloor}:${+!!it.cutOnly}:${+!!it.areaLedge}:${+!!it.linearWall}:${+!!it.railing}:${it.railingHeight??1.1}:${+!!it.counter}:${+!!it.glass}:${+!!it.fence}`).join(','),
       doorList.map((d) => d.join(',')).join(';'), doorModels.join(';'),
-      JSON.stringify([this.level?.doorCuts,...(this.level?.below??[]).map(b=>b.doorCuts),ownVoids,this.level?.items.map(it=>[it.key,it.noFloor]),g.items.filter(it=>this.openRoofInPlan(g,it)).map(it=>it.feature.key)]),
+      JSON.stringify([this.level?.windows,(this.level?.below??[]).map(b=>b.windows),this.level?.doorCuts,...(this.level?.below??[]).map(b=>b.doorCuts),ownVoids,this.level?.items.map(it=>[it.key,it.noFloor]),g.items.filter(it=>this.openRoofInPlan(g,it)).map(it=>it.feature.key)]),
       escalators.map((e) => `${e.key}:${e.bottom}:${e.top}:${e.width}:${e.incline}:${e.noHole ? 1 : 0}:${objId(e.line)}`).join(',')].join('|');
     let plan = this.palePlans.get(key);
     if (plan) {
@@ -4098,10 +4184,13 @@ export class BuildingsLayer implements CustomLayerInterface {
       lowTints.set(key, found);
       return found;
     };
+    const planWindows=this.planWindowsLocal(g,items[0].z);
+    const renderedWindows = new Set<LocalWindow>();
+    const windowFaces = new Set<string>();
     const slab = (ax: number, ay: number, bx: number, by: number, z0: number, z1a: number, z1b: number, ends = true, jambA = Infinity, jambB = Infinity) => {
       if (z1a > wallCap || z1b > wallCap) { z1a = Math.min(z1a, wallCap); z1b = Math.min(z1b, wallCap); if (Math.max(z1a, z1b) <= z0) return; }
       if (edgeOcclusionOnly) {
-        this.indoorEdgeOccluders.push(ax, ay, z0, bx, by, z0, bx, by, z1b, ax, ay, z0, bx, by, z1b, ax, ay, z1a);
+        this.indoorEdgeOccluders.push(...cutIndoorWindows([ax, ay, z0, bx, by, z0, bx, by, z1b, ax, ay, z0, bx, by, z1b, ax, ay, z1a],planWindows,[ax,ay],[bx,by]));
         if (facadeOwnFloorEdge && !doorGap) {
           // Стену здания рисует оболочка; изнутри фасад красится в цвет помещения своей гранью в той же плоскости
           const l0 = Math.hypot(bx - ax, by - ay) || 1, ux = (by - ay) / l0, uy = -(bx - ax) / l0;
@@ -4121,8 +4210,9 @@ export class BuildingsLayer implements CustomLayerInterface {
               const face = side > 0
                 ? [px, py, z0, qx, qy, z0, qx, qy, zb, px, py, z0, qx, qy, zb, px, py, za]
                 : [px, py, z0, qx, qy, zb, qx, qy, z0, px, py, z0, px, py, za, qx, qy, zb];
-              for (const value of face) tintWalls.push(value);
-              for (let k = 0; k < 6; k++) tintCols.push(c.r, c.g, c.b);
+              const cutFace = cutIndoorWindows(face,planWindows,[px,py],[qx,qy]);
+              for (const value of cutFace) tintWalls.push(value);
+              for (let k = 0; k < cutFace.length/3; k++) tintCols.push(c.r, c.g, c.b);
             }
           }
         }
@@ -4170,10 +4260,46 @@ export class BuildingsLayer implements CustomLayerInterface {
         ];
         const front = !pale && indoorFacade.length > 0 && onIndoorFacade(px, py, qx, qy);
         for (let side = 0; side < 2; side++) {
-          const face = masks.length ? trimCoplanarWalls(part[side], masks) : part[side];
+          const face = cutIndoorWindows(masks.length ? trimCoplanarWalls(part[side], masks) : part[side],planWindows,[px,py],[qx,qy]);
           for (const value of face) (front ? facadeWalls : walls).push(value);
           const c = colours[side];
           for (let k = 0; k < face.length / 3; k++) (front ? facadeWallCols : wallCols).push(c.r, c.g, c.b);
+        }
+      }
+      for (const w of planWindows) {
+        const cut = windowOnWall(w,[ax,ay],[bx,by]); if (!cut || ('overlay' in cut && cut.overlay)) continue;
+        const dx=bx-ax,dy=by-ay,len=Math.hypot(dx,dy); if(len<1e-8)continue;
+        const t=((cut.x-ax)*dx+(cut.y-ay)*dy)/(len*len),half=cut.width/2/len;
+        if(t+half<=0||t-half>=1||Math.abs((cut.x-ax)*dy-(cut.y-ay)*dx)/len>0.15)continue;
+        if(cut.z>=Math.min(z1a,z1b)||cut.z+cut.height<=z0)continue;
+        const signature = `${w.key}:${cut.x.toFixed(4)},${cut.y.toFixed(4)}`;
+        if(windowFaces.has(signature))continue;
+        windowFaces.add(signature);
+        const lines:number[]=[],pane:number[]=[];
+        windowPane({p:[cut.x,cut.y],t:[dx/len,dy/len],n:[dy/len,-dx/len],z:cut.z,width:cut.width,height:cut.height,outline:cut.outline},
+          parsePanes(w.tags?.['window:panes']),0,pane,lines);
+        if(this.graphics.edges) openingEdges.push(...lines);
+        if(this.graphics.edges&&this.map&&!pale){
+          const contour:number[]=[];
+          windowPane({p:[cut.x,cut.y],t:[dx/len,dy/len],n:[dy/len,-dx/len],z:cut.z,width:cut.width,height:cut.height,outline:cut.outline},[1,1],0,undefined,contour);
+          const geometry=new LineSegmentsGeometry();geometry.setPositions(contour);
+          const canvas=this.map.getCanvas(),dpr=canvas.width/Math.max(1,canvas.clientWidth);
+          const material=new LineMaterial({color:0x000000,linewidth:2*dpr,depthWrite:false});material.resolution.set(canvas.width,canvas.height);
+          const stroke=new LineSegments2(geometry,material);stroke.name='indoor-window-contour';stroke.frustumCulled=false;stroke.renderOrder=999;
+          if(w.polygon?.length===4){
+            const p=w.polygon,center=new THREE.Vector2(...p[0]).add(new THREE.Vector2(...p[1])).add(new THREE.Vector2(...p[2])).add(new THREE.Vector2(...p[3])).multiplyScalar(.25);
+            const normal=new THREE.Vector2(cut.x-center.x,cut.y-center.y).normalize();
+            stroke.userData.windowFace={center,normal};stroke.position.set(normal.x*(HIGHLIGHT_LIFT+.001),normal.y*(HIGHLIGHT_LIFT+.001),0);this.windowContours.add(stroke);
+          }
+          root.add(stroke);
+        }
+        if(w.key&&!pale){
+          const faces=this.windowPickSurfaces.get(w.key)??[];faces.push(...pane);this.windowPickSurfaces.set(w.key,faces);
+          const outlines=this.doorOpeningEdges.get(w.key)??new Map<string,number[]>();outlines.set(signature,lines);this.doorOpeningEdges.set(w.key,outlines);
+        }
+        if(!renderedWindows.has(w)){
+          renderedWindows.add(w);
+          // Keep the plan aperture clear; pane triangles are only used for picking.
         }
       }
       // Use the same 2 px cut outline for linear walls and solid polygon faces.
@@ -4491,7 +4617,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       const zOf = (x: number, y: number) => {
         const k = `${Math.round(x * 1e4)},${Math.round(y * 1e4)}`;
         let z = zMemo.get(k);
-        if (z === undefined) zMemo.set(k, z = Math.max(z0, Math.min(top, shell.at(x, y, z0) ?? top)));
+        if (z === undefined) zMemo.set(k, z = Math.max(z0, Math.min(top, shell.at(x, y, z0, true) ?? top)));
         return z;
       };
       const zs = [outer, ...holes].flat().map(([x, y]) => zOf(x, y));
@@ -4852,6 +4978,14 @@ export class BuildingsLayer implements CustomLayerInterface {
           if (e) e.z1 = Math.min(e.z1, lintel);
         }
       }
+    }
+    for(const w of planWindows){
+      const reveals=windowReveals(w);walls.push(...reveals);
+      const revealEdges=windowRevealEdges(w);
+      if(this.graphics.edges)openingEdges.push(...revealEdges);
+      if(w.key&&!pale){const lines=this.doorOpeningEdges.get(w.key)??new Map<string,number[]>();lines.set('reveals',revealEdges);this.doorOpeningEdges.set(w.key,lines);}
+      if(w.key&&!pale){const faces=this.windowPickSurfaces.get(w.key)??[];faces.push(...reveals);this.windowPickSurfaces.set(w.key,faces);}
+      for(let i=0;i<reveals.length/3;i++)wallCols.push(WHITE_WALL.r,WHITE_WALL.g,WHITE_WALL.b);
     }
     if (glassPanels.length) {
       const geo = new THREE.BufferGeometry();
@@ -7193,6 +7327,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.entrancePreview = p;
     const g = this.groups.get(FOCUS_GROUP);
     if (g) this.applyEntrances(g);
+    if(this.level?.windows?.some(w=>this.indoorSelected.includes(w.key))){this.applyLevel();this.applyDoors();this.applyIndoorSelection();}
     this.map?.triggerRepaint();
   }
 
@@ -7201,9 +7336,23 @@ export class BuildingsLayer implements CustomLayerInterface {
     return this.groups.get(FOCUS_GROUP)?.entrances ?? [];
   }
 
+  private planWindowPlace(id:number): EntrancePlace|undefined {
+    const w=this.level?.windows?.find(w=>Number(w.key.split('/')[1])===id),g=this.groups.get(FOCUS_GROUP);if(!w||!g)return;
+    if(this.entrancePreview?.id===id)return {id,...this.entrancePreview.place};
+    const p=g.toLocal(w.at);
+    let t:Pt=[1,0],distance=Infinity;
+    const rings=w.polygon?[w.polygon.slice(0,2)]:this.level!.items.flatMap(it=>it.polygons.flatMap(p=>[p.outer,...p.inners]));
+    for(const ring of rings){const r=ring.map(g.toLocal);for(let i=0;i<r.length-1;i++){
+      const a=r[i],b=r[i+1],dx=b[0]-a[0],dy=b[1]-a[1],len=Math.hypot(dx,dy);if(!len)continue;
+      const s=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(len*len))),d=Math.hypot(p[0]-a[0]-s*dx,p[1]-a[1]-s*dy);
+      if(d<distance){distance=d;t=[dx/len,dy/len];}
+    }}
+    return {id,p,t,n:[t[1],-t[0]],z:w.z+w.size.breast,width:w.size.width,window:{floor:w.z,height:w.size.height,outline:windowOutline(w.tags,w.size.width,w.size.height)}};
+  }
+
   /** Вход на месте в сцене режима здания: id узла → где стоит. */
   focusEntrance(id: number): EntrancePlace | undefined {
-    return this.groups.get(FOCUS_GROUP)?.entrances.find((e) => e.id === id);
+    return this.planWindowPlace(id) ?? this.groups.get(FOCUS_GROUP)?.entrances.find((e) => e.id === id);
   }
 
   /**
@@ -7248,7 +7397,8 @@ export class BuildingsLayer implements CustomLayerInterface {
 
   /** Ручка выбранного окна под курсором: какая. */
   pickWindowHandle(point: [number, number]): WindowHandle | undefined {
-    const e = this.entrancesSelected.length === 1 ? this.focusEntrance(this.entrancesSelected[0]) : undefined;
+    const plan=this.indoorSelected.length===1?this.level?.windows?.find(w=>w.key===this.indoorSelected[0]):undefined;
+    const e = plan ? this.focusEntrance(Number(plan.key.split('/')[1])) : this.entrancesSelected.length === 1 ? this.focusEntrance(this.entrancesSelected[0]) : undefined;
     if (!e) return;
     let best: WindowHandle | undefined, bestD = WINDOW_HANDLE_PX;
     for (const [k, v] of windowHandlePoints(e)) {
@@ -7368,8 +7518,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         [p.outerIds, ...(p.innerIds ?? [])].forEach((ids, r) => ids?.forEach((id, i) => {
           const w = wins.get(id);
           if (!w || out.has(id)) return;
-          const { breast, height, width } = windowSize(w, it.tags);
-          const z = entranceZ(w, it.tags) + breast;
+          const { breast, height, width, z } = placedWindow(w,it.feature);
           if (z >= h.wallTop - 1e-3 || z + height <= h.min + 1e-3) return;
           const place = entrancePlace(rings, r, i, z);
           if (place) out.set(id, { id, ...place, width, window: { height, outline: windowOutline(w, width, height), floor: z - breast } });
@@ -7388,7 +7537,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     g.entrances = [];
     g.entranceTags = tags;
     // Окна по тегам (ниши рисует сам объём) — в режиме здания выбираются и правятся как входы
-    const windowPlaces = g === this.groups.get(FOCUS_GROUP) && windowsEnabled ? this.windowPlaces(g, tags) : [];
+    const windowPlaces = g.focusScene && (windowsEnabled || g.items.some(it=>it.feature.windows?.some(w=>w.id<0))) ? this.windowPlaces(g, tags) : [];
     if (!tags.size && !windowPlaces.length) return;
     // Режим здания: вход со скрытого объекта (контур скрыт по умолчанию; глазик, изоляция) — только на стене
     // видимого, иначе при изоляции части висели бы входы чужих стен. На карте скрыт голый контур — его входы нужны
@@ -7580,7 +7729,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     // Одно выбранное окно — ручки: по бокам (ширина), снизу (подоконник) и сверху (высота)
     const win = this.entrancesSelected.length === 1 && g === this.groups.get(FOCUS_GROUP) ? g.entrances.find((e) => e.id === this.entrancesSelected[0] && !onPlan(e)) : undefined;
     if (win) for (const [, v] of windowHandlePoints(win)) {
-      const h = new THREE.Mesh(WINDOW_HANDLE_GEO, WINDOW_HANDLE_MATERIAL);
+      const h = this.fixedWindowHandle(new THREE.Mesh(WINDOW_HANDLE_GEO, WINDOW_HANDLE_MATERIAL));
       h.position.copy(v);
       h.renderOrder = 6;
       h.frustumCulled = false;
@@ -7980,10 +8129,10 @@ export class BuildingsLayer implements CustomLayerInterface {
     // План нарисован до оболочки (крыши ещё считались) — периметр и плита по следам; теперь — по сечению
     if (this.level && g === this.groups.get(FOCUS_GROUP) && this.indoorObj && !this.planBySection && g.shellOf) { this.applyLevel(); return; }
     if (this.level && g === this.groups.get(FOCUS_GROUP)) {
-      const levels = [{ items: this.level.items, doors: this.previewDoors(this.level.doors ?? []), cuts:this.level.doorCuts??[], z: this.level.floor, cut: this.level.cut },
-        ...(this.level.below ?? []).map(b => ({ items: b.items, doors: b.doors ?? [], cuts:b.doorCuts??[], z: b.items[0]?.z ?? b.doorModels?.[0]?.z, cut: b.cut }))];
+      const levels = [{ windows:this.level.windows??[], items: this.level.items, doors: this.previewDoors(this.level.doors ?? []), cuts:this.level.doorCuts??[], z: this.level.floor, cut: this.level.cut },
+        ...(this.level.below ?? []).map(b => ({ windows:b.windows??[], items: b.items, doors: b.doors ?? [], cuts:b.doorCuts??[], z: b.items[0]?.z ?? b.doorModels?.[0]?.z, cut: b.cut }))];
       const knownDoors = [...this.doors, ...(this.level.below ?? []).flatMap(b => b.doorModels ?? [])];
-      const doors = levels.flatMap(l => l.z === undefined ? [] : l.doors.map(at => {
+      const doors: {x:number;y:number;z:number;diameter?:number;width?:number;height?:number;outline?:Pt[]}[] = levels.flatMap(l => l.z === undefined ? [] : l.doors.map(at => {
         const [x, y] = g.toLocal(at); const door = knownDoors.find(d => Math.abs(d.z - l.z!) < 0.1 && Math.hypot(...g.toLocal(this.doorAt(d)).map((v, i) => v - [x, y][i])) < 0.01);
         return { x, y, z: l.z!, diameter: revolvingDoorDiameter(door?.tags), width:tagWidth(door?.tags??{}), height: doorHeight(door?.tags) };
       }).concat(l.cuts.map(c=>{const [x,y]=g.toLocal(c.at);return {x,y,z:l.z!,diameter:undefined,width:c.width,height:DOOR_HEIGHT};}))
@@ -7992,6 +8141,14 @@ export class BuildingsLayer implements CustomLayerInterface {
           const r = p.outer.map(g.toLocal);
           return r.slice(1).map((b, i) => { const a = r[i]; return { x: (a[0] + b[0]) / 2, y: (a[1] + b[1]) / 2, z: l.z!, diameter: undefined, width: Math.hypot(b[0] - a[0], b[1] - a[1]), height: Math.max(LEVEL_HEIGHT, l.cut - l.z!) + 0.2 }; });
         }))));
+      for(const l of levels) for(const w of l.windows){
+        const at=g.toLocal(w.at),outline=windowOutline(w.tags,w.size.width,w.size.height);
+        doors.push({x:at[0],y:at[1],z:w.z+w.size.breast,width:w.size.width,height:w.size.height,outline});
+        if(w.polygon){
+          const rear=w.polygon.slice(2,4).map(g.toLocal);
+          doors.push({x:(rear[0][0]+rear[1][0])/2,y:(rear[0][1]+rear[1][1])/2,z:w.z+w.size.breast,width:w.size.width,height:w.size.height,outline});
+        }
+      }
       const escalators = (this.level.escalators ?? []).map(e => ({ ...e, line: e.line.map(g.toLocal), outline: e.outline?.map(g.toLocal) }));
       const escalatorSignature = JSON.stringify(escalators);
       for (const it of g.items) {
@@ -8005,7 +8162,7 @@ export class BuildingsLayer implements CustomLayerInterface {
             && d.z < it.box.max.z && d.z + (d.height ?? DOOR_HEIGHT) > it.box.min.z;
         });
         if (!nearbyDoors.length && !escalators.length) continue;
-        const doorSignature = nearbyDoors.map(d => [d.x, d.y, d.z, d.diameter ?? '', d.width ?? '', d.height ?? ''].join(',')).join(';') + escalatorSignature;
+        const doorSignature = nearbyDoors.map(d => [d.x, d.y, d.z, d.diameter ?? '', d.width ?? '', d.height ?? '',JSON.stringify(d.outline??[])].join(',')).join(';') + escalatorSignature;
         const source = { positions: it.positions, wallVertices: it.wallVertices };
         let cache = this.doorCuts.get(it);
         if (!cache || cache.source !== source.positions || cache.wallVertices !== source.wallVertices) {
@@ -9208,7 +9365,7 @@ function pointInLocalRing([x, y]: Pt, ring: Pt[]): boolean {
 /** Оболочка здания для плана этажа: indoor-стены и крышки не выходят наружу сквозь скаты крыш. */
 interface Shell {
   /** Низ крыши над (x, y) для пола z0 — по частям, стоящим не выше пола; undefined — над точкой нет оболочки. */
-  at(x: number, y: number, z0: number): number | undefined;
+  at(x: number, y: number, z0: number, aboveFloor?: boolean): number | undefined;
   /** Доли (0…1) отрезка a→b, где крыша над ним ломается или обрывается: рёбра скатов и контуры частей. */
   breaks(ax: number, ay: number, bx: number, by: number): number[];
 }
@@ -9286,7 +9443,7 @@ function buildShell(g: MeshGroup): Shell {
     return false;
   };
   return {
-    at(x, y, z0) {
+    at(x, y, z0, aboveFloor = false) {
       // Скат над точкой по каждой части: накрывающий треугольник (наивысший), иначе ближайший —
       // для точек на самом контуре части
       const roof = new Map<number, { score: number; z: number }>();
@@ -9306,6 +9463,7 @@ function buildShell(g: MeshGroup): Shell {
       const zOf = (i: number) => parts[i].flat ? parts[i].top : roof.get(i)?.z ?? parts[i].top;
       for (const i of here) {
         if (parts[i].min > z0 + SHELL_LEVEL_TOL) continue;
+        if (aboveFloor && parts[i].flat && zOf(i) <= z0 + .05) continue;
         best = best === undefined ? zOf(i) : Math.max(best, zOf(i));
       }
       // Оболочка — объединение объёмов: части, которые стоят на накрывающей или перекрывают её по высоте
@@ -9376,7 +9534,9 @@ function uncoveredSpans(ax: number, ay: number, bx: number, by: number, segments
   if (!cover.length) return [[0, 1]];
   cover.sort((x, y) => x[0] - y[0]);
   const out: [number, number][] = [];
-  const minGap = 0.05 / len; // щели короче 5 см — не стена
+  // A short remainder is still a real wall face. Discarding it leaves a
+  // vertical hole where an offset neighbour covers only part of the edge.
+  const minGap = 1e-6 / len;
   let at = 0;
   for (const [lo, hi] of cover) {
     if (lo - at > minGap) out.push([at, lo]);
@@ -9555,7 +9715,7 @@ function shellPieces(shell: Shell | undefined, ax: number, ay: number, bx: numbe
 
 function shellPiecesImpl(shell: Shell, ax: number, ay: number, bx: number, by: number, z0: number, top: number, len: number): [number, number, number, number][] {
   const ts = [0, ...shell.breaks(ax, ay, bx, by), 1].filter((t, i, a) => i === 0 || t - a[i - 1] > 1e-9);
-  const h = (t: number) => shell.at(ax + (bx - ax) * t, ay + (by - ay) * t, z0) ?? top;
+  const h = (t: number) => shell.at(ax + (bx - ax) * t, ay + (by - ay) * t, z0, true) ?? top;
   const pieces: [number, number, number, number][] = [];
   const push = (t0: number, t1: number, za: number, zb: number) => {
     const last = pieces[pieces.length - 1];
@@ -9573,6 +9733,10 @@ function shellPiecesImpl(shell: Shell, ax: number, ay: number, bx: number, by: n
     const h0 = h(t0 + e), h1 = h(t1 - e);
     const k = (h1 - h0) / (t1 - t0 - 2 * e);
     let hA = h0 - k * e, hB = h1 + k * e;
+    // A height jump between flat parts is a step, not an inclined roof.
+    // Extrapolating across it can put the wall below its floor and open a slit.
+    const hm=h((t0+t1)/2);
+    if(Math.abs(h0-h1)>.05&&(Math.abs(hm-h0)<1e-6||Math.abs(hm-h1)<1e-6))hA=hB=hm;
     // Плоская кровля нижней части на уровне пола или ниже (терраса, балкон на ней): стена стоит на крыше, а не под
     // скатом — во всю высоту этажа
     if (Math.max(hA, hB) <= z0 + 0.05 && Math.abs(hA - hB) < 0.05) hA = hB = top;
@@ -10166,6 +10330,14 @@ export function windowHandlePoints(e: EntrancePlace): [WindowHandle, THREE.Vecto
 }
 
 /** Размеры окна по тегам узла: подоконник от пола, высота и ширина проёма, м (window:* или от высоты этажа). */
+let windowLevelsFor: (f:Feature3D)=>Map<number,{floor:number;height:number}>|undefined=()=>undefined;
+export function setWindowLevels(fn:typeof windowLevelsFor){windowLevelsFor=fn;}
+export function placedWindow(w:Record<string,string>,f:Feature3D){
+  const n=Number((w.level??'0').split(';')[0]),level=windowLevelsFor(f)?.get(n);
+  const size=windowSize(w,level?{height:String(level.height),'building:levels':'1'}:f.tags);
+  return {...size,z:(level?.floor??entranceZ(w,f.tags))+size.breast};
+}
+
 export function windowSize(w: Record<string, string>, tags: Record<string, string>): { breast: number; height: number; width: number } {
   const { levelH } = levelGrid(tags);
   const m = (k: string, d: number, zero = false) => { const v = parseFloat(w[k] ?? ''); return Number.isFinite(v) && (v > 0 || (zero && v === 0)) ? v : d; };
@@ -10836,7 +11008,7 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
     });
   }
   const genPanes = panes.length, genLines = paneLines.length;
-  if (windowsEnabled && winHere && !shell && !roofOnly && !flat && !tri.pending && f.windows?.length) {
+  if ((windowsEnabled || f.windows?.some(w=>w.id<0)) && winHere && !shell && !roofOnly && !flat && !tri.pending && f.windows?.length) {
     timed('здание: ниши окон', () => {
       // Фильтр и здесь: в кеше тайлов признаки, собранные до правил (window=yes на входе — дверь со стеклом)
       const wins = new Map(f.windows!.filter((w) => isWallWindow(w.tags)).map((w) => [w.id, w.tags]));
@@ -10847,8 +11019,7 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
         [p.outerIds, ...(p.innerIds ?? [])].forEach((ids, r) => ids?.forEach((id, i) => {
           const w = wins.get(id);
           if (!w) return;
-          const { breast, height, width } = windowSize(w, tags);
-          const z = entranceZ(w, tags) + breast;
+          const { height, width, z } = placedWindow(w,f);
           if (z >= heights.wallTop - 1e-3 || z + height <= heights.min + 1e-3) return;
           const place = entrancePlace(rings, r, i, z);
           if (place) {

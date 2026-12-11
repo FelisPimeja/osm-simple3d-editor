@@ -8,13 +8,13 @@ import { windowTuning } from './render/window-gen';
 import { cleanPiece, freeAreaPieces, joinedWalls } from './edit/free-area';
 import { joinedWallLine } from './edit/indoor-wall-union';
 import { pointWallRings, insertWallPoint } from './edit/point-wall-rings';
-import { roomDoorway, dropSpikes, DOOR_ON_FACE, solidWall, wallLocalPolygons, cutSolidWall, findSolidDoorBinding, restoreSolidDoor, nearestSolidFace, type WallPolygon, normalizeSolidDoorEdits, projectedOpeningIndoor } from './edit/solid-wall-doors';
+import { roomDoorway, dropSpikes, DOOR_ON_FACE, solidWall, wallLocalPolygons, cutSolidWall, findSolidDoorBinding, restoreWindowWalls, restoreSolidDoor, nearestSolidFace, type WallPolygon, normalizeSolidDoorEdits, projectedOpeningIndoor } from './edit/solid-wall-doors';
 import { addFacadeDoors } from './edit/facade-doors';
 import { indoorAnchor } from './edit/indoor-anchor';
 import { COMPLEX_PREFIX, computeDetached, indoorComponents, nearRing, orphanComplexesOf } from './view/indoor-compute';
 import { indoorWorkerDetached, indoorWorkerComplexes } from './view/indoor-worker-client';
 import { levelDetachNodes } from './edit/level-detach';
-import { isIndoorCutPolygon, isIndoorUnionPolygon, indoorUnionSignature, indoorUnionGeometry, indoorUnionHoleEdits } from './edit/indoor-union';
+import { prepareIndoorUnion, connectedIndoorUnion, indoorUnionMultiEdits, isIndoorCutPolygon, isIndoorUnionPolygon, indoorUnionSignature, indoorUnionGeometry, indoorUnionHoleEdits } from './edit/indoor-union';
 import { finiteCutPieces } from './edit/finite-cut';
 import { SHELL_LEVEL, editIndoorGeometry, type IndoorOperation, type IndoorVertex } from './edit/indoor-geometry';
 import { flightWidthTargets, pairHalfWidth, pairedArea, stairsPartner, withStairsPartners } from './edit/stairs-pair';
@@ -83,7 +83,7 @@ import { barrierShape, gateWidth, isBarrierTags, isGateTags, type BarrierGate, t
 import { isWood, ringsFromMembers, rowFromWay, treeFromNode, woodFromRings, woodFromWay, type TreePoint, type TreeRow, type WoodArea, type WoodMember } from './osm/trees';
 import { isBridge, isRailTags, isTunnel, PASSAGE_HEIGHT, passageHeight, passageWidth, roadLevel, type PassageWay, type RoadAreaKind, type RoadWay } from './osm/roads';
 import { indoorLevelInfo, partLevels, withIndoorLevels, MAX_LEVEL_STEP, MIN_LEVEL_STEP, type Level, type LevelInfo } from './osm/levels';
-import { BuildingsLayer, setNodeExists, doorWings, ENTRANCE_HEIGHT, ENTRANCE_WIDTH, GARAGE_WIDTH, TOILET_DOOR_WIDTH, entranceZ, entrancePlace, levelGrid, windowOutline, windowSize, type WindowHandle, isHiddenUnderground, setGround, setInheritance, setLevelGrid, setPassages, type EntrancePlace, type GraphicsOptions, type IndoorItem, type ContextPlan, type EscalatorItem, type StairsRails, type RenderedFeature, type SnapHit, type SnapKind } from './render/buildings-layer';
+import { BuildingsLayer, setNodeExists, setWindowLevels, doorWings, ENTRANCE_HEIGHT, ENTRANCE_WIDTH, GARAGE_WIDTH, TOILET_DOOR_WIDTH, entranceZ, entrancePlace, levelGrid, windowOutline, windowSize, type WindowHandle, isHiddenUnderground, setGround, setInheritance, setLevelGrid, setPassages, type EntrancePlace, type GraphicsOptions, type IndoorItem, type ContextPlan, type EscalatorItem, type StairsRails, type RenderedFeature, type SnapHit, type SnapKind } from './render/buildings-layer';
 import { CONTRAST, setContrastValues } from './render/look';
 import { gridKeyOfPoint, queryTileBuildings, tileFeatureIdsByTile, type TileBuildingFeature } from './tiles/tile-features';
 import { OverpassTiles, type TileSource } from './view/overpass-tiles';
@@ -1014,7 +1014,7 @@ map.on('load', () => modelPins.install());
 basemapCtrl?.addBuildingsOverlay(tr('3D-модели 3dmr'), tr('Объекты с тегом 3dmr=* — готовые модели из репозитория 3dmr.eu вместо собственной геометрии'),
   gfx.models3dmr, (on) => { gfx.models3dmr = on; saveGraphics(); applyGraphics(); });
 const indoorPois = new IndoorPois(map, overpassLayer, (f, add, point) => {
-  if (moveTool.active && (isDoor(f) || isMovablePoi(f))) {
+  if (moveTool.active && (isOpening(f) || isMovablePoi(f))) {
     if (moveTool.state === 'select' || (moveTool.state === 'pick' && !moveTool.keys.has(f.key))) { selectIndoor(f); startMove(); }
     if (moveTool.state === 'pick' && moveTool.keys.has(f.key)) {
       const anchor=isDoor(f)?overpassLayer.doorAnchor(f.key):poiAnchor(f);
@@ -3514,8 +3514,8 @@ map.on('click', (e) => {
   }
   if (moveTool.state === 'select') {
     const doorKey = overpassLayer.pickDoor([e.point.x, e.point.y]);
-    const candidate = shownIndoor.find(f => f.key === doorKey && isDoor(f)) ?? indoorAt([e.point.x, e.point.y]);
-    const door = candidate && (isDoor(candidate) || editableIndoorGeometry(candidate)) ? candidate : undefined;
+    const candidate = shownIndoor.find(f => f.key === doorKey && isOpening(f)) ?? indoorAt([e.point.x, e.point.y]);
+    const door = candidate && (isOpening(candidate) || editableIndoorGeometry(candidate)) ? candidate : undefined;
     if (door) { selectIndoor(door); startMove(); moveSelectedByClick = true; updateSnap([e.point.x, e.point.y]); return; }
     // Инструмент включён без выделения: клик выбирает объект, дальше — точка захвата на нём
     const key = resolveClick(e.originalEvent.altKey ? cyclePick(e.point) : overpassLayer.pick(e.point));
@@ -5489,7 +5489,7 @@ moveTool.validate = (keys, offset, glue) => {
   try {
     if(fs.length) indoorGeometryEdits(indoorMoveOperation(fs, offset), glue, true);
     else for(const key of keys){
-      const door=buildingIndoorFor(key);if(!door||!isDoor(door))continue;
+      const door=buildingIndoorFor(key);if(!door||!isOpening(door))continue;
       const all=focus?buildingIndoor(focus):shownIndoor,local=(p:LonLat)=>overpassLayer.focusToLocal(p)!;
       const binding=findSolidDoorBinding(all,door,local);if(!binding)continue;
       const at=local(door.point!),restored=restoreSolidDoor(binding,local),face=nearestSolidFace(restored,[at[0]+offset.x,at[1]+offset.y]);
@@ -6715,7 +6715,7 @@ function defaultCopyBase(items: NonNullable<typeof clipboard>['items'], indoor?:
 function copySelected() {
   if (!focus) return;
   if (selectedEntrance !== undefined && !(shownLevel && indoorSelection.length)) return copyEntrances();
-  if (shownLevel && indoorSelection.length && indoorSelection.every(isDoor)) return copyDoors();
+  if (shownLevel && indoorSelection.length && indoorSelection.every(isOpening)) return copyDoors();
   if (shownLevel && (indoorSelection.length || selectedRoomWalls.length)) return copyIndoor();
   const keys = selection.filter((k) => focus!.members.includes(k));
   const items: NonNullable<typeof clipboard>['items'] = [];
@@ -9880,7 +9880,7 @@ function startEntranceDrag(phase: 'pick' | 'move' = 'move'): boolean {
   if (crossPlace() && selectedEntrance !== undefined && !entranceExtra.length && !shownLevel && !isWindowNode(selectedEntrance)) return startEntranceAim(selectedEntrance);
   // On a floor plan entrances are doors: use Move so their solid-wall recess follows.
   if (shownLevel) {
-    if(selectedEntrance!==undefined){const door=buildingIndoorFor(`node/${selectedEntrance}`);if(door&&isDoor(door))selectIndoor(door);}
+    if(selectedEntrance!==undefined){const door=buildingIndoorFor(`node/${selectedEntrance}`);if(door&&isOpening(door))selectIndoor(door);}
     return false;
   }
   if (selectedEntrance === undefined || entranceExtra.length || !focus || !overpassLayer.focusEntrance(selectedEntrance)) return false;
@@ -10012,7 +10012,7 @@ const r2 = (v: number) => String(Math.round(v * 100) / 100);
 function moveEntrance(point: [number, number]) {
   const d = entranceDrag;
   if (!d || d.phase !== 'move') return;
-  const tags = session.get(`node/${d.id}`)?.tags ?? entranceTags(d.id) ?? {};
+  const tags = session.get(`node/${d.id}`)?.tags ?? buildingIndoorFor(`node/${d.id}`)?.tags ?? entranceTags(d.id) ?? {};
   // Ручка окна: ширина — симметрично от узла, верх — высота проёма, низ — подоконник (верх стоит)
   // Ручки входа: бока — width (симметрично от узла), верх — height; порог стоит
   if (d.handle && d.start && !d.start.window) {
@@ -10104,11 +10104,13 @@ function windowTargetAt(point: [number, number], cur: EntrancePlace): EntranceTa
 
 /** Ручка выбранного окна под курсором — потянуть её (клик — применить, Esc — отмена). */
 function startWindowHandle(point: [number, number]): boolean {
-  if (!focus || shownLevel || selectedEntrance === undefined || entranceExtra.length) return false;
-  const handle = overpassLayer.pickWindowHandle(point), start = overpassLayer.focusEntrance(selectedEntrance);
+  const planWindow=shownLevel&&indoorSelection.length===1&&isWindow(indoorSelection[0])?indoorSelection[0]:undefined;
+  const id=planWindow?Number(planWindow.key.split('/')[1]):selectedEntrance;
+  if (!focus || (shownLevel&&!planWindow) || id === undefined || entranceExtra.length) return false;
+  const handle = overpassLayer.pickWindowHandle(point), start = overpassLayer.focusEntrance(id);
   if (!handle || !start || (handle === 'bottom' && !start.window)) return false;
   moveTool.stop(); shapeTool.stop(); pushTool.stop();
-  entranceDrag = { id: selectedEntrance, phase: 'move', handle, start };
+  entranceDrag = { id, phase: 'move', handle, start };
   syncEntranceTool();
   if (!start.window) { setStatus(handle === 'top' ? tr('Высота входа: ведите курсор вверх или вниз. Клик — применить, Esc — отмена.') : tr('Ширина входа: ведите курсор вдоль стены (симметрично от узла). Клик — применить, Esc — отмена.')); return true; }
   setStatus(handle === 'top' ? tr('Высота окна: ведите курсор вверх или вниз. Клик — применить, Esc — отмена.')
@@ -10173,7 +10175,9 @@ function commitEntrance(point: [number, number]) {
   if (d.handle) {
     const next = d.windowTags;
     cancelEntranceDrag();
-    if (next) setEntrancesTags([{ id: d.id, tags: next }]);
+    const planWindow=shownLevel?buildingIndoorFor(`node/${d.id}`):undefined;
+    if (next && planWindow && isWindow(planWindow)) setIndoorTags([{key:planWindow.key,tags:next}], 'window:width');
+    else if (next) setEntrancesTags([{ id: d.id, tags: next }]);
     return setStatus(d.start?.window ? tr('Размеры окна node/{id} изменены. Отменить — Ctrl+Z.', { id: d.id }) : tr('Размеры входа node/{id} изменены. Отменить — Ctrl+Z.', { id: d.id }));
   }
   if (!d.target) return setStatus(tr('Наведите курсор на стену здания.'), true);
@@ -10182,7 +10186,7 @@ function commitEntrance(point: [number, number]) {
   // Вход — дверь плана этажа: она едет туда же (с проёмом в сплошной стене)
   const door = buildingIndoorFor(`node/${d.id}`);
   let doorEdits: ObjectEdit[] = [];
-  if (door && isDoor(door)) {
+  if (door && isOpening(door)) {
     try { doorEdits = normalizeSolidDoorEdits(syncDoorwayRooms(batchSolidDoorEdits([door], () => ({ at: d.target!.at })))); }
     catch (err) { return setStatus((err as Error).message, true); }
     for (const e of doorEdits) indoorEdited.add(e.key);
@@ -10657,12 +10661,12 @@ function nodeIds(f: Feature3D): number[] | undefined {
 function startMove() {
   if (!focus) return;
   // Палец, одна дверь плана — прицелом, как «＋ Дверь»
-  if (crossPlace() && shownLevel && indoorSelection.length === 1 && isDoor(indoorSelection[0]) && !selectedRoomWalls.length) return startDoorAim(indoorSelection[0]);
+  if (crossPlace() && shownLevel && indoorSelection.length === 1 && isOpening(indoorSelection[0]) && !selectedRoomWalls.length) return startDoorAim(indoorSelection[0]);
   moveSelectedByClick = false;
   const indoor = indoorSelection.filter(editableIndoorGeometry);
   for (const w of selectedRoomWalls) { const f = buildingIndoorFor(w.key); if (f && !indoor.some(g => g.key === f.key)) indoor.push(f); }
   for (const f of indoor) trackIndoor(indoorKey(f.key), f);
-  const doors = [...indoorSelection.filter(isDoor), ...indoorSelection.filter(isMovablePoi)];
+  const doors = [...indoorSelection.filter(isOpening), ...indoorSelection.filter(isMovablePoi)];
   for (const door of doors) trackIndoor(indoorKey(door.key), door);
   const keys = indoor.length ? indoor.map(f => f.key) : doors.length ? doors.map(d => d.key) : selection.filter((k) => focus!.members.includes(k));
   const features = keys.map((k) => entity(k) as Feature3D | undefined).filter((f): f is Feature3D => !!f?.polygons);
@@ -10680,7 +10684,7 @@ function startMove() {
 function commitMove(keys: string[], offset: THREE.Vector3, glue: boolean) {
   const indoor = keys.map(k => buildingIndoorFor(k)).filter((f): f is IndoorFeature => !!f && editableIndoorGeometry(f));
   if (indoor.length) { applyIndoorGeometry(indoorMoveOperation(indoor, offset), glue); return; }
-  const doors = keys.map(key => buildingIndoorFor(key)).filter((f): f is IndoorFeature => !!f && isDoor(f));
+  const doors = keys.map(key => buildingIndoorFor(key)).filter((f): f is IndoorFeature => !!f && isOpening(f));
   const pois = keys.map(key => buildingIndoorFor(key)).filter((f): f is IndoorFeature => !!f && isMovablePoi(f));
   if (doors.length || pois.length) {
     const shift = (at: LonLat) => { const [x,y]=overpassLayer.focusFromLngLat(at)!; return overpassLayer.focusToLngLat(x+offset.x,y+offset.y)! as LonLat; };
@@ -11163,7 +11167,7 @@ document.addEventListener('keydown', (e) => {
   closeCtxMenu();
   cancelCopyPick();
   if (action === 'move') moveSelected(); else if (action === 'push') startPush(); else if (action === 'shape') startShape(); else if (action === 'split') startSplit();
-  else if (action === 'rotate') startRotate(); else if (action === 'scale') startScale(); else if (action === 'square') squareSelected(); else if (action === 'merge') mergeSelected(); else if (action === 'point') { if (pointPick) stopPoint(); else startPoint(); }
+  else if (action === 'rotate') startRotate(); else if (action === 'scale') startScale(); else if (action === 'square') squareSelected(); else if (action === 'merge') mergeSelected(); else if (action === 'point') { if (pointPick) stopPoint(); else if(shownLevel&&openingPreset!=='point')startAddOpening(openingPreset);else startPoint(); }
   else if (action === 'wall') startWall(); else if (action === 'measure') startMeasure(); else if (action === 'paint') startPaint(); else if (action === 'offset') startOffset();
   else if (action === 'rect' || action === 'polygon' || action === 'circle' || action === 'ngon') startDraw(action);
   else if (action === 'context') toggleContext(); else focusAction(action);
@@ -12685,7 +12689,7 @@ function selectIndoor(f: IndoorFeature | undefined, add = false) {
 
 /** Геометрия indoor-объекта для пресетов iD: узел-дверь — вершина, линия, остальное — площадь. */
 const indoorGeometry = (f: IndoorFeature): PresetGeometry => (indoorKey(f.key).startsWith('node/')
-  ? (isDoor(f) ? 'vertex' : 'point') : f.line ? 'line' : 'area');
+  ? (isOpening(f) ? 'vertex' : 'point') : f.line ? 'line' : 'area');
 
 /**
  * Название indoor-объекта: пресет iD, если он говорит больше, чем indoor=* (indoor=room + shop=clothes — «Магазин
@@ -12699,7 +12703,7 @@ function indoorTitle(f: IndoorFeature): string {
   if (f.gate) return GATE_NAMES[f.tags.barrier] ?? tr('Ворота');
   if (f.flora) return f.flora === 'row' ? tr('Ряд деревьев') : f.flora === 'tree' ? tr('Дерево') : tr('Лес');
   if (f.barrier) return f.tags.barrier === 'wall' ? tr('Стена') : f.tags.barrier === 'hedge' ? tr('Живая изгородь') : tr('Забор');
-  const own = f.stairs ? tr('Лестница') : f.escalator ? tr('Эскалатор') : isDoor(f) ? tr('Дверь') : INDOOR_NAMES[f.kind];
+  const own = f.stairs ? tr('Лестница') : f.escalator ? tr('Эскалатор') : isWindow(f) ? tr('Окно') : isDoor(f) ? tr('Дверь') : INDOOR_NAMES[f.kind];
   if (f.escalator) return own;
   loadPresets(() => { if (indoorSelection.length) renderIndoorSelection(); });
   const p = matchPreset(f.tags, indoorGeometry(f));
@@ -12827,6 +12831,7 @@ const indoorFormTags = (fs: IndoorFeature[]) => (fs.length && fs.every((f) => f.
   : fs.length && fs.every((f) => f.flora === 'row') ? ['natural', 'leaf_type', 'leaf_cycle', 'genus', 'species', 'height', 'diameter_crown']
   : fs.length && fs.every((f) => f.flora) ? ['natural', 'landuse', 'leaf_type', 'leaf_cycle', 'name'] : fs.length && fs.every((f) => f.gate) ? ['barrier', 'width', 'height', 'access', 'locked', 'opening_hours', 'material', 'colour'] : fs.length && fs.every((f) => f.barrier) ? ['barrier', ...(fs.every((f) => f.tags.barrier === 'fence') ? ['fence_type'] : []), 'height', 'min_height', 'width', 'material', 'colour'] : fs.every(f=>f.tags.barrier==='fence' && !f.barrier) ? ['barrier','fence_type','level','height','material'] : fs.every((f) => f.kind === 'level') ? ['height', 'level:ref', 'name'] : fs.every((f) => f.stairs) ? ['highway', 'incline', 'level', 'width', 'step_count', 'handrail'] : fs.every((f) => f.escalator) ? ['highway', 'conveying', 'incline', 'level', 'width']
   : fs.length && fs.every((f) => isDoor(f) && !f.tags.door && INDOOR_GATES.has(f.tags.barrier)) ? ['barrier', 'amenity', 'level', 'width', 'access']
+  : fs.every(isWindow) ? [...WINDOW_FORM_TAGS, 'window:panes']
   : fs.every(isDoor) ? [...(entranceDoors(fs) ? ['entrance', 'ref'] : []), 'door', 'level', ...(fs.every((f) => f.tags.door === 'revolving') ? ['diameter'] : ['width', 'height', 'material']), 'colour']
   : fs.some((f) => f.kind === 'wall' || f.kind === 'column' || f.kind === 'poi') ? ['indoor', 'level', ...(fs.every((f) => f.kind === 'wall' || f.kind === 'column') ? ['colour'] : [])]
   // ref и name (номер и название, подпись на плане) — у помещений и зон, у коридоров — нет
@@ -12892,11 +12897,13 @@ function isToiletRoom(f: IndoorFeature): boolean {
   return ['toilets', 'toilet', 'toilet_cubicle', 'shower'].includes(t.room ?? '') || t.amenity === 'toilets' || t.toilets === 'yes';
 }
 /** Точечный POI плана этажа (узел, не дверь): emergency, amenity, shop… — «Переместить» двигает его узел. */
-const isMovablePoi = (f: IndoorFeature) => f.kind === 'poi' && !!f.point && f.key.startsWith('node/') && !isDoor(f);
+const isMovablePoi = (f: IndoorFeature) => f.kind === 'poi' && !!f.point && f.key.startsWith('node/') && !isOpening(f);
 function poiAnchor(f: IndoorFeature): THREE.Vector3 | undefined {
   const p = f.point && overpassLayer.focusToLocal(f.point);
   return p ? new THREE.Vector3(p[0], p[1], shownLevel?.floor ?? 0) : undefined;
 }
+const isWindow = (f: IndoorFeature) => f.kind === 'poi' && !!f.point && !f.key.endsWith('#poi') && isWallWindow(f.tags);
+const isOpening = (f: IndoorFeature) => isDoor(f) || isWindow(f);
 const isDoor = (f: IndoorFeature) => f.kind === 'poi' && !!f.point && !f.key.endsWith('#poi') && !f.gate
   && !!(f.tags.door || f.tags.indoor === 'door' || f.tags.entrance || INDOOR_GATES.has(f.tags.barrier));
 /** Все двери — входы: уже с entrance или на наружной стене здания режима. */
@@ -13089,6 +13096,7 @@ const ROOM_LABELS: Record<string, string> = {
 function indoorFieldLabel(k: string, fs: IndoorFeature[]): string {
   const level = fs.every((f) => f.kind === 'level');
   const own: Record<string, string> = {
+    'window:breast': tr('Подоконник, м'), 'window:width': tr('Ширина, м'), 'window:height': tr('Высота, м'), 'window:shape': tr('Форма'), 'window:top:shape': tr('Форма верха'), 'window:material': tr('Заполнение'), window: tr('Окно'),
     handrail: tr('Поручни'), step_count: tr('Число ступеней'), height: level ? tr('Высота этажа') : tr('Высота'), 'level:ref': tr('Обозначение этажа'), name: tr('Название'), ref: tr('Номер'),
     // У iD и indoor, и room — «Тип»: рядом не различить
     indoor: tr('Вид'), room: tr('Назначение'), width: tr('Ширина'), diameter: tr('Диаметр'), material: tr('Материал'),
@@ -13099,7 +13107,7 @@ function indoorFieldLabel(k: string, fs: IndoorFeature[]): string {
 }
 
 /** Поля длины в форме indoor: голое число получает единицу поля. */
-const INDOOR_LENGTHS = new Set(['height', 'width', 'diameter', 'depth', 'max_depth']);
+const INDOOR_LENGTHS = new Set(['height', 'width', 'diameter', 'depth', 'max_depth', 'window:width', 'window:height', 'window:breast']);
 const indoorInputValue = (input: HTMLInputElement) => input.type === 'checkbox' ? (input.checked ? 'yes' : '') : withUnit(input.value, input.dataset.unit as LengthUnit | undefined);
 const HANDRAIL_SIDES = ['left', 'right', 'center'] as const;
 /** Поручни: yes/no и при yes — стороны галочками (handrail:left/right/center=yes). */
@@ -13137,6 +13145,10 @@ function passageForm(f: IndoorFeature): string {
 
 function indoorForm(fs: IndoorFeature[], placeholders: Record<string, string> = {}): string {
   // Двери и турникеты — ширина проёма, с которой они строятся без width
+  if (fs.length && fs.every(isWindow)) {
+    const size = windowSize({}, focus?.tags ?? {});
+    placeholders = { 'window:width': String(size.width), 'window:height': String(size.height), 'window:breast': String(size.breast), ...placeholders };
+  }
   if (fs.length && fs.every(isDoor)) {
     const ws = new Set(fs.map((f) => String(Math.round(openingDoorWidth({ ...f.tags, width: '' }) * 100) / 100)));
     if (ws.size === 1) placeholders = { width: [...ws][0], ...placeholders };
@@ -13151,7 +13163,7 @@ function indoorForm(fs: IndoorFeature[], placeholders: Record<string, string> = 
     const changed = fs.some((f) => session.isChanged(indoorKey(f.key), k));
     // Свой список, а не datalist: тот показывает только варианты, совпадающие с уже введённым значением
     // Тип входа — варианты и подписи из схемы iD (поле entrance пресета «Вход / выход»)
-    const options = k === 'incline' ? INCLINE_VALUES : k === 'door' ? DOOR_VALUES : k === 'indoor' ? INDOOR_VALUES : k === 'room' ? ROOM_VALUES : k === 'wall' ? WALL_VALUES : k === 'entrance' ? idOptions('entrance') : k === 'barrier' && fs.every((f) => f.gate) ? GATE_VALUES : undefined;
+    const options = WINDOW_VALUES[k] ?? (k === 'incline' ? INCLINE_VALUES : k === 'door' ? DOOR_VALUES : k === 'indoor' ? INDOOR_VALUES : k === 'room' ? ROOM_VALUES : k === 'wall' ? WALL_VALUES : k === 'entrance' ? idOptions('entrance') : k === 'barrier' && fs.every((f) => f.gate) ? GATE_VALUES : undefined);
     const label = `<span title="${esc(k)}">${esc(indoorFieldLabel(k, fs))}</span>`;
     if (k === 'handrail') return handrailRow(fs, fs.some((f) => HANDRAIL_SIDES.some((x) => session.isChanged(indoorKey(f.key), `handrail:${x}`))) || changed);
     if(k==='area')return `<label class="tag-row${changed ? ' changed' : ''}"><span title="area">area</span><select data-indoor-tag="area"${!value ? ' style="color:#888"' : ''}>${!value ? `<option value="" selected disabled hidden>${mixed ? tr('разные значения') : 'no'}</option>` : ''}<option value="yes"${value==='yes'?' selected':''}>yes</option><option value="no"${value==='no'?' selected':''}>no</option></select></label>`;
@@ -13509,11 +13521,11 @@ function deleteDoors(fs: IndoorFeature[]) {
 /** Одинаковое действие для Del и контекстного меню. */
 function canDeleteIndoorSelection(): boolean {
   return selectedRoomWalls.length > 0 || (indoorSelection.length > 0
-    && (indoorSelection.every((f) => f.passage) || indoorSelection.every((f) => isDoor(f) || isDeletableSpace(f)) || indoorSelection.some((f) => f.kind === 'wall')));
+    && (indoorSelection.every((f) => f.passage) || indoorSelection.every((f) => isOpening(f) || isDeletableSpace(f)) || indoorSelection.some((f) => f.kind === 'wall')));
 }
 
 /** Точечный POI, кроме дверей, лестниц и эскалаторов. */
-const isPlainPoi = (f: IndoorFeature) => f.kind === 'poi' && !!f.point && !isDoor(f) && f.tags.stairs !== 'yes' && f.tags.highway !== 'steps';
+const isPlainPoi = (f: IndoorFeature) => f.kind === 'poi' && !!f.point && !isOpening(f) && f.tags.stairs !== 'yes' && f.tags.highway !== 'steps';
 /** Помещение (вместе со своим значком POI), коридор, зона, колонна, контур этажа (indoor=level) или точечный POI — удаляется целиком. */
 const isDeletableSpace = (f: IndoorFeature) => f.escalator ? f.key.startsWith('way/') : !f.line && !f.key.endsWith('#poi')
   && (f.kind === 'room' || f.kind === 'area' || f.kind === 'corridor' || f.kind === 'level' || f.kind === 'column' || isPlainPoi(f));
@@ -13543,7 +13555,7 @@ function deletePassages(fs: IndoorFeature[]) {
 function deleteIndoorSelection() {
   if (uploading || deletingIndoorWalls || !canDeleteIndoorSelection()) return;
   if (indoorSelection.every((f) => f.passage)) return deletePassages(indoorSelection);
-  if (indoorSelection.length && indoorSelection.every(isDoor)) deleteDoors(indoorSelection);
+  if (indoorSelection.length && indoorSelection.every(isOpening)) deleteDoors(indoorSelection);
   else if (!selectedRoomWalls.length && indoorSelection.length && indoorSelection.every(isDeletableSpace)) void deleteIndoorSpaces(withPairs(indoorSelection));
   else void deleteIndoorWalls();
 }
@@ -13659,11 +13671,13 @@ async function mergeIndoor(): Promise<string | undefined> {
   const ownTags = (f: IndoorFeature) => JSON.stringify(Object.entries(f.tags).filter(([k]) => k !== 'type').sort());
   if (extra.length && new Set(fs.map(ownTags)).size > 1) return tr('С неразмеченной площадью объединяются объекты с одинаковыми тегами — у выделенных они разные.');
   const toLocal = (r: LonLat[]) => { const q = r.map((x) => overpassLayer.focusToLocal(x)!); return [...q, q[0]] as [number, number][]; };
+  const inputs=prepareIndoorUnion([...fs.map(f=>f.polygons.map(p=>[toLocal(p.outer),...p.inners.map(toLocal)])),...extra.map(a=>[[toLocal(a.polygon.outer),...a.polygon.inners.map(toLocal)]])]);
+  editorDebug.record('merge.indoor.inputs',()=>({keys:fs.map(f=>f.key),extra,inputs}));
   let union: [number, number][][][];
-  try { union = polygonClipping.union(...[...fs.flatMap((f) => f.polygons), ...extra.map((a) => a.polygon)].map((p) => [toLocal(p.outer), ...p.inners.map(toLocal)]) as [[[number, number][]]]); } catch (err) { console.warn('[merge-indoor]', err); return tr('Не удалось объединить контуры.'); }
-  // Вырожденные кольца (три узла на прямой у мультиполигона) — не кусок объединения
+  try { union = polygonClipping.union(inputs[0], ...inputs.slice(1)); } catch (err) { console.warn('[merge-indoor]', err); return tr('Не удалось объединить контуры.'); }
+  // Вырожденные кольца — не кусок объединения.
   union = union.filter((q) => ringArea(q[0].slice(0, -1)) >= CUT_MIN_AREA).map((q) => [q[0], ...q.slice(1).filter((r) => ringArea(r.slice(0, -1)) >= CUT_MIN_AREA)]);
-  if (union.length !== 1) return tr('Объекты не соприкасаются — объединяются только помещения с общей стороной.');
+  if (!union.length || !connectedIndoorUnion(inputs)) return tr('Объекты не соприкасаются — объединяются только помещения с общей стороной.');
   const area = (f: IndoorFeature) => f.polygons.reduce((a, p) => a + polyArea(p), 0);
   // Историю хранит наибольший путь; одни мультиполигоны — результат новым объектом с тегами наибольшего
   const sorted = [...fs].sort((a, b) => Number(isRel(a)) - Number(isRel(b)) || area(b) - area(a));
@@ -13732,6 +13746,20 @@ async function mergeIndoor(): Promise<string | undefined> {
       }
       relDeletes.push({ key: wk, delete: true });
     }
+  }
+  if(union.length>1){
+    const parts=union.map((poly,pi)=>poly.map((r,ri)=>pi===0&&ri===0?pts:nodeRing(r.slice(0,-1).map(q=>overpassLayer.focusToLngLat(q[0],q[1])! as LonLat),nodeFor)));
+    if(parts.some(p=>p.some(r=>!r)))return tr('Не удалось объединить контуры.');
+    const made=indoorUnionMultiEdits(keep,tags,parts as NonNullable<typeof ring>[][],()=>nextNewId--);
+    const retained=keepKey.startsWith('way/')?keepKey:undefined;
+    selectIndoor(undefined);
+    session.editMany([...made.edits,...fs.filter(f=>indoorKey(f.key)!==retained).map(f=>({key:indoorKey(f.key),delete:true})),...relDeletes]);
+    for(const f of fs)indoorCreated.delete(indoorKey(f.key));
+    indoorCreated.set(made.key,made.feature);indoorEdited.add(made.key);
+    indoorEditRev++;renderLevels();
+    const result=buildingIndoorFor(made.key);if(result)selectIndoor(result);
+    setStatus(tr('Объединено в {key}: объектов {n}.',{key:made.key,n:fs.length})+(conflicts?' '+tr('Разные значения тегов ({k}) — оставлены у {key}.',{k:conflicts,key:made.key}):''));
+    return;
   }
   if (fresh) {
     const edits: ObjectEdit[] = [];
@@ -13813,10 +13841,10 @@ async function deleteIndoorWalls() {
   if (deletingIndoorWalls || uploading || !focus || !shownLevel) return;
   const walls = indoorSelection.filter((f) => f.kind === 'wall');
   const roomSides = [...selectedRoomWalls];
-  const spaces = indoorSelection.filter(isDeletableSpace), pickedDoors = indoorSelection.filter(isDoor);
+  const spaces = indoorSelection.filter(isDeletableSpace), pickedDoors = indoorSelection.filter(isOpening);
   const mixed = spaces.length + pickedDoors.length > 0, count = indoorSelection.length + roomSides.length;
   if (!walls.length && !roomSides.length && !mixed) return;
-  if (indoorSelection.some((f) => f.kind !== 'wall' && !isDeletableSpace(f) && !isDoor(f))) return setStatus(tr('Среди выбранного есть объекты, которые нельзя удалить вместе с остальными.'), true);
+  if (indoorSelection.some((f) => f.kind !== 'wall' && !isDeletableSpace(f) && !isOpening(f))) return setStatus(tr('Среди выбранного есть объекты, которые нельзя удалить вместе с остальными.'), true);
   const api = server().api, group = focus.key, level = currentLevel, revision = indoorEditRev;
   const editsStamp = JSON.stringify(session.changes());
   const selectionStamp = () => JSON.stringify([indoorSelection.map((f) => f.key), selectedRoomWalls]);
@@ -13833,7 +13861,7 @@ async function deleteIndoorWalls() {
   }
   const spansFor = (f: IndoorFeature) => targets.filter((t) => t.levels.some((l) => f.levels.includes(l))).map((t) => t.span);
   const removedWallKeys = new Set(walls.map(f => f.key));
-  const doors = indoor.filter(f => isDoor(f) && f.point && !f.key.endsWith('#poi')).filter(door => {
+  const doors = indoor.filter(f => isOpening(f) && f.point && !f.key.endsWith('#poi')).filter(door => {
     if (pointOnRemovedWall(door.point!, door.levels.length ? door.levels : [0], targets)) return true;
     const binding = findSolidDoorBinding(indoor, door, p => overpassLayer.focusToLocal(p)!);
     return !!binding && (removedWallKeys.has(binding.connector.key) || binding.walls.some(w => removedWallKeys.has(w.key)));
@@ -13990,8 +14018,8 @@ function setIndoorTags(edits: { key: string; tags: Record<string, string> }[], c
   try {
     const changes:ObjectEdit[] = out.filter((e) => { const cur = session.get(e.key)?.tags ?? {}; return JSON.stringify(Object.entries(cur).sort()) !== JSON.stringify(Object.entries(e.tags).sort()); });
     let extra:ObjectEdit[]=[];
-    if (changedTag === 'width' || changedTag === 'diameter' || changedTag === 'door' || changedTag === 'entrance') {
-      const targets=out.map(e=>all.find(f=>f.key===e.key&&isDoor(f))).filter((f):f is IndoorFeature=>!!f);
+    if (changedTag === 'window:width' || changedTag === 'width' || changedTag === 'diameter' || changedTag === 'door' || changedTag === 'entrance') {
+      const targets=out.map(e=>all.find(f=>f.key===e.key&&isOpening(f))).filter((f):f is IndoorFeature=>!!f);
       extra=batchSolidDoorEdits(targets,door=>({at:door.point,tags:out.find(e=>e.key===door.key)!.tags}));
     }
     // Ширина марша с полигоном пары — меняет и полигон (симметрично относительно оси)
@@ -14106,13 +14134,12 @@ function describeLevel(l: Level): string {
 /** Узел контура здания ближе этого (градусы, ~1 см) к вершине сечения — общий: вершина встаёт на него. */
 const OUTLINE_NODE_SNAP = 1e-7;
 
-/** Контур здания на этаже: сечение оболочки на отметке пола; пусто (низ части выше расчётного пола) — в середине этажа. */
+/** Явный indoor=level задаёт контур этажа; без него — сечение оболочки и прежние запасные варианты. */
 function levelSection(l: Level): LonLat[][][] | undefined {
-  const cut = [l.floor + 0.1, (l.floor + l.ceil) / 2].map((h) => overpassLayer.focusSection(h)).find((x) => !x || x.length);
-  if (cut?.length) return cut;
-  // Оболочки на этом уровне нет (подземный этаж): контур этажа — его indoor=level, если размечен
   const outlines = levelFeatures(l).filter((f) => f.kind === 'level' && !f.line && f.polygons.length);
   if (outlines.length) return outlines.flatMap((f) => f.polygons.map((p) => [p.outer, ...p.inners]));
+  const cut = [l.floor + 0.1, (l.floor + l.ceil) / 2].map((h) => overpassLayer.focusSection(h)).find((x) => !x || x.length);
+  if (cut?.length) return cut;
   // Подземный этаж: оболочка части под землю не уходит — след части, по тегам которой этаж посчитан
   const src = l.src ? entity(l.src) as Feature3D | undefined : undefined;
   if (src?.polygons?.length) return src.polygons.map((p) => [p.outer, ...p.inners]);
@@ -14649,7 +14676,35 @@ let pointPick = false;
 /** «Точка» запущена на карте (только вход на фасад), а не в режиме здания. */
 let pointOnMap = false;
 const pointBtn = focusToolbar.querySelector<HTMLButtonElement>('[data-tool="point"]')!;
-pointBtn.addEventListener('click', () => (pointPick ? stopPoint() : startPoint()));
+let openingPreset: 'point' | 'door' | 'window' = 'point';
+const pointIcon = pointBtn.querySelector('svg')!.innerHTML;
+const openingIcons = {
+  point: pointIcon,
+  door: '<path d="M4 17V3h12v14M6 17V5l8-2v14z"/><circle cx="11.5" cy="10" r=".7" fill="currentColor" stroke="none"/>',
+  window: '<path d="M3 3h14v14H3zM5 5h10v10H5zM10 5v10M5 10h10"/>',
+};
+const openingIcon = (kind: keyof typeof openingIcons) => `<svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">${openingIcons[kind]}</svg>`;
+pointBtn.insertAdjacentHTML('beforeend','<span class="flyout-arrow" data-opening-menu data-flyout></span>');
+pointBtn.addEventListener('click', e => {
+  if (!(e.target as HTMLElement).closest('[data-opening-menu]') || !shownLevel) return;
+  e.stopImmediatePropagation();
+  if (rectFlyout) { closeRectFlyout(); return; }
+  const menu = document.createElement('div'); menu.className = 'tool-flyout';
+  menu.innerHTML = `<button type="button" data-opening="point">${openingIcon('point')}${tr('Точка')}</button><button type="button" data-opening="door">${openingIcon('door')}${tr('Дверь')}</button><button type="button" data-opening="window">${openingIcon('window')}${tr('Окно')}</button>`;
+  menu.addEventListener('click', e => {
+    const choice = (e.target as HTMLElement).closest<HTMLElement>('[data-opening]'); if (!choice) return;
+    e.stopPropagation(); openingPreset = choice.dataset.opening as typeof openingPreset;
+    pointBtn.querySelector('svg')!.innerHTML = openingIcons[openingPreset];
+    closeRectFlyout(); if (pointPick) stopPoint();
+    if (openingPreset === 'point') startPoint(); else startAddOpening(openingPreset);
+  });
+  pointBtn.after(menu); placeFlyout(menu, pointBtn); rectFlyout = menu;
+});
+pointBtn.addEventListener('click', () => {
+  if (pointPick) stopPoint();
+  else if (shownLevel && openingPreset !== 'point') startAddOpening(openingPreset);
+  else startPoint();
+});
 /** Точка ближе стольких px к стороне — на стороне (дверь, вход). */
 const POINT_SIDE_PX = 8;
 /** Мобильный прицел: магнит к стене, px. */
@@ -14685,7 +14740,8 @@ function syncPlanTools() {
   wallBtn.hidden = !focus;
   wallBtn.title = `${LINEAR_TITLES[linearKind()]} (F)`;
   pointBtn.hidden = !focus;
-  pointBtn.title = shownLevel ? tr('Точка на плане этажа: на стене помещения — дверь, на наружной стене — вход, внутри — объект этажа (X)') : tr('Вход: точка entrance на фасаде здания (X)');
+  pointBtn.querySelector<HTMLElement>('[data-opening-menu]')!.hidden = !shownLevel;
+  pointBtn.title = shownLevel && openingPreset !== 'point' ? `${openingPreset === 'window' ? tr('Окно') : tr('Дверь')} (X)` : shownLevel ? tr('Точка на плане этажа: на стене помещения — дверь, на наружной стене — вход, внутри — объект этажа (X)') : tr('Вход: точка entrance на фасаде здания (X)');
 }
 
 /** Этаж, на котором работает Точка: показанный, а в режиме объёмов — уровень пола нулевого этажа (входы с улицы). */
@@ -15045,19 +15101,22 @@ function childActions(): ChildAction[] {
     : selection.length && !indoorSelection.length ? (() => { const gs = new Set(selection.map((k) => groupOf(k)?.key ?? k)); return gs.size === 1 ? groupOf(selection[0]) ?? editGroups.get(selection[0]) ?? soloGroup(selection[0]) : undefined; })() : undefined;
   // План этажа: выбрана стена (путь-стена или сторона помещения) — дверь на неё
   const wall = shownLevel && focus && ((indoorSelection.length === 1 && indoorSelection[0].kind === 'wall' && !selectedRoomWalls.length) || (!indoorSelection.length && selectedRoomWalls.length === 1));
-  if (wall) return [{ id: 'door', label: tr('Дверь'), title: tr('Добавить дверь на стену (X)'), run: startAddDoor }];
+  if (wall) return [{ id: 'door', label: openingPreset === 'window' ? tr('Окно') : tr('Дверь'), title: openingPreset === 'window' ? tr('Добавить окно на стену (X)') : tr('Добавить дверь на стену (X)'), run: () => startAddOpening(openingPreset === 'window' ? 'window' : 'door') }];
   if (building) return [{ id: 'entrance', label: tr('Вход'), title: tr('Добавить вход на фасад этого здания (X)'), group: building, run: () => startAddEntrance(building) }];
   return [];
 }
 /** «＋ Дверь» на плане этажа: «Точка», которая ставит только двери (на стены); палец — прицел. */
 let addDoorOnly = false;
-function startAddDoor() {
+let addWindowOnly = false;
+function startAddOpening(kind: 'door' | 'window') {
   if (pointPick) stopPoint();
   startPoint();
   if (!pointPick) return;
   addDoorOnly = true;
+  addWindowOnly = kind === 'window'; openingPreset = kind;
+  pointBtn.title = `${kind === 'window' ? tr('Окно') : tr('Дверь')} (X)`;
   if (crossPlace()) startAim();
-  else setStatus(tr('Наведите курсор на стену — клик ставит дверь. Esc — отмена.'));
+  else setStatus(kind === 'window' ? tr('Наведите курсор на стену — клик ставит окно. Esc — отмена.') : tr('Наведите курсор на стену — клик ставит дверь. Esc — отмена.'));
 }
 /** Перенос двери плана прицелом (палец): тот же «＋ Дверь», но «Готово» сдвигает выбранную дверь на стену под прицелом. */
 let doorMove: IndoorFeature | undefined;
@@ -15066,6 +15125,7 @@ function startDoorAim(door: IndoorFeature) {
   startPoint();
   if (!pointPick) return;
   addDoorOnly = true;
+  addWindowOnly = isWindow(door);
   doorMove = door;
   trackIndoor(indoorKey(door.key), door);
   if (door.point) map.jumpTo({ center: door.point });
@@ -15074,7 +15134,7 @@ function startDoorAim(door: IndoorFeature) {
 /** Сдвинуть переносимую дверь в точку стены под экранной точкой. */
 function commitDoorMove(screen: [number, number]) {
   const door = doorMove!, t = pointTarget(screen);
-  if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Дверь ставится только на стену — наведите на неё.'), true);
+  if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Проём ставится только на стену — наведите на неё.'), true);
   const a = overpassLayer.focusFromLngLat(door.point!), b = overpassLayer.focusFromLngLat(t.at);
   if (!a || !b) return;
   stopPoint();
@@ -15120,6 +15180,7 @@ function stopPoint() {
   if (!pointPick) return;
   pointPick = false;
   addDoorOnly = false;
+  addWindowOnly = false;
   doorMove = undefined;
   entranceParent = undefined;
   doorPaste = undefined;
@@ -15298,6 +15359,14 @@ function placeEntranceGroup(screen: [number, number]) {
   setStatus(tr('Вставлено входов: {n} из {total}.', { n, total: ts.length }));
 }
 
+/** Placement and paste previews use the next object's own dimensions. */
+function openingPreview() {
+  const tags = doorPaste?.[0] ?? (addWindowOnly ? { window: 'yes' } : { door: 'yes' });
+  const window = isWallWindow(tags);
+  const size = window ? windowSize(tags, shownLevel ? {height:String(shownLevel.ceil-shownLevel.floor),'building:levels':'1'} : focus?.tags ?? {}) : { width: openingDoorWidth(tags), height: parseLength(tags.height) ?? ENTRANCE_HEIGHT, breast: 0 };
+  return { tags, window, ...size, outline: window ? windowOutline(tags, size.width, size.height) : undefined };
+}
+
 function hoverPoint(screen: [number, number]) {
   if (windowGroup) return hoverWindowGroup(screen);
   if (entranceGroup) return hoverEntranceGroup(screen);
@@ -15307,28 +15376,31 @@ function hoverPoint(screen: [number, number]) {
   if (shiftHeld && !pointLock && t?.side) pointLock = t.side;
   const lvl = pointLevel();
   if (!t || !lvl) { previewEntranceAt(undefined); overpassLayer.setDrawPreview(undefined); if (!shownLevel) toolHint(tr('Вход: наведите на фасад здания у земли.')); return; }
+  const preview = openingPreview();
   const solid=t.indoor.find(s=>solidWall(s.f))?.f;
-  if(solid){
+  if(solid && !preview.window){
     try{
       const polygons=wallLocalPolygons(solid,p=>overpassLayer.focusToLocal(p)!),face=nearestSolidFace(polygons,t.local);
       if(!face)return;
-      const cut=cutSolidWall(polygons,face.at,face.face,1);
+      const cut=cutSolidWall(polygons,face.at,face.face,preview.width);
       overpassLayer.setDrawPreview(cut.gap.map(p=>new THREE.Vector3(...p,shownLevel!.floor)),true);
       toolHint(tr('Дверь в полигональной стене: вырез насквозь по нормали выбранной грани. Клик — поставить.'));
     }catch(err){overpassLayer.setDrawPreview(undefined);toolHint((err as Error).message,true);}
     return;
   }
   // Вход на фасаде — превью самой двери (как на карте); дверь и объект этажа — квадрат на полу
-  previewEntranceAt(t);
+  previewEntranceAt(preview.window ? undefined : t);
   const s = 0.25, [x, y] = t.local, z = lvl.floor;
   // Дверь на стене плана — контур проёма (ширина × высота двери) в плоскости стены, как превью входа на фасаде
-  const side = t.kind === 'door' ? t.side : undefined;
+  const side = t.kind === 'door' || preview.window ? t.side : undefined;
   const len = side ? Math.hypot(side[1][0] - side[0][0], side[1][1] - side[0][1]) : 0;
   if (side && len > 1e-6) {
-    const ux = (side[1][0] - side[0][0]) / len, uy = (side[1][1] - side[0][1]) / len, h = ENTRANCE_WIDTH / 2, top = z + ENTRANCE_HEIGHT;
-    overpassLayer.setDrawPreview([[-h, z], [h, z], [h, top], [-h, top]].map(([d, zz]) => new THREE.Vector3(x + ux * d, y + uy * d, zz)), true, false, [], true);
+    const bottom = z + preview.breast;
+    const ux = (side[1][0] - side[0][0]) / len, uy = (side[1][1] - side[0][1]) / len, h = preview.width / 2;
+    const outline = preview.outline ?? [[-h, 0], [h, 0], [h, preview.height], [-h, preview.height]];
+    overpassLayer.setDrawPreview(outline.map(([d, zz]) => new THREE.Vector3(x + ux * d, y + uy * d, bottom + zz)), true, false, [], true);
   } else overpassLayer.setDrawPreview(t.kind === 'entrance' && t.key ? undefined : [[x - s, y - s], [x + s, y - s], [x + s, y + s], [x - s, y + s]].map(([a, b]) => new THREE.Vector3(a, b, z)), true);
-  toolHint(t.kind === 'entrance' ? tr('Вход в здание (entrance=yes): щелчок — поставить.')
+  toolHint(preview.window ? tr('Окно: клик по стене — поставить. Esc — отмена.') : t.kind === 'entrance' ? tr('Вход в здание (entrance=yes): щелчок — поставить.')
     : t.kind === 'door' ? tr('Дверь (door=yes) — узел войдёт в стороны: {n}. Щелчок — поставить.', { n: t.node !== undefined ? 1 : t.indoor.length + t.building.length })
     : tr('Объект этажа: щелчок — поставить, вид задаётся в свойствах.'));
 }
@@ -15354,7 +15426,7 @@ function updateSolidDoorGeometry(input:ObjectEdit[]):ObjectEdit[]{
     const e=pending.get(f.key);
     return {...f,tags:e?.tags??f.tags,polygons:e?.line?[{outer:e.line.coords,outerIds:e.line.ids,inners:[]}]:e?.polygons??f.polygons};
   };
-  for(const door of all.filter(isDoor)){
+  for(const door of all.filter(isOpening)){
     const binding=findSolidDoorBinding(all,door,local);
     if(!binding||![door.key,binding.connector.key,...binding.walls.map(f=>f.key)].some(k=>pending.has(k)))continue;
     const before=binding.connector.polygons[0],ids=before.outerIds!;
@@ -15394,7 +15466,7 @@ function previewSolidDoorMoveImpl(keys:string[],offset:THREE.Vector3|undefined){
   const all=focus?buildingIndoor(focus):shownIndoor,local=(p:LonLat)=>overpassLayer.focusToLocal(p)!;
   const lines:THREE.Vector3[][]=[];
   for(const key of keys){
-    const door=all.find(f=>f.key===key&&isDoor(f));if(!door)continue;
+    const door=all.find(f=>f.key===key&&isOpening(f));if(!door||isWindow(door))continue;
     let cached=solidDoorPreviewCache.get(key);
     if(!cached||cached.revision!==indoorEditRev){
       const binding=findSolidDoorBinding(all,door,local);if(!binding)continue;
@@ -15487,17 +15559,21 @@ function rewriteSolidWalls(walls: IndoorFeature[], pieces: WallPolygon[], edits:
   return result;
 }
 
-function openingDoorWidth(tags:Record<string,string>):number { if(INDOOR_GATES.has(tags.barrier)&&!tags.door)return gateWidth(tags); return Math.max(0.1,parseLength(tags.width)??(tags.door==='revolving'?parseLength(tags.diameter)??2.4:entranceOf(tags)==='garage'?GARAGE_WIDTH:1)); }
+function openingDoorWidth(tags:Record<string,string>):number { if(isWallWindow(tags))return windowSize(tags,focus?.tags??{}).width; if(INDOOR_GATES.has(tags.barrier)&&!tags.door)return gateWidth(tags); return Math.max(0.1,parseLength(tags.width)??(tags.door==='revolving'?parseLength(tags.diameter)??2.4:entranceOf(tags)==='garage'?GARAGE_WIDTH:1)); }
 function placeSolidWallDoor(wall:IndoorFeature,at:LonLat,tags:Record<string,string>,target?:PointTarget){
+  return timed('проём: вставка целиком',()=>placeSolidWallDoorImpl(wall,at,tags,target));
+}
+function placeSolidWallDoorImpl(wall:IndoorFeature,at:LonLat,tags:Record<string,string>,target?:PointTarget){
   const existing=target?.node===undefined?undefined:shownIndoor.find(f=>f.key===`node/${target.node}`);
   if(existing){selectIndoor(existing);return;}
   const local=(p:LonLat)=>overpassLayer.focusToLocal(p)!;
   const polys=wallLocalPolygons(wall,local),face=nearestSolidFace(polys,local(at));
   if(!face) throw new Error(tr('Грань не найдена.'));
+  editorDebug.record('opening.solid-wall.cut', () => ({wall:wall.key,at:face.at,face:face.face,width:openingDoorWidth(tags),tags}));
   const cut=cutSolidWall(polys,face.at,face.face,openingDoorWidth(tags));
   const edits:ObjectEdit[]=[],key=`node/${target?.node??nextNewId--}`;
   const door:IndoorFeature={key,tags,kind:'poi',point:overpassLayer.focusToLngLat(...cut.front[1])! as LonLat,polygons:[],levels:[shownLevel!.n]};
-  const result=rewriteSolidWalls([wall],cut.pieces,edits,door.levels);
+  const result=timed('проём: подготовка геометрии',()=>rewriteSolidWalls([wall],cut.pieces,edits,door.levels));
   // Include the new wall vertices when assigning the connector endpoints.
   const {nodeFor}=sharedNodes([result]);
   const coords=cut.front.map(p=>overpassLayer.focusToLngLat(...p)! as LonLat);
@@ -15519,7 +15595,8 @@ function placeSolidWallDoor(wall:IndoorFeature,at:LonLat,tags:Record<string,stri
   }
   indoorCreated.set(ck,{key:ck,kind:'wall',line:true,tags:wallTags,polygons,levels:door.levels});indoorEdited.add(ck);
   indoorCreated.set(key,door);indoorEdited.add(key);
-  commitSolidDoorEdits(edits);indoorEditRev++;renderLevels();selectIndoor(buildingIndoorFor(key));
+  timed('проём: применение правок',()=>commitSolidDoorEdits(edits,false,!isWindow(door)));
+  renderLevels();selectIndoor(buildingIndoorFor(key));
 }
 
 /** Persist doorway recesses in the adjacent room, not just the render mesh. */
@@ -15558,8 +15635,8 @@ function syncDoorwayRoomsImpl(edits:ObjectEdit[]):ObjectEdit[]{
   return result;
 }
 
-function commitSolidDoorEdits(edits:ObjectEdit[],merge=false){
-  edits=syncDoorwayRooms(edits);
+function commitSolidDoorEdits(edits:ObjectEdit[],merge=false,syncRooms=true){
+  if(syncRooms) edits=syncDoorwayRooms(edits);
   const normalized=normalizeSolidDoorEdits(edits);
   for(const e of normalized) indoorEdited.add(e.key);
   session.editMany(normalized,merge);
@@ -15640,7 +15717,7 @@ function placePoint(screen: [number, number]) {
   if (doorMove) return commitDoorMove(screen);
   if (addDoorOnly) {
     const t = pointTarget(screen);
-    if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Дверь ставится только на стену — наведите на неё.'), true);
+    if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Проём ставится только на стену — наведите на неё.'), true);
   }
   if (windowGroup) return placeWindowGroup(screen);
   if (entranceGroup) return placeEntranceGroup(screen);
@@ -15703,6 +15780,7 @@ function detachLevelWall(t: PointTarget, n: number): Map<number, number> | undef
 
 function placePointAt(screen: [number, number]) {
   let t = pointTarget(screen);
+  editorDebug.record('point.target', () => ({screen, window:addWindowOnly, pasted:doorPaste?.[0], target:t&&{kind:t.kind,at:t.at,node:t.node,indoor:t.indoor.map(s=>({key:s.f.key,polygon:s.polygon,ring:s.ring,edge:s.edge})),building:t.building}}));
   if (!t) return;
   if (!focus || !shownLevel) return placeFacadeEntrance(t);
   const n = shownLevel.n;
@@ -15719,6 +15797,7 @@ function placePointAt(screen: [number, number]) {
   const pasted = doorPaste?.[0];
   if (pasted && t.kind === 'poi') { setStatus(tr('Дверь ставится на стену помещения или наружную стену.'), true); return; }
   const tags: Record<string, string> = pasted ? { ...pasted, level: String(n) }
+    : addWindowOnly ? { window: 'yes', level: String(n) }
     : t.kind === 'entrance' ? { entrance: 'yes', door: 'yes', level: String(n) }
     : t.kind === 'door' ? { indoor: 'door', door: 'yes', level: String(n) } : { level: String(n) };
 
@@ -15783,7 +15862,7 @@ function placePointAt(screen: [number, number]) {
   renderLevels();
   const f = buildingIndoorFor(key);
   if (f) selectIndoor(f);
-  setStatus(t.kind === 'entrance' ? tr('Поставлен вход {key}.', { key }) : t.kind === 'door' ? tr('Поставлена дверь {key}.', { key }) : tr('Поставлена точка {key}: вид задайте в свойствах.', { key }));
+  setStatus(addWindowOnly ? tr('Поставлено окно {key}.', { key }) : t.kind === 'entrance' ? tr('Поставлен вход {key}.', { key }) : t.kind === 'door' ? tr('Поставлена дверь {key}.', { key }) : tr('Поставлена точка {key}: вид задайте в свойствах.', { key }));
 }
 
 /** Вход в режиме объёмов: узел entrance=yes на фасаде — вершина контура или новый узел в его стороне (и в частях по ней). */
@@ -16699,7 +16778,12 @@ function renderLevelsImpl() {
   // Лифты: пол только на нижней остановке; выше, до верхней (и на этажах без остановки), — шахта: вырез в полу
   const elevators = visibleIndoor.filter((f) => isElevatorRoom(f, visibleIndoor) && f.levels.length);
   const planOf = (l: Level) => {
-    const fs = visibleIndoor.filter((f) => f.levels.includes(l.n));
+    let fs = visibleIndoor.filter((f) => f.levels.includes(l.n));
+    const windows = fs.filter(isWindow);
+    const local = (p: LonLat) => overpassLayer.focusToLocal(p)!;
+    const windowCuts = windows.map(w => ({ window: w, binding: findSolidDoorBinding(fs, w, local) }));
+    fs = restoreWindowWalls(fs, windowCuts.flatMap(c => c.binding ? [c.binding] : []), local,
+      p => overpassLayer.focusToLngLat(...p)! as LonLat);
     const shaft = (f: IndoorFeature) => elevators.includes(f) && l.n > Math.min(...f.levels) && l.n <= Math.max(...f.levels);
     const passing = elevators.filter((f) => shaft(f) && !f.levels.includes(l.n))
       .map((f): IndoorItem => ({ key: f.key, kind: f.kind, polygons: f.polygons, z: l.floor, shaft: true, cutOnly: true }));
@@ -16717,6 +16801,7 @@ function renderLevelsImpl() {
       outlines: fs.filter(f=>f.escalatorArea||stairsArea(f)).map((f):IndoorItem=>({key:f.key,kind:f.kind,polygons:f.polygons,z:l.floor})),
       // Пути вокзала — линиями по полу (не стены)
       tracks: fs.filter((f) => f.transit && f.line).map((f): IndoorItem => ({ key: f.key, kind: f.kind, polygons: f.trackRuns ? f.trackRuns.map((outer) => ({ outer, inners: [] })) : f.polygons, axis: f.polygons, z: l.floor, ...(trackGauge(f.tags) ? { gauge: trackGauge(f.tags) } : {}) })),
+      windows: windowCuts.map(({ window: w, binding }) => ({ key:w.key, at: w.point!, tags: w.tags, z: l.floor, size: windowSize(w.tags, {height:String(l.ceil-l.floor),'building:levels':'1'}), polygon: binding?.gap.slice(0,-1).map(p => overpassLayer.focusToLngLat(...p)! as LonLat) })),
       get doorCuts() { return doorCutsOf(); },
       // Площадь эскалатора задаёт его след и проём, но не сплошной пол под ступенями.
       // Многоэтажные помещения имеют пол только внизу; стены и колонны есть на всех указанных уровнях.
@@ -20220,6 +20305,15 @@ function runSlabQueue() {
     runSlabQueue();
   }, { timeout: 2000 });
 }
+// Every facade window asks for the same building levels during one rebuild.
+let windowLevelCache: {sig:string;levels:Map<number,{floor:number;height:number}>}|undefined;
+setWindowLevels((f)=>{
+  const g=groupOf(f.key)??soloGroup(f.key);if(!g)return;
+  const sig=`${g.key}|${g.members.join(',')}|${sessionRevision}|${indoorEditRev}|${overpass.revision}|${overpass.visibilityRevision}`;
+  if(windowLevelCache?.sig===sig)return windowLevelCache.levels;
+  const levels=new Map(buildingLevels(g,buildingIndoor(g)).map(l=>[l.n,{floor:l.floor,height:l.ceil-l.floor}]));
+  windowLevelCache={sig,levels};return levels;
+});
 setLevelGrid((f) => {
   const g = groupOf(f.key);
   if (!g || g.key === f.key) return;
@@ -22146,7 +22240,7 @@ function mobileDoor(): { name: string } | undefined {
   const gate = selectedGate();
   if (gate) return { name: gate.tags.name ?? indoorTitle(gate) };
   if (shownLevel) {
-    const d = indoorSelection.length === 1 && !selectedRoomWalls.length && isDoor(indoorSelection[0]) ? indoorSelection[0] : undefined;
+    const d = indoorSelection.length === 1 && !selectedRoomWalls.length && isOpening(indoorSelection[0]) ? indoorSelection[0] : undefined;
     return d && { name: d.tags.name ?? indoorTitle(d) };
   }
   if (selectedEntrance === undefined || entranceExtra.length || isWindowNode(selectedEntrance)) return;

@@ -455,6 +455,11 @@ function withBadge(input: string, hint: string, icon = ICON_INHERIT): string {
   return `<span class="inherit-field" title="${esc(hint)}">${input}<span class="inherit-badge">${icon}</span></span>`;
 }
 
+/** Reusable suggested value control; acceptance is handled by bindTagForms. */
+export function suggestedField(input: string, hint: string): string {
+  return withBadge(input, hint, ICON_SUGGEST);
+}
+
 /** Целое (этажи): стрелки ±1 справа в поле. */
 function stepper(input: string): string {
   return `<span class="step-field">${input}<span class="step-btns"><button type="button" class="step-btn" data-step="1" tabindex="-1" title="${tr('Больше на 1')}"></button>`
@@ -589,13 +594,14 @@ export function bindTagForms(container: HTMLElement, session: () => EditSession 
     placeCombo(ul);
     shown[0]?.classList.toggle('active', !!input.value.trim());
   });
-  // Tab в пустом поле с подсказкой — подставить её; фокус уходит дальше обычным Tab
+  // Tab или Enter в пустом поле с подсказкой — подставить её; Tab уводит фокус дальше
   // (перерисовка формы после правки возвращает его в поле с тем же тегом)
   container.addEventListener('keydown', (e) => {
     const input = e.target as HTMLInputElement;
-    if (e.key !== 'Tab' || e.shiftKey || !input.dataset.suggest || input.value || input.dataset.default !== undefined) return;
+    if ((e.key !== 'Tab' && e.key !== 'Enter') || e.shiftKey || e.isComposing || !input.dataset.suggest || input.value || input.dataset.default !== undefined) return;
     input.value = input.dataset.suggest;
-    setTimeout(() => commit(input)); // после перехода фокуса: перерисовка вернёт его в следующее поле
+    if (e.key === 'Enter') { e.preventDefault(); input.blur(); commit(input); }
+    else setTimeout(() => commit(input)); // после перехода фокуса: перерисовка вернёт его в следующее поле
   });
   // Кнопка у подсказки — то же, что Tab; mousedown не уводит фокус, чтобы не закрыть клавиатуру раньше времени
   container.addEventListener('mousedown', (e) => { if ((e.target as Element).closest?.('[data-accept-suggest]')) e.preventDefault(); });

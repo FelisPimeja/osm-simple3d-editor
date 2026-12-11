@@ -1,3 +1,4 @@
+import { SequentialSuggestions, integerConflicts } from './edit/sequential-suggestions';
 import { editorDebug } from './debug/interaction-log';
 import { installEditorDebug } from './debug/editor-debug';
 import { createIndoorArea, sameIndoorShape } from './edit/indoor-copy';
@@ -119,7 +120,7 @@ import { onSkeletons } from './render/skeleton';
 import { perfMark, recordMs, timed } from './perf';
 import { JOSM_URL, josmApi, josmLayer, josmMode, josmPlugin, josmStatus, josmUndo, josmUnderlayHistory, josmUnderlayStep, watchJosmUnderlays, minElementId, refreshJosmStatus, sendJosmSelection, watchJosmSelection, type JosmChange, pollJosmLayer, writeJosmParam, type JosmLayer } from './osm/josm';
 import { deprecations, idFieldLabel, idOptions, loadDeprecated, loadPresets, matchPreset, type PresetGeometry } from './osm/presets';
-import { bindTagForms, setRingOf, colourField, COLOUR_TEXT, renderValueCombo, renderMultiTagForm, renderTagForm, setDateFields, type InheritSource } from './edit/tag-form';
+import { bindTagForms, suggestedField, setRingOf, colourField, COLOUR_TEXT, renderValueCombo, renderMultiTagForm, renderTagForm, setDateFields, type InheritSource } from './edit/tag-form';
 import { computeOutlineRemainders, inPolygon, interiorPoint, polygonsOf } from './tiles/outlines';
 import { LANGS, lang, localizeDom, tr, trn, locale, type Lang } from './i18n';
 import { fromInputUnit, showLength, unitLabel, hasOwnUnit, lengthUnitOf, setUnitSystem, unitSystem, withUnit, writeLength, type LengthUnit, type UnitSystem } from './osm/units';
@@ -12909,6 +12910,12 @@ function bindIndoorForm(fs: IndoorFeature[]) {
   for (const input of infoEl.querySelectorAll<HTMLInputElement>('[data-indoor-tag]')) {
     input.addEventListener('change', () => setIndoorTags(fs.map((f) => ({ key: indoorKey(f.key), tags: { ...f.tags, [input.dataset.indoorTag!]: indoorInputValue(input) } })), input.dataset.indoorTag));
   }
+  const ref = infoEl.querySelector<HTMLInputElement>('[data-indoor-tag="ref"]');
+  const warning = infoEl.querySelector<HTMLElement>('[data-room-ref-warning]');
+  if (ref && warning && fs.length === 1) ref.addEventListener('input', () => {
+    const text = roomNumberWarning(ref.value || ref.dataset.suggest || '', indoorKey(fs[0].key));
+    warning.textContent = text; warning.hidden = !text;
+  });
   const levelInput = infoEl.querySelector<HTMLInputElement>('[data-indoor-tag="level"]');
   if (levelInput) { bindLevelHint(levelInput); bindLevelPicker(levelInput, fs); }
   for (const cb of infoEl.querySelectorAll<HTMLInputElement>('.handrail-sides input[data-mixed]')) cb.indeterminate = true;
@@ -13027,6 +13034,23 @@ let indoorEditRev = 0;
 const indoorKey = (k: string) => k.replace('#poi', '');
 /** Теги indoor-объекта, которые можно править (без геометрии). */
 const INDOOR_EDIT_TAGS = ['indoor', 'level', 'room', 'ref', 'name'] as const;
+/** Confirmed room-number edits, scoped by data server, building, floor and field. */
+const roomNumbers = new SequentialSuggestions();
+const roomNumberScope = () => focus && shownLevel ? JSON.stringify([server().api, focus.key, shownLevel.n, 'room', 'ref']) : undefined;
+function roomNumberCandidates(): IndoorFeature[] {
+  return focus && shownLevel ? buildingIndoor(focus).filter(f => f.kind === 'room' && !f.point && !f.line && f.levels.includes(shownLevel!.n)) : [];
+}
+function roomNumberSuggestion(f: IndoorFeature) {
+  const scope = roomNumberScope();
+  if (!scope || f.tags.ref?.trim()) return;
+  const candidates = roomNumberCandidates();
+  return roomNumbers.suggest(scope, indoorKey(f.key), key => candidates.find(x => indoorKey(x.key) === key)?.tags.ref);
+}
+function roomNumberWarning(value: string, target: string): string {
+  const conflicts = integerConflicts(value, target, roomNumberCandidates().map(f => ({ key: indoorKey(f.key), value: f.tags.ref ?? '' })));
+  return conflicts.length ? tr('Номер {value} уже используется на этом этаже: {objects}.', { value, objects: conflicts.join(', ') }) : '';
+}
+
 const INDOOR_VALUES = ['room', 'corridor', 'area', 'level', 'wall', 'column', 'door', 'yes'];
 // https://wiki.openstreetmap.org/wiki/Key:door — свободный ввод сохраняется.
 const INCLINE_VALUES = ['up', 'down'];
@@ -13135,6 +13159,15 @@ function indoorForm(fs: IndoorFeature[], placeholders: Record<string, string> = 
       + renderValueCombo(options, `data-indoor-tag="${k}"`, value, mixed ? tr('разные значения') : k === 'entrance' ? tr('не вход') : placeholders[k] ?? '—',
         k === 'incline' ? INCLINE_LABELS : k === 'door' ? DOOR_LABELS : k === 'indoor' ? INDOOR_LABELS : k === 'room' ? ROOM_LABELS : k === 'wall' ? WALL_LABELS : k === 'barrier' ? GATE_LABELS : undefined, k) + '</label>';
     if (k === 'colour') return `<label class="tag-row${changed ? ' changed' : ''}">${label}${colourField(k, `data-indoor-tag="${k}"`, value, mixed ? tr('разные значения') : placeholders[k] ?? '—')}</label>`;
+    if (k === 'ref' && fs.length === 1 && fs[0].kind === 'room' && shownLevel && focus) {
+      const suggestion = roomNumberSuggestion(fs[0]);
+      const proposed = suggestion?.value ?? value;
+      const warning = roomNumberWarning(proposed, indoorKey(fs[0].key));
+      const hint = suggestion ? tr('Следующий номер: {value} (шаг {step}). Tab или ↵ — подставить.', { value: suggestion.value, step: suggestion.step }) : '';
+      const input = `<input type="text" data-indoor-tag="ref"${suggestion ? ` class="suggested" data-suggest="${esc(suggestion.value)}"` : ''} value="${esc(value)}" placeholder="${esc(suggestion?.value ?? placeholders.ref ?? '—')}" spellcheck="false" autocomplete="off">`;
+      return `<label class="tag-row${changed ? ' changed' : ''}">${label}${suggestion ? suggestedField(input, hint) : input}</label><p class="hint room-ref-conflict" data-room-ref-warning${warning ? '' : ' hidden'}>${esc(warning)}</p>`;
+    }
+
     const unit = INDOOR_LENGTHS.has(k) ? lengthUnitOf(value) : undefined;
     return `<label class="tag-row${changed ? ' changed' : ''}">${label}`
       + (unit ? '<span class="length-field">' : '')
@@ -13966,8 +13999,15 @@ function setIndoorTags(edits: { key: string; tags: Record<string, string> }[], c
       const axis = all.find((f) => f.key === e.key && f.escalator), w = parseLength(e.tags.width);
       if (axis && w && w > 0.1) changes.push(...pairWidthEdits(axis, w));
     }
+    const numbering = out.length === 1 ? changes.filter(e => {
+      const f = all.find(f => indoorKey(f.key) === e.key);
+      return f?.kind === 'room' && !f.point && !f.line && shownLevel && f.levels.includes(shownLevel.n)
+        && e.tags?.ref !== session.get(e.key)?.tags.ref;
+    }) : [];
     if(extra.length)commitSolidDoorEdits([...changes,...extra]);
     else session.editMany(changes);
+    const scope = roomNumberScope();
+    if (scope) for (const e of numbering) if (session.get(e.key)?.tags.ref === e.tags?.ref) roomNumbers.confirm(scope, e.key, e.tags?.ref);
   } catch(err) { setStatus((err as Error).message,true); }
 }
 

@@ -1918,5 +1918,7 @@
   "Скачать журнал": "Download log",
   "Очистить журнал": "Clear log",
   "Событий: {n}": "Events: {n}",
-  "Журнал хранится в этой вкладке и содержит геометрию и правки.": "The log is stored in this tab and contains geometry and edits."
+  "Журнал хранится в этой вкладке и содержит геометрию и правки.": "The log is stored in this tab and contains geometry and edits.",
+  "Следующий номер: {value} (шаг {step}). Tab или ↵ — подставить.": "Next number: {value} (step {step}). Tab or ↵ to accept.",
+  "Номер {value} уже используется на этом этаже: {objects}.": "Number {value} is already used on this floor: {objects}."
 }

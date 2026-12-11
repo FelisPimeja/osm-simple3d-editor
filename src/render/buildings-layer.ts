@@ -5187,6 +5187,9 @@ export class BuildingsLayer implements CustomLayerInterface {
     return [this.snaps?.edges ?? [], this.indoorSnaps?.edges ?? []];
   }
 
+  /** Optional diagnostic observer; observes the actual candidates without another snap query. */
+  debugSnap?: (data: unknown) => void;
+
   snapAt(point: [number, number], filter: (key: string) => boolean = () => true, radius = SNAP_RADIUS_PX,
     opts: SnapOpts = {}): SnapHit | undefined {
     const own = timed('привязки: поиск', () => this.findSnap(point, filter, radius, opts));
@@ -5198,7 +5201,9 @@ export class BuildingsLayer implements CustomLayerInterface {
     const map3d = [...this.groups.keys()].some((k) => k !== FOCUS_GROUP);
     const cands = on ? [map3d ? this.mapGroupSnap(point, filter, radius, opts) : this.sketchSnap?.(point), this.extraSnap?.(point, radius, opts)].filter((h): h is SnapHit => !!h && filter(h.key)) : [];
     if (this.snapsEnabled && !this.snapsSuspended) { const b = this.contextBoxSnap(point, radius, opts); if (b) cands.push(b); }
-    return [own, ...cands].filter((h): h is SnapHit => !!h).sort((a, b) => d(a) - d(b))[0];
+    const result = [own, ...cands].filter((h): h is SnapHit => !!h).sort((a, b) => d(a) - d(b))[0];
+    this.debugSnap?.({ point, radius, opts, enabled: this.snapsEnabled, suspended: this.snapsSuspended, own, candidates: cands, result });
+    return result;
   }
 
   /** Привязки к коробкам этажей окружения (режим здания): углы и середины низа и верха, рёбра. */

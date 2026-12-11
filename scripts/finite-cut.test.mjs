@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {before,after,test} from 'node:test';
 import {createServer} from 'vite';
 import pc from 'polygon-clipping';
+import {readFileSync} from 'node:fs';
 let vite,finiteCutPieces;
 before(async()=>{vite=await createServer({configFile:false,server:{middlewareMode:true,ws:false,watch:null},appType:'custom'});({finiteCutPieces}=await vite.ssrLoadModule('/src/edit/finite-cut.ts'));});
 after(async()=>await vite.close());
@@ -47,4 +48,42 @@ test('polygon wall split persists separate selectable geometry, including closed
   session.undo();
   assert.equal(session.get('way/-99'),undefined);
  }
+});
+
+const sameInnerRing=JSON.parse(readFileSync(new URL('./fixtures/split-same-inner-ring.json',import.meta.url)));
+const area=r=>Math.abs(r.slice(0,-1).reduce((s,p,i)=>s+p[0]*r[i+1][1]-r[i+1][0]*p[1],0))/2;
+const polyArea=p=>area(p[0])-p.slice(1).reduce((s,r)=>s+area(r),0);
+test('recorded relation/-518: a cut from one hole edge to another keeps the neighbouring cell separate',()=>{
+ const {local:face,plane,path}=sameInnerRing;
+ const raw=[...pc.intersection(face,plane),...pc.difference(face,plane)];
+ const pieces=finiteCutPieces(raw,path,face);
+ assert.equal(pieces.length,2);
+ assert.deepEqual(pc.xor(face,...pieces),[]);
+ assert.deepEqual(pc.intersection(...pieces),[]);
+ assert.ok(pieces.every(p=>polyArea(p)>.05));
+ assert.ok(Math.min(...pieces.map(polyArea))<5);
+ const reversed=finiteCutPieces(raw,[...path].reverse(),face);
+ assert.equal(reversed.length,2);
+ assert.deepEqual(pieces.map(polyArea).sort((a,b)=>a-b).map(a=>a.toFixed(7)),reversed.map(polyArea).sort((a,b)=>a-b).map(a=>a.toFixed(7)));
+});
+test('hole-to-hole pocket preserves other holes and does not cut a distant arm',()=>{
+ const face=[[[0,0],[20,0],[20,20],[0,20],[0,0]],[[6,6],[6,14],[14,14],[14,6],[6,6]],[[2,2],[4,2],[4,4],[2,4],[2,2]]];
+ const path=[[6,7],[5,7],[5,13],[6,13]];
+ const plane=[[[5,-100],[100,-100],[100,100],[5,100],[5,-100]]];
+ const raw=[...pc.intersection(face,plane),...pc.difference(face,plane)];
+ for(const rings of [face,[face[0],...face.slice(1).map(r=>[...r].reverse())]]){
+  const pieces=finiteCutPieces(raw,path,rings);
+  assert.equal(pieces.length,2);
+  assert.deepEqual(pc.xor(face,...pieces),[]);
+  assert.deepEqual(pc.intersection(...pieces),[]);
+  assert.equal(Math.min(...pieces.map(polyArea)),6);
+ }
+});
+test('a line through the hole interior alone does not create a cell',()=>{
+ const face=[[[0,0],[10,0],[10,10],[0,10],[0,0]],[[3,3],[3,7],[7,7],[7,3],[3,3]]];
+ const plane=[[[5,-100],[100,-100],[100,100],[5,100],[5,-100]]];
+ const raw=[...pc.intersection(face,plane),...pc.difference(face,plane)];
+ const pieces=finiteCutPieces(raw,[[5,3],[5,7]],face);
+ assert.equal(pieces.length,1);
+ assert.deepEqual(pc.xor(face,...pieces),[]);
 });

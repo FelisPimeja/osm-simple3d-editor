@@ -1105,3 +1105,9 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .osm-wire-rels { margin: 4px 0; padding-left: 18px; }
 
 .basemap-menu .underlay-set-actions .underlay-export { flex-basis: 100%; }
+
+.editor-debug { padding: 8px 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.editor-debug > label, .editor-debug > small { flex-basis: 100%; }
+.editor-debug > label { display: flex; align-items: center; gap: 6px; }
+.editor-debug > small { color: #6b7280; }
+.editor-debug > button { width: auto; height: auto; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }

@@ -1339,7 +1339,7 @@
   "один объект, повторяется на этажах (вики советует скупо)": "one object repeated on levels (the wiki advises using it sparingly)",
   "Один объект на нескольких этажах": "One object on several levels",
   "Применить": "Apply",
-  "Скопировать нельзя: стены-линии и мультиполигоны из нескольких частей пока не копируются.": "Can't copy: wall lines and multi-part multipolygons aren't copied yet.",
+  "Скопировать нельзя: геометрия объектов недоступна или вырождена.": "Can't copy: object geometry is unavailable or degenerate.",
   "Этажи: копий создано {made}, убрано {removed}.": "Levels: {made} copies created, {removed} removed.",
   "Пропущено: {n}.": "Skipped: {n}.",
   "Повторять на этажах…": "Repeat on levels…",
@@ -1913,5 +1913,10 @@
   "В файле есть привязка. Восстановить положение, этаж и настройки? Отмена — добавить как обычную картинку.": "This file contains a placement. Restore its position, floor and settings? Cancel to add it as an ordinary image.",
   "Привязка восстановлена. Подложка видна в сохранённом здании и на сохранённом этаже; общая — на карте.": "Placement restored. The underlay appears in its saved building and floor; a shared underlay appears on the map.",
   "Не удалось прочитать привязку растра. Файл не добавлен: метаданные повреждены или версия не поддерживается.": "Could not read raster placement. The file was not added: metadata is damaged or its version is unsupported.",
-  "Скачать с привязкой": "Download with placement"
+  "Скачать с привязкой": "Download with placement",
+  "Запись действий (отладка)": "Record interactions (debug)",
+  "Скачать журнал": "Download log",
+  "Очистить журнал": "Clear log",
+  "Событий: {n}": "Events: {n}",
+  "Журнал хранится в этой вкладке и содержит геометрию и правки.": "The log is stored in this tab and contains geometry and edits."
 }

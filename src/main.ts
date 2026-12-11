@@ -1,3 +1,6 @@
+import { editorDebug } from './debug/interaction-log';
+import { installEditorDebug } from './debug/editor-debug';
+import { createIndoorArea, sameIndoorShape } from './edit/indoor-copy';
 import { LabelOcclusion } from './view/label-occlusion';
 import { withEntranceTags } from './edit/entrance-edits';
 import { windowTuning } from './render/window-gen';
@@ -1342,6 +1345,7 @@ infoEl.addEventListener('click', (e) => {
 basemapCtrl?.addSection(underlayMenu.el);
 /** Подложка изменилась: в своём списке и на сцене (меню — только если menu: ползунок может быть под мышью). */
 function replaceUnderlay(u: Underlay, menu = false) {
+  editorDebug.record('underlay.change', () => ({ ...u, blob: undefined }));
   sharedUnderlays = sharedUnderlays.filter((x) => x.id !== u.id);
   focusUnderlays = focusUnderlays?.filter((x) => x.id !== u.id);
   // Порядок — порядок отрисовки (по умолчанию — по времени добавления)
@@ -5534,6 +5538,7 @@ splitBtn.addEventListener('click', () => (wallSplitKey ? stopWallSplit() : split
 let cutOnly: Set<string> | undefined;
 
 function startSplit() {
+  editorDebug.record('split.start', () => ({ focus: focus?.key, level: shownLevel, selected: indoorSelection, roomWalls: selectedRoomWalls }));
   if (!focus) return;
   // План этажа: разрез ломаной по полу — помещения и пустая площадь
   if (shownLevel) {
@@ -5631,6 +5636,7 @@ function hoverWallSplit(point: [number, number] | undefined) {
 }
 function clickWallSplit(point: [number, number]) {
   const t = wallSplitTarget(point);
+  editorDebug.record('split.wall-target', () => ({ point, target: t, roomWall: wallSplitRoom }));
   if (!t) { stopWallSplit(); return; }
   if (wallSplitRoom) return splitRoomWall(t.f, t.source, t.vertex, t.at);
   const { f } = t, ids = f.polygons[0].outerIds!, coords = f.polygons[0].outer;
@@ -11337,6 +11343,7 @@ function formatAge(ms: number): string {
 
 /** Сообщение пользователю: всплывает над картой (и дублируется в строке панели); html — ссылка и т. п. */
 function setStatus(text: string, error = false, html = '') {
+  editorDebug.record('status', { text, error });
   panelStatus(text, error);
   if (html) statusEl.insertAdjacentHTML('beforeend', ` ${html}`);
   // Сообщение держится в строке состояния, фоновый статус загрузки его не затирает (подсказка инструмента — затирает)
@@ -11382,6 +11389,7 @@ function linkReloadAdvice(text: string) {
 
 /** Подсказка инструмента в строке состояния; undefined — инструмент закончил. */
 function toolHint(hint: string | undefined, error = false) {
+  editorDebug.record('tool-hint', { hint, error });
   if (hint) messageUntil = 0;
   if (hint) panelStatus(hint, error); else showOverpassStatus();
 }
@@ -11391,6 +11399,7 @@ function toolHint(hint: string | undefined, error = false) {
 let selectedModel: string | undefined;
 
 function select(key: string | undefined): boolean {
+  editorDebug.record('selection.request', { key });
   selectedModel = undefined;
   if (freeArea || freeExtra.length) { freeArea = undefined; freeExtra = []; overpassLayer.setFreeArea(undefined); }
   if (selectedEntrance !== undefined) { cancelEntranceDrag(); selectedEntrance = undefined; entranceExtra = []; overpassLayer.setEntranceSelection(undefined); }
@@ -12645,6 +12654,7 @@ function renderRoomWallCard(walls: RoomWall[]) {
  * (по одному selectIndoor с Shift — квадратично: на 28 стенах подсветка пересчитывалась 28 раз, ~2 с).
  */
 function selectIndoorMany(fs: IndoorFeature[], keepExtras = false) {
+  editorDebug.record('selection.indoor-many', { keys: fs.map(f => f.key), keepExtras });
   if (fs.length <= 1 && !keepExtras) { selectIndoor(fs[0]); return; }
   // keepExtras — как Shift: выбранные стороны помещений и куски пустой площади остаются
   if (keepExtras) { if (freeArea) { freeArea = undefined; overpassLayer.setFreeArea(undefined); } } else selectIndoor(undefined);
@@ -12656,6 +12666,7 @@ function selectIndoorMany(fs: IndoorFeature[], keepExtras = false) {
 }
 
 function selectIndoor(f: IndoorFeature | undefined, add = false) {
+  editorDebug.record('selection.indoor', { key: f?.key, add });
   if (wallSplitKey && f?.key !== wallSplitKey) stopWallSplit();
   if (freeArea) { freeArea = undefined; overpassLayer.setFreeArea(undefined); }
   // Пустая площадь в выделении — пока к нему добавляют (Shift), иначе снимается
@@ -14298,41 +14309,16 @@ function createFromFreeArea(extra: Record<string, string>) {
 }
 
 /**
- * Новый indoor-объект по полигону (lon/lat) с тегами: путь, а с дырами — мультиполигон с безтеговыми путями-членами.
+ * Новый indoor-объект по полигонам (lon/lat): простой контур — путь, несколько частей или дыры — мультиполигон.
  * Узлы — через nodeFor (общие с соседями). Правки — в edits; результат — заготовка для indoorCreated.
  */
-function indoorCreateEdits(poly: Polygon, tags: Record<string, string>, nodeFor: (p: LonLat) => { p: LonLat; id: number }, edits: ObjectEdit[]): IndoorFeature | undefined {
-  const raw = nodeRing(poly.outer, nodeFor);
-  if (!raw) return;
-  // Контур проходит через входы и двери этажа — их узлы в контур
+function indoorCreateEdits(poly: Polygon | Polygon[], tags: Record<string, string>, nodeFor: (p: LonLat) => { p: LonLat; id: number }, edits: ObjectEdit[], forceRelation = false): IndoorFeature | undefined {
   const lv = parseLevels(tags.level), doors = entrancePoints(lv.length === 1 ? lv[0] : undefined);
-  const outer = threadNodeRing(raw, doors);
-  const inners = poly.inners.map((r) => nodeRing(r, nodeFor)).filter((r): r is NonNullable<typeof r> => !!r).map((r) => threadNodeRing(r, doors));
-  tags = { ...tags };
-  const kind = (['room', 'corridor', 'area', 'level', 'wall', 'column'].includes(tags.indoor) ? tags.indoor : 'area') as IndoorKind;
-  // Стена контуром — площадная (area=yes); замкнутый путь без него — линейная стена по оси
-  if (kind === 'wall' && !inners.length) tags.area ??= 'yes';
-  const polygons = [{ outer: outer.map((q) => q.p), outerIds: outer.map((q) => q.id), inners: inners.map((r) => r.map((q) => q.p)), innerIds: inners.map((r) => r.map((q) => q.id)) }];
-  let key: string;
-  if (!inners.length) {
-    key = `way/${nextNewId--}`;
-    edits.push({ key, create: { key, version: 0, tags, polygons } });
-  } else {
-    // Дыры (лестница, лифт, помещения внутри) — мультиполигон: внешний путь и пути дыр без тегов
-    const relId = nextNewId--;
-    key = `relation/${relId}`;
-    const ways: MemberWay[] = [];
-    for (const [r, role] of [[outer, 'outer'] as const, ...inners.map((x) => [x, 'inner'] as const)]) {
-      const id = nextNewId--;
-      const line = { ids: [...r.map((q) => q.id), r[0].id], coords: [...r.map((q) => q.p), r[0].p] };
-      edits.push({ key: `way/${id}`, create: { key: `way/${id}`, version: 0, tags: {}, line } });
-      ways.push({ id, role, nodes: line.ids });
-    }
-    tags.type = 'multipolygon';
-    edits.push({ key, create: { key, type: 'relation', id: relId, version: 0, tags, polygons, ways,
-      relMembers: ways.map((w) => ({ type: 'way' as const, ref: w.id, role: w.role })) } as unknown as Feature3D });
-  }
-  return { key, kind, polygons, tags, levels: parseLevels(tags.level) };
+  const result = createIndoorArea(Array.isArray(poly) ? poly : [poly], tags, nodeFor, () => nextNewId--,
+    ring => threadNodeRing(ring, doors), forceRelation);
+  if (!result) return;
+  edits.push(...result.edits);
+  return result.feature;
 }
 
 /** Кусок меньше этого, м², — не кусок (касание разрезом угла, погрешность). */
@@ -14390,6 +14376,14 @@ function sideInserts(fresh: Map<number, LonLat>) {
  * здания без отношения собрала бы отношение и сменила здание режима. Строка — почему нельзя.
  */
 function cutPlan(pts: [number, number][]): string | undefined {
+  editorDebug.record('split.plan.input', () => ({ pts, cutOnly: cutOnly && [...cutOnly], level: shownLevel }));
+  try {
+    const result = cutPlanImpl(pts);
+    editorDebug.record('split.plan.result', { result: result ?? 'applied' });
+    return result;
+  } catch (error) { editorDebug.record('split.plan.throw', { error }); throw error; }
+}
+function cutPlanImpl(pts: [number, number][]): string | undefined {
   if (!focus || !shownLevel) return tr('Рассекать план можно на этаже здания.');
   // Петля (вернулись в начальную точку) — внутреннее кольцо в контуре этажа; контура нет — сгенерировать
   if (pts.length >= 4 && Math.hypot(pts[0][0] - pts.at(-1)![0], pts[0][1] - pts.at(-1)![1]) < 0.05) {
@@ -14449,6 +14443,7 @@ function cutPlan(pts: [number, number][]): string | undefined {
     const wall = (q: [number, number]) => Math.min(...local.map((r) => Math.min(...r.slice(0, -1).map((a, i) => segDist2(q, a, r[i + 1])))));
     // По точке: 1 — в глубине, 0 — внутри у стороны (или на ней), -1 — снаружи
     const at = samples.map((q) => { if (!inside(q)) return -1; const d = wall(q); return d > CUT_REACH ? 1 : d > CUT_ON_SIDE ? 0 : -1; });
+    editorDebug.record('split.entered', () => ({ samples: at.length, deep: at.filter(x => x === 1).length, shallow: at.filter(x => x === 0).length, outside: at.filter(x => x === -1).length, firstInside: at.indexOf(0), lastInside: at.lastIndexOf(0) }));
     if (at.includes(1)) return true;
     // Насквозь: отрезок точек внутри, с обеих сторон которого линия снаружи или на стороне
     const first = at.indexOf(0), last = at.lastIndexOf(0);
@@ -14459,11 +14454,12 @@ function cutPlan(pts: [number, number][]): string | undefined {
   const reach = [...pts, ...startRuns.flat(), ...endRuns.flat()];
   const pad = CUT_REACH + 0.5;
   const cutBox = [Math.min(...reach.map((q) => q[0])) - pad, Math.min(...reach.map((q) => q[1])) - pad, Math.max(...reach.map((q) => q[0])) + pad, Math.max(...reach.map((q) => q[1])) + pad];
-  const cut = (p: Polygon): [number, number][][][] => {
+  const cut = (p: Polygon, key = 'free-area', polygon = 0): [number, number][][][] => {
+    editorDebug.record('split.candidate', { key, polygon });
     const local = [toLocal(p.outer), ...p.inners.map(toLocal)];
     const xs = local[0].map((q) => q[0]), ys = local[0].map((q) => q[1]);
-    if (Math.max(...xs) < cutBox[0] || Math.min(...xs) > cutBox[2] || Math.max(...ys) < cutBox[1] || Math.min(...ys) > cutBox[3]) return [];
-    if (!entered(local)) return [];
+    if (Math.max(...xs) < cutBox[0] || Math.min(...xs) > cutBox[2] || Math.max(...ys) < cutBox[1] || Math.min(...ys) > cutBox[3]) { editorDebug.record('split.reject', { key, polygon, reason: 'outside-cut-bbox' }); return []; }
+    if (!entered(local)) { editorDebug.record('split.reject', { key, polygon, reason: 'line-does-not-enter-or-cross', local, pts }); return []; }
     const onBoundary = (q: [number, number]) => local.some((r) => r.slice(0, -1).some((a, i) => segDist2(q, a, r[i + 1]) <= CUT_ON_SIDE));
     // Конец на линейной стене: годится продолжение, которое доходит до стороны этого помещения; ближнее — первым
     const ends = (runs: [number, number][][], e: [number, number]) => {
@@ -14476,9 +14472,12 @@ function cutPlan(pts: [number, number][]): string | undefined {
     try {
       // По стене — до её конца на стороне, дальше не продлеваем
       // Узкие клинья и сшивки в точке (сторона помещения почти вдоль контура этажа) — прочь: куски без шипов и «ножек»
-      return finiteCutPieces([...polygonClipping.intersection(local, plane), ...polygonClipping.difference(local, plane)], path, local)
-        .flatMap((q) => cleanPiece(q, CUT_MIN_AREA)).filter((q) => localArea(q) >= CUT_MIN_AREA);
-    } catch (err) { console.warn('[cut-plan]', err); return []; }
+      const raw = [...polygonClipping.intersection(local, plane), ...polygonClipping.difference(local, plane)];
+      const finite = finiteCutPieces(raw, path, local);
+      const pieces = finite.flatMap((q) => cleanPiece(q, CUT_MIN_AREA)).filter((q) => localArea(q) >= CUT_MIN_AREA);
+      editorDebug.record('split.clipping', () => ({ key, polygon, path, plane, head, tail, local, rawPieces: raw.length, finitePieces: finite.length, pieces, areas: pieces.map(localArea), thresholds: { minArea: CUT_MIN_AREA, reach: CUT_REACH, onSide: CUT_ON_SIDE } }));
+      return pieces;
+    } catch (err) { editorDebug.record('split.clipping-error', { key, polygon, error: err }); console.warn('[cut-plan]', err); return []; }
   };
   const allRooms = shownIndoor.filter((f) => isIndoorCutPolygon(f) && f.polygons.length);
   const rooms = cutOnly ? allRooms.filter((f) => cutOnly!.has(f.key)) : allRooms;
@@ -14490,12 +14489,12 @@ function cutPlan(pts: [number, number][]): string | undefined {
     // Мультиполигон из нескольких полигонов (стена из двух колец, relation/21914239): режем каждый; разрезан хоть
     // один — объект заменяется кусками, неразрезанные полигоны — тоже отдельными объектами с его тегами
     if (f.polygons.length > 1) {
-      const parts = f.polygons.map((p) => ({ p, pieces: cut(p) }));
+      const parts = f.polygons.map((p, i) => ({ p, pieces: cut(p, f.key, i) }));
       if (!parts.some((x) => x.pieces.length >= 2)) continue;
       replaced.push({ f, pieces: parts.flatMap((x) => x.pieces.length >= 2 ? x.pieces : [[toLocal(x.p.outer), ...x.p.inners.map(toLocal)]]) });
       continue;
     }
-    const pieces = cut(f.polygons[0]);
+    const pieces = cut(f.polygons[0], f.key);
     if (pieces.length < 2) continue;
     if (indoorKey(f.key).startsWith('relation/') || pieces.some((p) => p.length > 1)) { replaced.push({ f, pieces }); continue; }
     if (!f.key.startsWith('way/') || !f.polygons[0].outerIds) { skipped.push(indoorKey(f.key)); continue; }
@@ -14513,7 +14512,7 @@ function cutPlan(pts: [number, number][]): string | undefined {
         const pieces = cut({ outer: q[0].slice(0, -1) as LonLat[], inners: q.slice(1).map((r) => r.slice(0, -1) as LonLat[]) });
         if (pieces.length >= 2) free.push(...pieces);
       }
-    } catch (err) { console.warn('[cut-plan]', err); }
+    } catch (err) { editorDebug.record('split.free-area-error', { error: err }); console.warn('[cut-plan]', err); }
   });
   if (!targets.length && !replaced.length && !free.length) {
     return skipped.length
@@ -14593,7 +14592,14 @@ function cutPlan(pts: [number, number][]): string | undefined {
   const pieces = [...targets, ...replaced].reduce((n, t) => n + t.pieces.length, 0) + free.length;
   setStatus(tr('Рассечено: кусков {n}, новых объектов {created}, узлы добавлены в соседей: {touched}.', { n: pieces, created: created.length, touched })
     + (skipped.length ? ' ' + tr('Мультиполигон {keys} пока рассекать нельзя.', { keys: skipped.join(', ') }) : ''));
-  const sel = [...[...rebuilt.keys()].map((k) => buildingIndoorFor(k)), ...created.map((m) => buildingIndoorFor(m.key))].filter((f): f is IndoorFeature => !!f);
+  // Continue cutting the resulting pieces, including untouched selected objects.
+  // Replaced multipolygons no longer exist; keeping their old keys makes the next cut skip them.
+  const removedTargets = new Set(replaced.map(t => indoorKey(t.f.key)));
+  const retainedTargets = cutOnly ? [...cutOnly].filter(k => !removedTargets.has(indoorKey(k))) : [...rebuilt.keys()];
+  const sel = [...new Set([...retainedTargets, ...created.map(m => m.key)])]
+    .map(k => buildingIndoorFor(k)).filter((f): f is IndoorFeature => !!f);
+  if (cutOnly) cutOnly = new Set(sel.map(f => f.key));
+  editorDebug.record('split.targets.updated', () => ({ cutOnly, selected: sel.map(f => f.key), removed: removedTargets }));
   selectIndoorMany(sel);
   return;
 }
@@ -15896,14 +15902,9 @@ const nearLL = (a: LonLat, b: LonLat) => Math.abs(a[0] - b[0]) < NEAR_DEG && Mat
 function levelCopies(f: IndoorFeature, all: IndoorFeature[]): Map<number, IndoorFeature> {
   const out = new Map<number, IndoorFeature>();
   const sig = tagsNoLevel(f.tags);
-  const same = (g: IndoorFeature) => {
-    if (f.point || g.point) return !!f.point && !!g.point && nearLL(f.point, g.point);
-    const a = f.polygons[0], b = g.polygons[0];
-    return !!a && !!b && f.polygons.length === g.polygons.length && a.outer.length === b.outer.length && a.outer.every((p) => b.outer.some((q) => nearLL(p, q)));
-  };
   for (const g of all) {
     if (g.key === f.key || g.key.endsWith('#poi') || g.kind !== f.kind || g.levels.length !== 1 || f.levels.includes(g.levels[0])) continue;
-    if (tagsNoLevel(g.tags) === sig && same(g)) out.set(g.levels[0], g);
+    if (tagsNoLevel(g.tags) === sig && sameIndoorShape(f, g)) out.set(g.levels[0], g);
   }
   return out;
 }
@@ -16024,8 +16025,8 @@ function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], 
           made.push({ key, kind: f.kind, line: true, polygons, tags, levels: [n] });
           continue;
         }
-        if (f.line || f.polygons.length !== 1) { skipped++; continue; }
-        const m = indoorCreateEdits(f.polygons[0], tags, nodeFor, edits);
+        if (f.line || !f.polygons.length) { skipped++; continue; }
+        const m = indoorCreateEdits(f.polygons, tags, nodeFor, edits, indoorKey(f.key).startsWith('relation/'));
         if (m) made.push(m); else skipped++;
       }
     }
@@ -16052,7 +16053,7 @@ function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], 
       edits.push({ key, tags });
     });
   }
-  if (!edits.length) return skipped ? tr('Скопировать нельзя: стены-линии и мультиполигоны из нескольких частей пока не копируются.') : undefined;
+  if (!edits.length) return skipped ? tr('Скопировать нельзя: геометрия объектов недоступна или вырождена.') : undefined;
   session.editMany(edits);
   for (const m of made) { indoorCreated.set(m.key, m); indoorEdited.add(m.key); }
   for (const f of fs) indoorEdited.add(indoorKey(f.key));
@@ -17010,6 +17011,7 @@ levelsEl.addEventListener('click', (e) => {
   if (!li) return;
   badgePlanBuilding = undefined;
   const n = li.dataset.level === '' ? undefined : Number(li.dataset.level);
+  editorDebug.record('view.level', { from: currentLevel, to: n, focus: focus?.key });
   currentLevel = n;
   linkLevel = undefined;
   renderLevels();
@@ -20313,6 +20315,7 @@ function groupDateForm(g: BuildingGroup): string {
 /** Растёт с каждой правкой сессии — для кешей проверок поверх данных. */
 let sessionRevision = 0;
 function onSessionChange(keys: string[]) {
+  editorDebug.record('session.change', () => ({ keys, changes: session.changes(), depth: session.editDepth() }));
   sessionRevision++;
   osmWire?.changed();
   scheduleModels();
@@ -22516,3 +22519,40 @@ async function checkForUpdate(): Promise<void> {
 }
 void checkForUpdate();
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') void checkForUpdate(); });
+
+
+// Общий локальный журнал: включается явно, доступен и в production для разбора пользовательских ошибок.
+installEditorDebug({
+  tools: { draw: drawTool, move: moveTool, shape: shapeTool, push: pushTool, split: splitTool, measure: measureTool,
+    rotate: rotateTool, scale: scaleTool, paint: paintTool, offset: offsetTool },
+  canvas: map.getCanvasContainer(),
+  section: el => document.querySelector('#pane-advanced .panel-tech')!.insertBefore(el, document.querySelector('#perf')),
+  revision: () => `${focus?.key}|${shownLevel?.n}|${sessionRevision}|${indoorEditRev}|${shownIndoor.length}`,
+  state: () => ({ focus: focus?.key, level: shownLevel?.n, floor: shownLevel?.floor, selected: [...selection],
+    indoor: indoorSelection.map(f => f.key), roomWalls: selectedRoomWalls, underlays: underlaySelection,
+    camera: { center: map.getCenter().toArray(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() },
+    snap: currentSnap, snapMarker: snapEl.hidden ? undefined : { kind: snapEl.className, label: snapEl.dataset.label, left: snapEl.style.left, top: snapEl.style.top },
+    cutOnly, wallSplitKey, copyPick: !!copyPick, pointPick, entranceDrag: !!entranceDrag, gateDrag: !!gateDrag, trackTyped, trackAxis,
+    snapping: overpassLayer.snapsEnabled, disabledSnapKinds: overpassLayer.snapKindsOff, grid: overpassLayer.gridVisible, revision: sessionRevision }),
+  snapshot: () => ({ build: __BUILD__, url: location.href, server: server().api, userAgent: navigator.userAgent,
+    viewport: { width: map.getCanvas().clientWidth, height: map.getCanvas().clientHeight, dpr: devicePixelRatio },
+    camera: { center: map.getCenter().toArray(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch() },
+    focus, shownLevel, gfx, currentLevel, cutOnly, selectedRoomWalls, freeArea, focusAxes: overpassLayer.focusAxes,
+    localBasis: focus ? [[0, 0], [1, 0], [0, 1]].map(([x, y]) => overpassLayer.focusToLngLat(x, y)) : undefined,
+    features: focus ? groupFeatures(focus) : overpass.allFeatures(),
+    indoor: focus ? buildingIndoor(focus) : shownIndoor, shownIndoor,
+    section: shownLevel ? levelSection(shownLevel) : undefined, openings: shownLevel ? levelOpenings(shownLevel) : undefined,
+    changes: session.changes(), indoorRelations: [...indoorRelationSources],
+    underlays: currentUnderlays().map(({ blob, ...u }) => ({ ...u, image: { type: blob.type, size: blob.size } })),
+  }),
+});
+map.on('moveend', () => editorDebug.record('view.camera', () => ({ center: map.getCenter().toArray(), zoom: map.getZoom(), bearing: map.getBearing(), pitch: map.getPitch(), level: currentLevel, focus: focus?.key })));
+
+let lastDebugSnap = 0;
+overpassLayer.debugSnap = data => {
+  if (!editorDebug.enabled) return;
+  const now = performance.now();
+  if (!editorDebug.detailed && now - lastDebugSnap < 150) return;
+  lastDebugSnap = now;
+  editorDebug.record('snap.resolve', data);
+};

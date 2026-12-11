@@ -646,7 +646,7 @@
   "Высота крыши": "Roof height",
   "Направление ската": "Roof direction",
   "0–360 или N, SE…": "0–360 or N, SE…",
-  "Конёк": "Ridge",
+  "Ориентация крыши": "Roof orientation",
   "Цвет стен": "Wall color",
   "было: {value}": "was: {value}",
   "Не задано у объекта — унаследовано из {source}: {tag}. Модель рисуется с ним, но в OSM лучше задать значение на самой части.": "Not set on this object; inherited from {source}: {tag}. The model is drawn with it, but in OSM it is better to set the value on the part itself.",

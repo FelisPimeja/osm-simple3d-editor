@@ -299,7 +299,7 @@ export function validateTags(key: string, t: Record<string, string>, hasParts = 
     else if (COMPASS.test(dir.toUpperCase()) && !COMPASS.test(dir)) add('warning', 'roof', tr('roof:direction={value} — стороны света пишут заглавными: {upper}.', { value: dir, upper: dir.toUpperCase() }), set({ 'roof:direction': dir.toUpperCase() }));
     else if (!COMPASS.test(dir) && !(dir.trim() !== '' && Number.isFinite(deg) && deg >= 0 && deg <= 360)) add('warning', 'roof', tr('roof:direction={value} — ожидаются градусы 0–360 или N, NE, SSW…', { value: dir }));
   }
-  if (orient !== undefined && dir !== undefined) add('warning', 'roof', tr('Заданы и roof:orientation, и roof:direction — это альтернативы, оставьте одно.'));
+  if (orient !== undefined && dir !== undefined) add('warning', 'roof', tr('Заданы и roof:orientation, и roof:direction — это альтернативы, оставьте одно.'), set({ 'roof:orientation': undefined }));
   const angle = t['roof:angle'];
   if (angle !== undefined) {
     const a = Number(angle);

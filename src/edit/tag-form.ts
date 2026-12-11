@@ -108,7 +108,7 @@ const FIELDS = ([
   { tag: 'roof:height', label: tr('Высота крыши'), type: 'length' },
   { tag: 'roof:levels', label: tr('Этажей в крыше'), type: 'int' },
   { tag: 'roof:direction', label: tr('Направление ската'), type: 'direction', placeholder: tr('0–360 или N, SE…') },
-  { tag: 'roof:orientation', label: tr('Конёк'), type: 'select', options: ['along', 'across'] },
+  { tag: 'roof:orientation', label: tr('Ориентация крыши'), type: 'select', options: ['along', 'across'] },
   { tag: 'building:colour', label: tr('Цвет стен'), type: 'colour' },
   { tag: 'roof:colour', label: tr('Цвет крыши'), type: 'colour' },
   { tag: 'start_date', label: tr('Существует с'), type: 'date', placeholder: tr('ГГГГ-ММ-ДД'), dated: true, suggest: true },

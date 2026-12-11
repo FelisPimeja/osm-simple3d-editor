@@ -812,7 +812,7 @@ body.mobile #issues-panel { display: none !important; }
 .underlay-row.drop-before { box-shadow: inset 0 2px 0 #2563eb; }
 .underlay-row.drop-after { box-shadow: inset 0 -2px 0 #2563eb; }
 .underlay-set-value { width: 36px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
-.underlay-set-actions { grid-column: 1 / -1; display: flex; gap: 6px; margin-top: 3px; }
+.underlay-set-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin-top: 3px; }
 .basemap-menu .underlay-set-actions button { width: auto; height: 26px; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
   padding: 0 10px; border: 1px solid #d1d5db !important; border-radius: 5px; background: #fff; font: inherit; color: #374151; cursor: pointer; }
 .basemap-menu .underlay-set-actions button:hover { background: #f3f4f6; }
@@ -1103,3 +1103,5 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .osm-wire-deleted { color: #d32f2f; }
 .osm-wire-affected { color: #8e24aa; }
 .osm-wire-rels { margin: 4px 0; padding-left: 18px; }
+
+.basemap-menu .underlay-set-actions .underlay-export { flex-basis: 100%; }

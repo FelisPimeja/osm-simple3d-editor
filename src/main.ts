@@ -123,6 +123,7 @@ import { fromInputUnit, showLength, unitLabel, hasOwnUnit, lengthUnitOf, setUnit
 import { registerSetting, saveLang, saveSetting, syncPrefs, syncStatus } from './settings';
 import { LOADER_TIMING, CUBE_SHAPES, MorphLoader } from './view/morph-loader';
 import { createUnderlay, deleteUnderlay, fitToBuilding, fitToView, isUnderlayFile, loadUnderlays, saveUnderlay, underlayOrder, type Underlay } from './view/underlays';
+import { exportUnderlay, readUnderlayMetadata } from './view/underlay-xmp';
 import { UnderlayMenu } from './view/underlay-menu';
 import { icon } from './view/icons';
 
@@ -1238,6 +1239,18 @@ const underlayKey = (id: string) => UNDERLAY_KEY + id;
 const underlayOf = (key: string | undefined) => (key?.startsWith(UNDERLAY_KEY) ? key.slice(UNDERLAY_KEY.length) : undefined);
 const underlayMenu = new UnderlayMenu({
   add: (files) => void addUnderlays(files),
+  export: async (item) => {
+    const u = currentUnderlays().find((x) => x.id === item.id) ?? item;
+    try {
+      const blob = await exportUnderlay(u, server().api);
+      const url = URL.createObjectURL(blob), a = document.createElement('a');
+      const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' } as Record<string, string>)[blob.type];
+      a.href = url;
+      a.download = u.name.replace(/\.(png|jpe?g|webp|svg)$/i, '') + '-georef.' + ext;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch { setStatus(tr('Не удалось записать привязку в XMP изображения.'), true); }
+  },
   change: (changed) => {
     // Из меню — видимость, прозрачность, этаж и где видна: положение могли изменить инструменты
     const cur = currentUnderlays().find((x) => x.id === changed.id);
@@ -1543,9 +1556,27 @@ async function addUnderlays(files: File[]) {
   const view: [LonLat, number, number, [number, number]] = [[c.lng, c.lat], metersPerPixel(), map.getBearing(), [canvas.clientWidth, canvas.clientHeight]];
   const bad: string[] = [];
   for (const file of files) {
-    const u = await createUnderlay(file, (w, h) => (key ? fitToBuilding(outline, w, h) : fitToView(...view, w, h)), key, key ? currentLevel : undefined);
+    let u = await createUnderlay(file, (w, h) => (key ? fitToBuilding(outline, w, h) : fitToView(...view, w, h)), key, key ? currentLevel : undefined);
     if (focus?.key !== key) return; // за время чтения файла сменили режим
     if (!u) { bad.push(file.name || tr('картинка')); continue; }
+    try {
+      const metadata = await readUnderlayMetadata(file);
+      if (focus?.key !== key) return;
+      if (metadata) {
+        if (metadata.server !== server().api) {
+          setStatus(tr('Привязка растра относится к другому серверу: {server}. Файл не добавлен.', { server: metadata.server }), true);
+          continue;
+        }
+        if (metadata.placement.width !== u.width || metadata.placement.height !== u.height) throw Error('Image dimensions changed');
+        if (window.confirm(tr('В файле есть привязка. Восстановить положение, этаж и настройки? Отмена — добавить как обычную картинку.'))) {
+          u = { ...u, ...metadata.placement };
+          setStatus(tr('Привязка восстановлена. Подложка видна в сохранённом здании и на сохранённом этаже; общая — на карте.'));
+        }
+      }
+    } catch {
+      setStatus(tr('Не удалось прочитать привязку растра. Файл не добавлен: метаданные повреждены или версия не поддерживается.'), true);
+      continue;
+    }
     replaceUnderlay(u, true);
     if (!await saveUnderlay(u)) setStatus(tr('Подложку не удалось сохранить в браузере — после перезагрузки её не будет.'), true);
   }

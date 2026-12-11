@@ -1907,5 +1907,11 @@
   "отсоединить рельсовый путь от узла": "detach the rail track from the node",
   "Путь на {n} уровнях (level={level}) — скорее всего, повторение на этажах: тогда в level — один уровень, остальные — в repeat_on (или отдельными путями). Если это пандус между уровнями — поставьте incline.": "The way is on {n} levels (level={level}) — most likely repetition on floors: then keep one level in level and the rest in repeat_on (or use separate ways). If it is a ramp between levels, add incline.",
   "Отладка дорог": "Roads debug",
-  "Только в dev: панель отладки дорог и железных дорог — оси, опоры, ленты, рампы": "Dev only: roads and railways debug panel (axes, piers, ribbons, ramps)"
+  "Только в dev: панель отладки дорог и железных дорог — оси, опоры, ленты, рампы": "Dev only: roads and railways debug panel (axes, piers, ribbons, ramps)",
+  "Не удалось записать привязку в XMP изображения.": "Could not write placement to image XMP.",
+  "Привязка растра относится к другому серверу: {server}. Файл не добавлен.": "This raster placement belongs to another server: {server}. The file was not added.",
+  "В файле есть привязка. Восстановить положение, этаж и настройки? Отмена — добавить как обычную картинку.": "This file contains a placement. Restore its position, floor and settings? Cancel to add it as an ordinary image.",
+  "Привязка восстановлена. Подложка видна в сохранённом здании и на сохранённом этаже; общая — на карте.": "Placement restored. The underlay appears in its saved building and floor; a shared underlay appears on the map.",
+  "Не удалось прочитать привязку растра. Файл не добавлен: метаданные повреждены или версия не поддерживается.": "Could not read raster placement. The file was not added: metadata is damaged or its version is unsupported.",
+  "Скачать с привязкой": "Download with placement"
 }

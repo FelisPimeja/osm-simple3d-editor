@@ -9,6 +9,7 @@ import { UNDERLAY_TYPES, type Underlay } from './underlays';
 
 export interface UnderlayMenuHooks {
   add(files: File[]): void;
+  export(u: Underlay): Promise<void>;
   /** Подложку изменили (видимость, прозрачность, этаж, здание). */
   change(u: Underlay): void;
   remove(u: Underlay): void;
@@ -265,7 +266,15 @@ export class UnderlayMenu {
     lock.title = u.locked ? tr('Закреплена: кликом на карте не выделяется') + '. ' + tr('Нажмите, чтобы открепить')
       : tr('Закреплённая подложка не выделяется кликом на карте — её не сдвинуть случайно');
     lock.addEventListener('click', () => this.hooks.change({ ...u, locked: !u.locked }));
-    buttons.append(adjust, lock, remove);
+    const download = document.createElement('button');
+    download.type = 'button';
+    download.className = 'underlay-export';
+    download.textContent = tr('Скачать с привязкой');
+    download.addEventListener('click', async () => {
+      download.disabled = true;
+      try { await this.hooks.export(u); } finally { download.disabled = false; }
+    });
+    buttons.append(adjust, lock, remove, download);
     sec.append(buttons);
     return [row, sec];
   }

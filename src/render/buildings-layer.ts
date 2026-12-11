@@ -2833,6 +2833,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   setLevel(level: IndoorLevel | undefined) {
     const hadVoids = !!this.level?.voidCuts?.length, hasVoids = !!level?.voidCuts?.length;
     const toggled = !this.level !== !level;
+    if (this.level?.floor !== level?.floor) this.snaps = undefined;
     this.level = level;
     this.indoorSnaps = undefined;
     const focus = this.groups.get(FOCUS_GROUP);
@@ -4759,7 +4760,9 @@ export class BuildingsLayer implements CustomLayerInterface {
     })) {
       const solid = it.kind === 'wall' || it.kind === 'column';
       omitCutTop = continuesAbove(it);
-      omitFloorSeam = !!it.noFloor || continuingRooms.has(it.key);
+      // A column has no separate slab on upper storeys, but its intersection with
+      // the active floor is still a visible contact boundary. Atrium room walls stay seamless.
+      omitFloorSeam = (it.kind !== 'column' && !!it.noFloor) || continuingRooms.has(it.key);
       wallCap = it.kind === 'wall' && it.railingHeight !== undefined && Number.isFinite(it.railingHeight) ? it.z + it.railingHeight : Infinity;
       const z = floorZ(it);
       for (const p of it.polygons) {
@@ -5337,7 +5340,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (!this.snapsEnabled || this.snapsSuspended) return;
     const g = this.groups.get(FOCUS_GROUP);
     if (!this.focused || !g || !this.map || !this.lastMain) return;
-    this.snaps ??= timed('привязки: сбор геометрии', () => collectSnaps(g, this.floorMarks));
+    this.snaps ??= timed('привязки: сбор геометрии', () => collectSnaps(g, this.floorMarks, this.level?.floor));
     const m = this.lastMain.clone().multiply(g.model);
     const canvas = this.map.getCanvas();
     const v = new THREE.Vector4();
@@ -5348,7 +5351,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const off = this.snapKindsOff;
     this.indoorSnaps ??= (() => {
       const points: SnapPoint[] = [], edges: SnapEdge[] = [];
-      for (const item of [...this.level?.items ?? [], ...this.level?.outlines ?? []]) for (const polygon of item.polygons) for (const ring of [polygon.outer, ...polygon.inners]) {
+      for (const item of indoorFloorSnapItems(this.level)) for (const polygon of item.polygons) for (const ring of [polygon.outer, ...polygon.inners]) {
         const pts = ring.map(at => { const [x, y] = g.toLocal(at); return new THREE.Vector3(x, y, item.z); });
         for (const p of pts) points.push({ key: item.key, kind: 'vertex', p });
         for (let i = 0; i < pts.length - (item.line ? 1 : 0); i++) {
@@ -6054,7 +6057,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   focusSnapPoints(key: string): NonNullable<SnapOpts['extra']> {
     const g = this.groups.get(FOCUS_GROUP);
     if (!g) return [];
-    this.snaps ??= collectSnaps(g, this.floorMarks);
+    this.snaps ??= collectSnaps(g, this.floorMarks, this.level?.floor);
     return this.snaps.points.filter((s) => s.key === key).map((s) => ({ kind: s.kind, key: s.key, p: s.p.clone(), label: s.label }));
   }
 
@@ -9662,7 +9665,20 @@ const GRID_STEP = 10;
  * и вертикальных) и центры габаритов объектов. Крыши пока не учитываются, кроме конька в центре.
  */
 /** floors — отметки полов этажей: точки на вертикальных рёбрах и серединах сторон стен на этих высотах. */
-function collectSnaps(g: MeshGroup, floors: number[] = []): { points: SnapPoint[]; edges: SnapEdge[] } {
+/** Current floor geometry plus columns from a lower plan that physically continue through this floor. */
+export function indoorFloorSnapItems(level: IndoorLevel | undefined): IndoorItem[] {
+  if (!level) return [];
+  const items = [...level.items, ...level.outlines ?? []];
+  const have = new Set(items.map(it => it.key));
+  for (const below of level.below ?? []) for (const it of below.items) {
+    if (it.kind !== 'column' || it.cutOnly || have.has(it.key) || it.z >= level.floor - 1e-3
+      || wallTopOf(it, below.cut) <= level.floor + 1e-3) continue;
+    items.push({ ...it, z: level.floor }); have.add(it.key);
+  }
+  return items;
+}
+
+function collectSnaps(g: MeshGroup, floors: number[] = [], planFloor?: number): { points: SnapPoint[]; edges: SnapEdge[] } {
   const out: SnapPoint[] = [];
   const edges: SnapEdge[] = [];
   const seen = new Set<string>();
@@ -9688,6 +9704,10 @@ function collectSnaps(g: MeshGroup, floors: number[] = []): { points: SnapPoint[
     const z0 = it.box.min.z;
     const z1 = Math.max(z0, Math.min(computeHeights(it.tags).wallTop, it.box.max.z));
     const levels = z1 - z0 > 0.05 ? [z0, z1] : [z0]; // у плоских следов — один уровень
+    // A tall column intersects every occupied floor, not only its base and top.
+    // Give the active floor real vertex/midpoint/edge snaps, independent of the optional “levels” snap kind.
+    if (planFloor !== undefined && (it.tags['building:part'] === 'column' || it.tags.indoor === 'column')
+      && planFloor > z0 + 1e-3 && planFloor < z1 - 1e-3) levels.push(planFloor);
     for (const p of it.feature.polygons) {
       for (const ring of [p.outer, ...p.inners]) {
         const pts = ring.map(g.toLocal);

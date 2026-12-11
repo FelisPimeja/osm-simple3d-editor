@@ -136,7 +136,9 @@ export function validateMetadata(value: unknown): UnderlayMetadata {
   return { version: 1, crs: 'EPSG:4326', server: m.server, placement: { name, width, height, center, scale, rotation, tilt, spin, elevation, level, building, mirror, opacity, visible, locked } };
 }
 function xml(source: string) {
-  const doc = new DOMParser().parseFromString(source, 'application/xml');
+  // Some camera/exporter JPEGs terminate their XMP packet with NUL bytes.
+  // These are container padding, not XML; keep interior NULs invalid.
+  const doc = new DOMParser().parseFromString(source.replace(/\0+$/, ''), 'application/xml');
   if (doc.querySelector('parsererror') || doc.doctype) throw Error('Invalid XMP');
   return doc;
 }

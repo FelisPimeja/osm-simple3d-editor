@@ -18,3 +18,10 @@ test('window node edits reach the feature windows (shape, removal, new window)',
  assert.deepEqual(withEntranceTags(f,new Map([[1,win]]),new Map(),[]).windows,[{id:1,tags:win}]);
  assert.equal(withEntranceTags(w,new Map(),new Map(),[]),w);
 });
+test('copied window nodes attach by facade position without becoming contour vertices',()=>{
+ const at=[.5,0],tags={window:'yes',level:'2'},window={id:-10,tags,at};
+ const result=withEntranceTags(f,new Map([[-10,tags]]),new Map(),[],[window]);
+ assert.deepEqual(result.windows,[window]);assert.deepEqual(result.polygons,f.polygons);
+ assert.equal(withEntranceTags(f,new Map([[-10,tags]]),new Map(),[],[{...window,at:[.5,.1]}]).windows,undefined);
+ assert.equal(withEntranceTags(f,new Map(),new Map(),[],[]).windows,undefined);
+});

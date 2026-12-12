@@ -36,3 +36,19 @@ test('facade entrance stays visible on the map while floor mode uses the door op
  assert.equal(fills[0].material.clippingPlanes,null);
  assert.equal(line.material.clippingPlanes,null);
 });
+test('off-contour copied windows cut facade geometry in map and building modes',async()=>{
+ const THREE=await import('three');
+ const ll=([x,y])=>[37+x/(111320*Math.cos(55*Math.PI/180)),55+y/111320];
+ const f={key:'way/1',id:1,type:'way',version:1,kind:'building',hasParts:false,tags:{building:'yes',height:'12','building:levels':'4'},
+  polygons:[{outer:[[0,0],[10,0],[10,10],[0,10]].map(ll),outerIds:[1,2,3,4],inners:[]}],
+  windows:[{id:-10,at:ll([5,0]),tags:{window:'yes',level:'2','window:width':'2','window:height':'1','window:breast':'1'}}]};
+ for(const focus of [false,true]){
+  const layer=new BuildingsLayer('test');layer.setGraphics({windows:false,edges:true});
+  if(focus)layer.setFocus([f]);else layer.setGroup('tile',[f],[37,55]);
+  const g=layer.groups.get(focus?'@focus':'tile'),item=g.items[0],at=g.toLocal(ll([5,0]));
+  const blocked=z=>{const ray=new THREE.Ray(new THREE.Vector3(at[0],at[1]-1,z),new THREE.Vector3(0,1,0)),p=item.positions;for(let i=0;i<item.wallVertices*3;i+=9){const hit=new THREE.Vector3();if(ray.intersectTriangle(new THREE.Vector3().fromArray(p,i),new THREE.Vector3().fromArray(p,i+3),new THREE.Vector3().fromArray(p,i+6),false,hit)&&Math.abs(hit.y-at[1])<.05)return true;}return false;};
+  assert.equal(blocked(7.5),false,`aperture cut, focus=${focus}`);
+  assert.equal(blocked(6.5),true,'wall below sill stays solid');assert.equal(blocked(8.5),true,'lintel stays solid');
+  if(focus){const place=g.entrances.find(e=>e.id===-10);assert.ok(place?.window,'copied window remains selectable in building mode');}
+ }
+});

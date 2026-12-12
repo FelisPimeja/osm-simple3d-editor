@@ -1145,6 +1145,7 @@ function createdShapes(): Feature3D[] {
 
 /** Теги узлов в сессии (id → теги): входы контуров — по ним, а не по загруженным (см. withEntranceEdits). */
 const sessionNodeTags = new Map<number, Record<string, string>>();
+let sessionWindowsCache: {id:number;tags:Record<string,string>;at:LonLat}[]|undefined;
 /** Входы загруженных данных (id узла → теги): у правленого пути в сессии своих входов нет. */
 let dataEntrances = new Map<number, Record<string, string>>();
 
@@ -1187,6 +1188,7 @@ function syncFocusPassages() {
 
 /** Узлы с правками: теги из сессии (нет в сессии — убрать). */
 function syncSessionNodes(keys: string[]) {
+  sessionWindowsCache=undefined;
   for (const k of keys) {
     if (!k.startsWith('node/')) continue;
     const t = session.get(k)?.tags;
@@ -1205,7 +1207,12 @@ function withEntranceEdits(f: Feature3D): Feature3D {
   const cached = overpass.cachedFeature(f.key)?.entrances;
   const own = f.entrances ?? cached;
   const wall = (cached ?? []).filter((e) => e.at && !own?.some((o) => o.id === e.id));
-  return withEntranceTags(f, sessionNodeTags, dataEntrances, wall.length ? [...own ?? [], ...wall] : own);
+  const windows=sessionWindowsCache??= [...sessionNodeTags].flatMap(([id,tags])=>{
+    if(!isWallWindow(tags))return [];
+    const at=session.get(`node/${id}`)?.polygons?.[0]?.outer[0];
+    return at?[{id,tags,at}]:[];
+  });
+  return withEntranceTags(f, sessionNodeTags, dataEntrances, wall.length ? [...own ?? [], ...wall] : own,windows);
 }
 overpass.setExtras(createdShapes);
 setNodeExists((id) => !!session.get(`node/${id}`));
@@ -5993,7 +6000,7 @@ function createLevelWallBand(t: OffsetTarget, shape: [number, number][][][]): st
   const made = band.map((p) => indoorCreateEdits({ outer: toLL(p[0]), inners: p.slice(1).map(toLL) }, { indoor: 'wall', level: String(shownLevel!.n) }, nodeFor, edits))
     .filter((m): m is IndoorFeature => !!m);
   if (!made.length) return tr('Буфер вырожден: у него нет площади.');
-  session.editMany(edits);
+  session.editMany(normalizeSolidDoorEdits(edits));
   for (const m of made) { indoorCreated.set(m.key, m); indoorEdited.add(m.key); }
   indoorEditRev++;
   renderLevels();
@@ -9865,11 +9872,17 @@ function syncEntranceEdits(keys: string[]) {
   const nodes = keys.filter((k) => k.startsWith('node/'));
   if (!nodes.length) return;
   syncSessionNodes(nodes);
-  if (!focus) return;
+  if (!focus) {
+    const ids=new Set(nodes.map(k=>Number(k.slice(5))));
+    const hosts=liveFeatures().filter(f=>withEntranceEdits(f).windows?.some(w=>ids.has(w.id))||f.windows?.some(w=>ids.has(w.id))).map(f=>f.key);
+    if(hosts.length)overpass.rerenderFeatures(hosts);
+    return;
+  }
   // Объекты с этими узлами — заново (вход мог появиться или исчезнуть)
   const ids = new Set(nodes.map((k) => Number(k.slice(5))));
   for (const f of groupFeatures(focus)) {
-    if (f.polygons.some((p) => [...(p.outerIds ?? []), ...(p.innerIds ?? []).flat()].some((id) => ids.has(id)))) previewFocus(f);
+    if (f.polygons.some((p) => [...(p.outerIds ?? []), ...(p.innerIds ?? []).flat()].some((id) => ids.has(id)))
+      || withEntranceEdits(f).windows?.some(w=>ids.has(w.id))) previewFocus(f);
   }
   renderOutliner();
   if (selectedEntrances().some((x) => nodes.includes(`node/${x}`))) renderSelected();
@@ -16094,25 +16107,48 @@ function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], 
   };
   let skipped = 0;
   if (mode === 'copies') {
-    // Узлы целевого этажа: вершины его помещений и здания; новые — общие у копий этого шага (дверь встаёт в стену)
-    const byLevel = new Map<number, ReturnType<typeof sharedNodes> & { known: Set<number> }>();
+    // A solid opening includes its unselected connector/jamb ways. Without them
+    // the copied wall retains a floor-to-ceiling gap instead of a window.
+    const selectedKeys = new Set(fs.map(f=>f.key));
+    const local=(p:LonLat)=>overpassLayer.focusToLocal(p)!;
+    // Window gaps are stored in the wall footprint. If the window is omitted,
+    // fill its gap before copying, while retaining cuts for selected windows.
+    const omittedWindowCuts=all.filter(f=>isWindow(f)&&!selectedKeys.has(f.key)).flatMap(window=>{
+      const binding=findSolidDoorBinding(all,window,local);
+      return binding&&binding.walls.every(w=>selectedKeys.has(w.key))?[binding]:[];
+    });
+    const sources = restoreWindowWalls(fs,omittedWindowCuts,local,p=>overpassLayer.focusToLngLat(...p)! as LonLat);
+    const sourceCopies = sources.map(f=>copies[fs.findIndex(source=>source.key===f.key)]);
+    for(const opening of fs.filter(isOpening)){
+      const binding=findSolidDoorBinding(all,opening,p=>overpassLayer.focusToLocal(p)!);
+      if(!binding || !binding.walls.every(w=>selectedKeys.has(w.key)))continue;
+      for(const helper of [binding.connector,...binding.jambLines])if(!selectedKeys.has(helper.key)){
+        selectedKeys.add(helper.key);sources.push(helper);sourceCopies.push(levelCopies(helper,all));
+      }
+    }
+    // Copies need independent nodes: facade nodes can carry a window from the
+    // source floor, and proximity snapping can collapse short wall segments.
+    // Exact coordinates share nodes within this batch, including opening ways.
+    const byLevel = new Map<number, {nodeFor:(p:LonLat)=>{p:LonLat;id:number};known:Set<number>}>();
     const nodesOn = (n: number) => {
       let r = byLevel.get(n);
       if (!r) {
-        const feats = [...groupFeatures(focus!), ...all.filter((g) => !g.point && !g.line && g.levels.includes(n))];
-        const known = new Set(feats.flatMap((g) => g.polygons.flatMap((p) => [...(p.outerIds ?? []), ...(p.innerIds ?? []).flat()])));
-        r = { ...sharedNodes(feats), known };
+        const nodes=new Map<string,{p:LonLat;id:number}>();
+        r = {known:new Set<number>(),nodeFor:p=>{
+          const key=`${p[0]},${p[1]}`;
+          let q=nodes.get(key);if(!q){q={p,id:nextNewId--};nodes.set(key,q);}return q;
+        }};
         byLevel.set(n, r);
       }
       return r;
     };
     // Сначала контуры, потом точки: двери встают на вершины скопированных помещений
-    const order = fs.map((f, i) => i).sort((a, b) => Number(!!fs[a].point) - Number(!!fs[b].point));
+    const order = sources.map((f, i) => i).sort((a, b) => Number(!!sources[a].point) - Number(!!sources[b].point));
     for (const i of order) {
-      const f = fs[i];
+      const f = sources[i];
       for (const [n, want] of checked) {
         if (f.levels.includes(n)) continue;
-        const copy = copies[i].get(n);
+        const copy = sourceCopies[i].get(n);
         if (!want) { if (copy) drop(copy); continue; }
         if (copy) continue;
         const tags: Record<string, string> = { ...f.tags, level: String(n) };
@@ -16145,9 +16181,21 @@ function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], 
           continue;
         }
         if (f.line || !f.polygons.length) { skipped++; continue; }
-        const m = indoorCreateEdits(f.polygons, tags, nodeFor, edits, indoorKey(f.key).startsWith('relation/'));
+        // Preserve the source rings exactly; threading existing facade points here
+        // would insert source-floor windows into the copy again.
+        const result = createIndoorArea(f.polygons,tags,nodeFor,()=>nextNewId--,undefined,indoorKey(f.key).startsWith('relation/'));
+        const m=result?.feature;if(result)edits.push(...result.edits);
         if (m) made.push(m); else skipped++;
       }
+    }
+    // Points copied in a later operation must cut the target wall too. Work
+    // against queued geometry so each opening sees cuts made by earlier ones.
+    for(const opening of made.filter(isOpening)){
+      const queued=normalizeSolidDoorEdits(edits);
+      const projected=projectedOpeningIndoor(all,queued);
+      if(findSolidDoorBinding(projected,opening,local))continue;
+      const cut=solidDoorEdits(opening,opening.point,opening.tags,projected,queued);
+      if(cut)edits.push(...cut);
     }
     // Копии вместо repeat_on
     for (const f of fs) if (f.tags.repeat_on !== undefined) { const key = indoorKey(f.key); trackIndoor(key, f); const t = { ...f.tags }; delete t.repeat_on; edits.push({ key, tags: t }); }
@@ -16575,7 +16623,10 @@ function levelIssue(l: Level): string | undefined {
  * Стены и колонны — как есть.
  */
 function clipFloorToVoids<T extends { kind: string; line?: boolean; polygons: Polygon[] }>(it: T, cover: LonLat[][][]): T {
-  if (it.line || !['room', 'area', 'corridor'].includes(it.kind) || !cover.length) return it;
+  // Multipart walls can touch an atrium in one section while extending around
+  // the entire facade. Only their part under the opening belongs to the lower
+  // floor's solid plan; otherwise white rear faces show through facade windows.
+  if (it.line || !['room', 'area', 'corridor', 'wall', 'column'].includes(it.kind) || !cover.length) return it;
   const close = (r: LonLat[]) => [...r, r[0]] as [number, number][];
   try {
     const out = polygonClipping.intersection(it.polygons.map((p) => [close(p.outer), ...p.inners.map(close)]) as never,
@@ -16777,7 +16828,11 @@ function renderLevelsImpl() {
   }
   // Лифты: пол только на нижней остановке; выше, до верхней (и на этажах без остановки), — шахта: вырез в полу
   const elevators = visibleIndoor.filter((f) => isElevatorRoom(f, visibleIndoor) && f.levels.length);
-  const planOf = (l: Level) => {
+  const planCache = new Map<number,ReturnType<typeof buildPlan>>();
+  const planOf = (l:Level) => {
+    let plan=planCache.get(l.n);if(!plan){plan=buildPlan(l);planCache.set(l.n,plan);}return plan;
+  };
+  const buildPlan = (l: Level) => {
     let fs = visibleIndoor.filter((f) => f.levels.includes(l.n));
     const windows = fs.filter(isWindow);
     const local = (p: LonLat) => overpassLayer.focusToLocal(p)!;
@@ -16797,6 +16852,7 @@ function renderLevelsImpl() {
     });
     return {
       cut: l.ceil,
+      body: levelBody(fs,l.n),
       // Площади эскалаторов и лестниц (indoor=area с тегами лестницы) — пунктирным контуром, без заливки
       outlines: fs.filter(f=>f.escalatorArea||stairsArea(f)).map((f):IndoorItem=>({key:f.key,kind:f.kind,polygons:f.polygons,z:l.floor})),
       // Пути вокзала — линиями по полу (не стены)
@@ -16897,7 +16953,11 @@ function renderLevelsImpl() {
   const boxes = level ? levels.filter((l) => l.n < level.n && (bare || !(level.floor > -0.01 && l.floor < -0.01)))
     .map((l) => ({ bottom: l.floor, top: Math.min(l.ceil, level.floor),
       // Нет контура indoor=level — коробка по помещениям, площадям и коридорам этажа (крыша их объединяет)
-      polygons: levelBody(visibleIndoor, l.n).map((outer) => ({ outer, inners: [] as LonLat[][] }) as Polygon),
+      polygons: planOf(l).body.map((outer) => ({ outer, inners: [] as LonLat[][] }) as Polygon),
+      windows: planOf(l).windows,
+      // Plans below are restricted to atrium openings. Columns outside those
+      // openings still need a silhouette on every occupied storey.
+      columns: planOf(l).items.filter(it=>it.kind==='column'&&!it.cutOnly&&!touchesVoid(it.polygons,!!it.line,voids.filter(v=>v.through.includes(l.n)).flatMap(v=>v.polygon))).flatMap(it=>it.polygons),
       seen: through.includes(l.n), ...(bare ? { topEdges: true } : {}), cover: voids.filter((v) => v.through.includes(l.n)).flatMap((v) => v.polygon) }))
     // Без разметки этажа polygons пусты — коробку строит рендер по сечению оболочки
     .filter((b) => b.top > b.bottom) : [];

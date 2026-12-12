@@ -364,7 +364,7 @@ export interface IndoorLevel {
   /** Подземные этажи (для земли надземного плана): контуры indoor=level и площади лестниц, выходящих наверх. */
   underground?: { z: number; outlines: Polygon[][]; pits: Polygon[][] }[];
   /** Этажи ниже, не видные сквозь проёмы: коробка из контура indoor=level от пола до потолка (пунктир, без скрытых граней). */
-  boxes?: { bottom: number; top: number; polygons: Polygon[]; /** Виден сквозь проёмы (план нарисован). */ seen: boolean; /** Где крыши нет: проёмы текущего этажа над этим этажом. */ cover: LonLat[][][]; /** Рёбра верха пунктиром и под полом этажа: абриса оболочки нет (комплекс без здания). */ topEdges?: boolean }[];
+  boxes?: { bottom: number; top: number; polygons: Polygon[]; windows?: IndoorWindow[]; columns?: Polygon[]; /** Виден сквозь проёмы (план нарисован). */ seen: boolean; /** Где крыши нет: проёмы текущего этажа над этим этажом. */ cover: LonLat[][][]; /** Рёбра верха пунктиром и под полом этажа: абриса оболочки нет (комплекс без здания). */ topEdges?: boolean }[];
   below?: { windows?: IndoorWindow[]; cut: number; items: IndoorItem[]; /** Площади лестниц и эскалаторов этажа. */ outlines?: IndoorItem[]; doors?: LonLat[]; doorCuts?: { at: LonLat; width: number; polygon?: LonLat[] }[]; doorModels?: DoorItem[]; /** Собственные проёмы этого этажа. */ voids?: LonLat[][][] }[];
 }
 
@@ -3411,6 +3411,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const floorZ = ctx?.floor ?? this.level?.floor ?? Infinity;
     const section = ctx ? ctx.section ?? (() => undefined) : (z: number) => this.sectionAt(g, z);
     for (const b of ctx?.boxes ?? this.level?.boxes ?? []) {
+      const windows:LocalWindow[]=(b.windows??[]).map(w=>({key:w.key,at:g.toLocal(w.at),z:w.z+w.size.breast,width:w.size.width,height:w.size.height,tags:w.tags,polygon:w.polygon?.map(g.toLocal),outline:windowOutline(w.tags,w.size.width,w.size.height)}));
       // Объединение контуров (запасной контур — из помещений, они перекрываются): стенки и рёбра — по нему
       const close = (r: LonLat[]) => (r[0][0] === r.at(-1)![0] && r[0][1] === r.at(-1)![1] ? r : [...r, r[0]]) as [number, number][];
       let body: ClipMulti = b.polygons.map((p) => [close(p.outer), ...p.inners.map(close)]) as ClipMulti;
@@ -3429,12 +3430,40 @@ export class BuildingsLayer implements CustomLayerInterface {
         const faces = inflateRing(base, LEVEL_BOX_FACE_OUT), pts = base;
         for (let i = 0; i < base.length; i++) {
           const [x0, y0] = faces[i], [x1, y1] = faces[(i + 1) % faces.length];
-          pos.push(x0, y0, b.bottom, x1, y1, b.bottom, x1, y1, b.top, x0, y0, b.bottom, x1, y1, b.top, x0, y0, b.top);
+          pos.push(...cutIndoorWindows([x0, y0, b.bottom, x1, y1, b.bottom, x1, y1, b.top, x0, y0, b.bottom, x1, y1, b.top, x0, y0, b.top],windows,[x0,y0],[x1,y1]));
+          for(const w of windows){
+            const cut=windowOnWall(w,[x0,y0],[x1,y1]);if(!cut)continue;
+            const dx=x1-x0,dy=y1-y0,len=Math.hypot(dx,dy);if(len<1e-8)continue;
+            const t=((cut.x-x0)*dx+(cut.y-y0)*dy)/(len*len);
+            if(t<0||t>1||cut.z>=b.top||cut.z+cut.height<=b.bottom)continue;
+            windowPane({p:[cut.x,cut.y],t:[dx/len,dy/len],n:[dy/len,-dx/len],z:cut.z,width:cut.width,height:cut.height,outline:cut.outline},[1,1],0,undefined,lines);
+          }
           const [u0, v0] = pts[i], [u1, v1] = pts[(i + 1) % pts.length];
           // Верх под полом текущего этажа — низ его абриса (drawShellOutline): второй пунктир рядом не нужен
           for (const z of b.top >= floorZ - 1e-3 && !b.topEdges ? [b.bottom] : [b.bottom, b.top]) lines.push(u0, v0, z, u1, v1, z);
           if (turnAt(base, i) >= UNDERGROUND_POST_TURN) lines.push(u0, v0, b.bottom, u0, v0, b.top);
         }
+      }
+      // Columns outside the atrium are absent from the solid lower plan,
+      // but their silhouettes must continue across intermediate storeys.
+      for(const column of b.columns??[])for(const ring of [column.outer,...column.inners]){
+        const pts=ring.map(g.toLocal);
+        for(let i=0;i<pts.length;i++){
+          const [ax,ay]=pts[i],[bx,by]=pts[(i+1)%pts.length];
+          for(const z of [b.bottom,b.top])lines.push(ax,ay,z,bx,by,z);
+          lines.push(ax,ay,b.bottom,ax,ay,b.top);
+          pos.push(ax,ay,b.bottom,bx,by,b.bottom,bx,by,b.top,ax,ay,b.bottom,bx,by,b.top,ax,ay,b.top);
+        }
+      }
+      // The box only has an exterior facade. Recover the opening depth from
+      // its binding too: rear contour and the four edges through the wall.
+      // Reveal surfaces write depth only, so they hide rear edges without
+      // introducing white fill into the schematic lower-floor view.
+      for(const w of windows){
+        const p=w.polygon;if(!p||p.length!==4||w.z>=b.top||w.z+w.height<=b.bottom)continue;
+        lines.push(...windowRevealEdges(w));pos.push(...windowReveals(w));
+        const dx=p[1][0]-p[0][0],dy=p[1][1]-p[0][1],len=Math.hypot(dx,dy);if(len<1e-8)continue;
+        windowPane({p:[(p[2][0]+p[3][0])/2,(p[2][1]+p[3][1])/2],t:[dx/len,dy/len],n:[dy/len,-dx/len],z:w.z,width:w.width,height:w.height,outline:w.outline},[1,1],0,undefined,lines);
       }
       // Без перекрытия (комплекс без здания) края проёмов никто не обводит — сплошной линией по верху коробки
       if (b.topEdges) for (const poly of b.cover) for (const r of poly) {
@@ -4980,7 +5009,9 @@ export class BuildingsLayer implements CustomLayerInterface {
       }
     }
     for(const w of planWindows){
-      const reveals=windowReveals(w);walls.push(...reveals);
+      // Lower floors are an outline view: solid white reveals would stand
+      // out against their otherwise hidden facade. Keep their edges only.
+      const reveals=pale?[]:windowReveals(w);walls.push(...reveals);
       const revealEdges=windowRevealEdges(w);
       if(this.graphics.edges)openingEdges.push(...revealEdges);
       if(w.key&&!pale){const lines=this.doorOpeningEdges.get(w.key)??new Map<string,number[]>();lines.set('reveals',revealEdges);this.doorOpeningEdges.set(w.key,lines);}
@@ -7513,6 +7544,11 @@ export class BuildingsLayer implements CustomLayerInterface {
       const wins = new Map(it.feature.windows.filter((w) => isWallWindow(w.tags) && !entrances.has(w.id)).map((w) => [w.id, w.tags]));
       if (!wins.size) continue;
       const h = computeHeights(it.tags);
+      for(const w of it.feature.windows)if(w.at&&!out.has(w.id)&&wins.has(w.id)){
+        const {breast,height,width,z}=placedWindow(w.tags,it.feature);if(z>=h.wallTop-1e-3||z+height<=h.min+1e-3)continue;
+        for(const p of it.feature.polygons){const place=facadeWindowPlace([p.outer,...p.inners].map(r=>r.map(g.toLocal)),g.toLocal(w.at),z);
+          if(place){out.set(w.id,{id:w.id,...place,width,window:{height,outline:windowOutline(w.tags,width,height),floor:z-breast}});break;}}
+      }
       for (const p of it.feature.polygons) {
         const rings = [p.outer, ...p.inners].map((r) => r.map(g.toLocal));
         [p.outerIds, ...(p.innerIds ?? [])].forEach((ids, r) => ids?.forEach((id, i) => {
@@ -10384,6 +10420,19 @@ export function levelGrid(tags: Record<string, string>): { base: number; levelH:
   return { base: 0, levelH: levels > 0 ? h.wallTop / levels : LEVEL_HEIGHT, minLevel: 0 };
 }
 
+/** Placement for a window attached to a facade by position rather than vertex id. */
+export function facadeWindowPlace(rings:Pt[][],at:Pt,z:number):Omit<EntrancePlace,'id'>|undefined{
+ let best:{r:number;i:number;p:Pt;d:number}|undefined;
+ rings.forEach((ring,r)=>ring.forEach((a,i)=>{
+  const b=ring[(i+1)%ring.length],dx=b[0]-a[0],dy=b[1]-a[1],l2=dx*dx+dy*dy;if(l2<1e-12)return;
+  const t=Math.max(0,Math.min(1,((at[0]-a[0])*dx+(at[1]-a[1])*dy)/l2)),p:Pt=[a[0]+t*dx,a[1]+t*dy],d=Math.hypot(p[0]-at[0],p[1]-at[1]);
+  if(d<.15&&(!best||d<best.d))best={r,i,p,d};
+ }));
+ if(!best)return;const {r,i,p}=best;
+ const copy=rings.map(ring=>[...ring]);copy[r].splice(i+1,0,p);
+ return entrancePlace(copy,r,i+1,z);
+}
+
 export function entrancePlace(rings: Pt[][], r: number, i: number, z: number): Omit<EntrancePlace, 'id'> | undefined {
   const ring = rings[r], n = ring.length;
   if (n < 3) return;
@@ -11030,6 +11079,13 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
           }
         }));
       });
+      for(const w of f.windows??[])if(w.at&&isWallWindow(w.tags)){
+        const {height,width,z}=placedWindow(w.tags,f);if(z>=heights.wallTop-1e-3||z+height<=heights.min+1e-3)continue;
+        for(const p of f.polygons){const place=facadeWindowPlace([p.outer,...p.inners].map(r=>r.map(g.toLocal)),g.toLocal(w.at),z);if(!place)continue;
+          const outline=windowOutline(w.tags,width,height),open=w.tags['window:material']==='no';places.push({...place,width,height,outline,open});
+          if(!open)windowPane({...place,width,height,outline},parsePanes(w.tags['window:panes']),-WINDOW_DEPTH,undefined,paneLines);break;
+        }
+      }
       const cut = recessEntrances(tri.walls, places, { width: WINDOW_WIDTH, height: WINDOW_HEIGHT * levelH, min: heights.min, top: heights.wallTop, depth: WINDOW_DEPTH, panes });
       if (cut) tri.walls = cut;
     });

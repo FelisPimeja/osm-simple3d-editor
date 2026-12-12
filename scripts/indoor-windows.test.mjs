@@ -181,3 +181,66 @@ test('facade windows use the actual indoor floor elevation and height for defaul
   assert.ok(Math.abs(defaults.z-(3.5+defaults.breast))<1e-8);
  }finally{setWindowLevels(()=>undefined);}
 });
+
+test('lower floor box draws the window outline at sill/lintel heights and keeps depth coverage around it',async()=>{
+ const THREE=await import('three');
+ const layer=new BuildingsLayer('test'),root=new THREE.Group();
+ const g={toLocal:p=>p,fromLocal:p=>p,silhouetteEye:{value:new THREE.Vector3(5,-10,5)}};
+ const box={bottom:0,top:3,seen:false,cover:[],polygons:[{outer:[[0,0],[10,0],[10,2],[0,2]],inners:[]}],
+  windows:[{key:'node/10',at:[5,0],z:0,tags:{window:'yes'},size:{width:2,height:1,breast:1},polygon:win.polygon}]};
+ layer.drawLevelBoxes(root,g,{boxes:[box],floor:3});
+ const edges=root.getObjectByName('level-box-edges').geometry.attributes.position;
+ const windowVerticals=[];
+ for(let i=0;i<edges.count;i+=2){
+  const a=new THREE.Vector3().fromBufferAttribute(edges,i),b=new THREE.Vector3().fromBufferAttribute(edges,i+1);
+  if(Math.abs(a.x-b.x)<1e-5&&Math.abs(a.x-4)<1e-5&&Math.abs(a.y)<.05&&Math.abs(b.y)<.05&&a.z!==b.z)windowVerticals.push([a.z,b.z].sort());
+ }
+ assert.deepEqual(windowVerticals,[[1,2]],'window jamb stops at the actual sill/lintel');
+ const depthEdges=[];
+ for(let i=0;i<edges.count;i+=2){
+  const a=new THREE.Vector3().fromBufferAttribute(edges,i),b=new THREE.Vector3().fromBufferAttribute(edges,i+1);
+  if(Math.abs(a.x-b.x)<1e-5&&Math.abs(a.y-b.y)>1.9&&Math.abs(a.z-b.z)<1e-5&&[1,2].includes(a.z))depthEdges.push([a.x,a.z]);
+ }
+ assert.deepEqual(depthEdges.sort(),[[4,1],[4,2],[6,1],[6,2]],'four reveal edges connect the outer and inner contours');
+ assert.equal(root.getObjectByName('level-boxes').material.colorWrite,false,'reveal surfaces do not paint white');
+ const face=root.getObjectByName('level-boxes').geometry.attributes.position;
+ const blocked=z=>{
+  const ray=new THREE.Ray(new THREE.Vector3(5,-1,z),new THREE.Vector3(0,1,0));
+  for(let i=0;i<face.count;i+=3){const hit=new THREE.Vector3();if(ray.intersectTriangle(new THREE.Vector3().fromBufferAttribute(face,i),new THREE.Vector3().fromBufferAttribute(face,i+1),new THREE.Vector3().fromBufferAttribute(face,i+2),false,hit)&&hit.y<.1)return true;}return false;
+ };
+ assert.equal(blocked(.5),true,'solid sill occludes geometry behind the lower floor');
+ assert.equal(blocked(1.5),false,'window aperture remains open');
+ assert.equal(blocked(2.5),true,'solid lintel occludes geometry behind the lower floor');
+});
+
+test('lower floor window keeps reveal edges without white reveal faces',async()=>{
+ const THREE=await import('three');
+ const layer=new BuildingsLayer('test');layer.setGraphics({edges:true});
+ layer.setFocus([{key:'way/1',type:'way',id:1,version:1,kind:'part',hasParts:false,tags:{'building:part':'yes',height:'9'},polygons:[{outer:[[-5,-5],[15,-5],[15,8],[-5,8]].map(ll),inners:[]}]}]);
+ const g=[...layer.groups.values()].find(g=>g.focusScene);
+ const items=[{key:'way/2',kind:'wall',z:0,polygons:[{outer:[[0,0],[10,0],[10,2],[0,2]].map(ll),inners:[]}]}];
+ const windows=[{key:'node/10',at:ll([5,0]),tags:{window:'yes'},z:0,size:{width:2,height:1,breast:1},polygon:win.polygon.map(ll)}];
+ const center=layer.focusToLocal(ll([4.1,1]));
+ for(const pale of [false,true]){
+  layer.level={floor:0,cut:3,items,windows};
+  const root=new THREE.Group();layer.drawPlanBody(root,g,items,[],3,pale,undefined,[]);
+  const ray=new THREE.Ray(new THREE.Vector3(center[0],center[1],1.5),new THREE.Vector3(-1,0,0));let reveal=false,lines=0;
+  root.traverse(o=>{
+   if(o.isLineSegments)lines+=o.geometry.attributes.position?.count??0;
+   if(!o.isMesh||o.isLineSegments2||!o.geometry.attributes.position)return;
+   const pos=o.geometry.attributes.position;
+   for(let i=0;i<pos.count;i+=3){const hit=new THREE.Vector3();if(ray.intersectTriangle(new THREE.Vector3().fromBufferAttribute(pos,i),new THREE.Vector3().fromBufferAttribute(pos,i+1),new THREE.Vector3().fromBufferAttribute(pos,i+2),false,hit)&&hit.distanceTo(ray.origin)<.2)reveal=true;}
+  });
+  assert.equal(reveal,!pale,'only the active floor renders solid reveals');assert.ok(lines>0,'outline geometry remains');
+ }
+});
+
+test('lower floor boxes retain columns on every intermediate storey without an atrium plan',async()=>{
+ const THREE=await import('three');const layer=new BuildingsLayer('test'),root=new THREE.Group();
+ const g={toLocal:p=>p,fromLocal:p=>p,silhouetteEye:{value:new THREE.Vector3(5,-10,5)}};
+ const column={outer:[[12,0],[13,0],[13,1],[12,1]],inners:[]};
+ const boxes=[0,1,2].map(n=>({bottom:.5+3*n,top:3.5+3*n,seen:false,cover:[],polygons:[{outer:[[0,0],[10,0],[10,2],[0,2]],inners:[]}],columns:[column]}));
+ layer.drawLevelBoxes(root,g,{boxes,floor:9.5});
+ const p=root.getObjectByName('level-box-edges').geometry.attributes.position;
+ for(const box of boxes){let verticals=0;for(let i=0;i<p.count;i+=2){if(p.getX(i)>=12&&p.getX(i)===p.getX(i+1)&&p.getY(i)===p.getY(i+1)&&Math.abs(p.getZ(i)-box.bottom)<1e-5&&Math.abs(p.getZ(i+1)-box.top)<1e-5)verticals++;}assert.equal(verticals,4,`column at ${box.bottom}–${box.top}`);}
+});

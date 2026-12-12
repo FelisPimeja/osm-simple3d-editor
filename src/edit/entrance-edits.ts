@@ -4,7 +4,7 @@ const entranceOf=(t?:Record<string,string>)=>t?.entrance??(t?.amenity==='parking
 /** Как isWallWindow в osm/model: окно в стене — window=*, кроме no и skylight, и не вход (window=yes на входе — дверь со стеклом). */
 const isWallWindow=(t?:Record<string,string>)=>!!t?.window&&t.window!=='no'&&t.window!=='skylight'&&!entranceOf(t);
 /** Session objects need not carry entrance metadata; retain the loaded node tags. */
-export function withEntranceTags(f:Feature3D, nodeTags:Map<number,Record<string,string>>, data:Map<number,Record<string,string>>, fallback:Entrance[]=f.entrances??[]):Feature3D {
+export function withEntranceTags(f:Feature3D, nodeTags:Map<number,Record<string,string>>, data:Map<number,Record<string,string>>, fallback:Entrance[]=f.entrances??[],extraWindows:Entrance[]=[]):Feature3D {
  const source=new Map(fallback.map(e=>[e.id,e.tags]));
  const out=new Map<number,Record<string,string>>();
  for(const p of f.polygons)for(const id of [...p.outerIds??[],...(p.innerIds??[]).flat()]){
@@ -21,12 +21,18 @@ export function withEntranceTags(f:Feature3D, nodeTags:Map<number,Record<string,
   const tags=nodeTags.get(id)??winSource.get(id);
   if(tags&&isWallWindow(tags))wins.set(id,tags);
  }
+ const located=extraWindows.filter(w=>w.at&&isWallWindow(w.tags)&&!wins.has(w.id)&&f.polygons.some(p=>[p.outer,...p.inners].some(r=>r.some((a,i)=>{
+  const b=r[(i+1)%r.length],at=w.at!,kx=111320*Math.cos(at[1]*Math.PI/180),ky=111320;
+  const ax=(a[0]-at[0])*kx,ay=(a[1]-at[1])*ky,dx=(b[0]-a[0])*kx,dy=(b[1]-a[1])*ky;
+  const t=Math.max(0,Math.min(1,-(ax*dx+ay*dy)/(dx*dx+dy*dy||1)));
+  return Math.hypot(ax+t*dx,ay+t*dy)<.15;
+ }))));
  const wasW=f.windows??[];
- const sameW=wasW.length===wins.size&&wasW.every(e=>wins.get(e.id)===e.tags);
+ const sameW=wasW.length===wins.size+located.length&&wasW.every(e=>wins.get(e.id)===e.tags||located.some(w=>w.id===e.id&&w.tags===e.tags&&w.at===e.at));
  const was=f.entrances??[];
  const sameE=was.length===out.size+wall.length&&was.every(e=>e.at?wall.some(w=>w.id===e.id&&w.tags===e.tags):out.get(e.id)===e.tags);
  if(sameE&&sameW)return f;
  const all=[...[...out].map(([id,tags])=>({id,tags})),...wall];
- const windows=[...wins].map(([id,tags])=>({id,tags}));
+ const windows=[...[...wins].map(([id,tags])=>({id,tags})),...located];
  return {...f,entrances:all.length?all:undefined,windows:windows.length?windows:undefined};
 }

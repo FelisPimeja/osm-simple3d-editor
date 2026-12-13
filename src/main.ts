@@ -10221,7 +10221,14 @@ function commitEntrance(point: [number, number]) {
     edits.push({ key, tags: d.windowTags });
   }
   cancelEntranceDrag();
-  session.editMany([...doorEdits.filter((e) => !edits.some((x) => x.key === e.key)), ...edits]);
+  // Facade detachment removes the opening node from its old ways, including
+  // the solid-wall connector. The recut must win those topology conflicts.
+  const moved = normalizeSolidDoorEdits([...edits, ...doorEdits]);
+  if (d.windowTags) {
+    const node = moved.find(e => e.key === `node/${d.id}`);
+    if (node) { if (node.create) node.create.tags = d.windowTags; else node.tags = d.windowTags; }
+  }
+  session.editMany(moved);
   setStatus(isWindowNode(d.id) ? tr('Окно node/{id} перенесено. Отменить — Ctrl+Z.', { id: d.id }) : tr('Вход node/{id} перенесён. Отменить — Ctrl+Z.', { id: d.id }));
 }
 
@@ -10737,7 +10744,8 @@ function commitMove(keys: string[], offset: THREE.Vector3, glue: boolean) {
       }
       const indoorPart = normalizeSolidDoorEdits(syncDoorwayRooms(edits));
       for (const e of indoorPart) indoorEdited.add(e.key);
-      session.editMany([...indoorPart.filter((e) => !outline.some((x) => x.key === e.key)), ...outline]);
+      // The facade move also rewrites the connector; preserve the recut topology.
+      session.editMany(normalizeSolidDoorEdits([...outline, ...indoorPart]));
       if (!doors.length) setStatus(tr('Перемещено объектов: {n} на {d} м.', { n: pois.length, d: offset.length().toFixed(2) }));
     } catch(err) { setStatus((err as Error).message,true); }
     return;

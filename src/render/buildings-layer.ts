@@ -1,5 +1,5 @@
 import { wallHighlightOffsets } from './wall-highlight';
-import { cutIndoorWindows, windowOnWall, windowReveals, windowRevealEdges, type IndoorWindow, type LocalWindow } from './indoor-windows';
+import { cutIndoorWindows, windowOnWall, windowReveals, windowRevealEdges, windowRearEdges, type IndoorWindow, type LocalWindow } from './indoor-windows';
 import { roofOnlyPart } from '../osm/inherit';
 import { wireframeEdges } from './wireframe-edges';
 import { openRoofOutline } from './open-roof';
@@ -4311,6 +4311,9 @@ export class BuildingsLayer implements CustomLayerInterface {
         }
       }
       for (const w of planWindows) {
+        // Solid openings own their two contour planes. Nearby room faces may
+        // be angled or offset and must not generate another projected frame.
+        if(w.polygon?.length===4)continue;
         const cut = windowOnWall(w,[ax,ay],[bx,by]); if (!cut || ('overlay' in cut && cut.overlay)) continue;
         const dx=bx-ax,dy=by-ay,len=Math.hypot(dx,dy); if(len<1e-8)continue;
         const t=((cut.x-ax)*dx+(cut.y-ay)*dy)/(len*len),half=cut.width/2/len;
@@ -5028,9 +5031,40 @@ export class BuildingsLayer implements CustomLayerInterface {
       // out against their otherwise hidden facade. Keep their edges only.
       const reveals=pale?[]:windowReveals(w);walls.push(...reveals);
       const revealEdges=windowRevealEdges(w);
-      if(this.graphics.edges)openingEdges.push(...revealEdges);
+      const rearEdges=windowRearEdges(w);
+      const frontWindow=w.polygon?.length===4?{...w,polygon:[w.polygon[2],w.polygon[3],w.polygon[0],w.polygon[1]]}:w;
+      const frontEdges=w.polygon?.length===4?windowRearEdges(frontWindow):[];
+      if(this.graphics.edges)openingEdges.push(...revealEdges,...rearEdges,...frontEdges);
+      if(w.key&&!pale&&frontEdges.length){
+        const outlines=this.doorOpeningEdges.get(w.key)??new Map<string,number[]>();
+        outlines.set('front',frontEdges);outlines.set('rear',rearEdges);this.doorOpeningEdges.set(w.key,outlines);
+      }
+      for(const [contourWindow,contourEdges] of [[w,rearEdges],[frontWindow,frontEdges]] as const){
+      if(this.graphics.edges&&this.map&&!pale&&w.polygon?.length===4&&rearEdges.length){
+        const p=contourWindow.polygon!,x=(p[2][0]+p[3][0])/2,y=(p[2][1]+p[3][1])/2;
+        const signature=`${w.key}:${x.toFixed(4)},${y.toFixed(4)}`;
+        if(!windowFaces.has(signature)){
+          windowFaces.add(signature);
+          const geometry=new LineSegmentsGeometry();geometry.setPositions(contourEdges);
+          const canvas=this.map.getCanvas(),dpr=canvas.width/Math.max(1,canvas.clientWidth);
+          const material=new LineMaterial({color:0x000000,linewidth:2*dpr,depthWrite:false});material.resolution.set(canvas.width,canvas.height);
+          const stroke=new LineSegments2(geometry,material);stroke.name='indoor-window-contour';stroke.frustumCulled=false;stroke.renderOrder=999;
+          const center=new THREE.Vector2(...p[0]).add(new THREE.Vector2(...p[1])).add(new THREE.Vector2(...p[2])).add(new THREE.Vector2(...p[3])).multiplyScalar(.25);
+          const normal=new THREE.Vector2(x-center.x,y-center.y).normalize();
+          stroke.userData.windowFace={center,normal};stroke.position.set(normal.x*(HIGHLIGHT_LIFT+.001),normal.y*(HIGHLIGHT_LIFT+.001),0);
+          this.windowContours.add(stroke);root.add(stroke);
+        }
+      }
+      }
       if(w.key&&!pale){const lines=this.doorOpeningEdges.get(w.key)??new Map<string,number[]>();lines.set('reveals',revealEdges);this.doorOpeningEdges.set(w.key,lines);}
-      if(w.key&&!pale){const faces=this.windowPickSurfaces.get(w.key)??[];faces.push(...reveals);this.windowPickSurfaces.set(w.key,faces);}
+      if(w.key&&!pale){
+        const faces=this.windowPickSurfaces.get(w.key)??[];faces.push(...reveals);
+        if(w.polygon?.length===4){
+          const p=w.polygon,dx=p[1][0]-p[0][0],dy=p[1][1]-p[0][1],len=Math.hypot(dx,dy);
+          if(len>1e-8)windowPane({p:[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2],t:[dx/len,dy/len],n:[dy/len,-dx/len],z:w.z,width:w.width,height:w.height,outline:w.outline},[1,1],0,faces,[]);
+        }
+        this.windowPickSurfaces.set(w.key,faces);
+      }
       for(let i=0;i<reveals.length/3;i++)wallCols.push(WHITE_WALL.r,WHITE_WALL.g,WHITE_WALL.b);
     }
     if (glassPanels.length) {

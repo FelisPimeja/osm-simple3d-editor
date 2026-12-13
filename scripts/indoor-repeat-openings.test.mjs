@@ -84,3 +84,22 @@ test('copying windows after a solid wall cuts each opening into the queued targe
   assert.ok(!edits.some(e=>windows.some(w=>w.key===e.key)),'source windows remain untouched');
  }finally{await vite.close();}
 });
+
+test('Separate copies materializes repeat_on doors before clearing the source tag',()=>{
+ const door={key:'node/14367496780',kind:'poi',point:[37,55],polygons:[],levels:[0,1,2,3,4],tags:{indoor:'door',door:'yes',level:'0',repeat_on:'1;2;3;4'}};
+ let edits;
+ const ctx={focus:{},shownLevel:{n:4},buildingIndoor:()=>[door],indoorKey:k=>k,parseLevels:s=>(s??'').split(';').filter(Boolean).map(Number),
+  isWindow:()=>false,isOpening:f=>!!f.tags.door,findSolidDoorBinding:()=>undefined,restoreWindowWalls:fs=>fs,
+  normalizeSolidDoorEdits:e=>e,projectedOpeningIndoor:()=>[],solidDoorEdits:()=>undefined,
+  overpassLayer:{focusToLocal:p=>p,focusToLngLat:(x,y)=>[x,y]},nextNewId:-100,
+  session:{get:()=>undefined,editMany:e=>{edits=e}},indoorCreated:new Map(),indoorEdited:new Set(),indoorEditRev:0,
+  trackIndoor:()=>{},renderLevels:()=>{},selectIndoorMany:()=>{},buildingIndoorFor:()=>door,setStatus:()=>{},tr:s=>s,
+  fs:[door],copies:[new Map()],checked:new Map([[0,true],[1,true],[2,true],[3,true],[4,true]])};
+ runInNewContext(code+"\napplyRepeat(fs,copies,checked,'copies');",ctx);
+ const created=edits.filter(e=>e.create);
+ assert.deepEqual(Array.from(created,e=>e.create.tags.level),['1','2','3','4']);
+ assert.equal(new Set(created.map(e=>e.key)).size,4);
+ assert.ok(created.every(e=>!('repeat_on' in e.create.tags)&&e.create.tags.door==='yes'));
+ assert.equal(edits.find(e=>e.key===door.key).tags.level,'0');
+ assert.equal(edits.find(e=>e.key===door.key).tags.repeat_on,undefined);
+});

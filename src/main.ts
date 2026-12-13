@@ -13929,7 +13929,9 @@ async function deleteIndoorWalls() {
         if (!ids || ids.length !== ring.length) throw stale(f.key);
         ids.forEach((id, i) => {
           const node = nodes.get(id), at = movedFrom.get(id) ?? ring[i];
-          if (existing && id > 0 && (!node || Math.abs(node.lon - at[0]) > 1e-8 || Math.abs(node.lat - at[1]) > 1e-8)) throw stale(f.key);
+          // OSM stores coordinates at 1e-7 degrees. Uploaded insertions can retain
+          // their unrounded coordinates in the local geometry/cache.
+          if (existing && id > 0 && (!node || Math.round(node.lon * 1e7) !== Math.round(at[0] * 1e7) || Math.round(node.lat * 1e7) !== Math.round(at[1] * 1e7))) throw stale(f.key);
           nodeKeys.set(coordKey(ring[i]), id);
         });
       }
@@ -16169,7 +16171,10 @@ function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], 
     for (const i of order) {
       const f = sources[i];
       for (const [n, want] of checked) {
-        if (f.levels.includes(n)) continue;
+        // f.levels includes virtual repeat_on instances. Only the original
+        // level already has a physical object when converting to copies.
+        const ownLevels = parseLevels(f.tags.level);
+        if ((ownLevels.length ? ownLevels : [0]).includes(n)) continue;
         const copy = sourceCopies[i].get(n);
         if (!want) { if (copy) drop(copy); continue; }
         if (copy) continue;

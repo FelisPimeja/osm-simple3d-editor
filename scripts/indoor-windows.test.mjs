@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 import { createServer } from 'vite';
-let vite, cutIndoorWindows, windowReveals, windowRevealEdges, BuildingsLayer, parseBuildings, cutSolidWall, findSolidDoorBinding, restoreSolidDoor;
+let vite, cutIndoorWindows, windowReveals, windowRevealEdges, windowRearEdges, BuildingsLayer, parseBuildings, cutSolidWall, findSolidDoorBinding, restoreSolidDoor;
 before(async()=>{
  globalThis.window={};
  vite=await createServer({configFile:false,server:{middlewareMode:true,ws:false,watch:null},appType:'custom'});
- ({cutIndoorWindows,windowReveals,windowRevealEdges}=await vite.ssrLoadModule('/src/render/indoor-windows.ts'));
+ ({cutIndoorWindows,windowReveals,windowRevealEdges,windowRearEdges}=await vite.ssrLoadModule('/src/render/indoor-windows.ts'));
  ({BuildingsLayer}=await vite.ssrLoadModule('/src/render/buildings-layer.ts'));
  ({parseBuildings}=await vite.ssrLoadModule('/src/osm/model.ts'));
  ({cutSolidWall,findSolidDoorBinding,restoreSolidDoor}=await vite.ssrLoadModule('/src/edit/solid-wall-doors.ts'));
@@ -243,4 +243,11 @@ test('lower floor boxes retain columns on every intermediate storey without an a
  layer.drawLevelBoxes(root,g,{boxes,floor:9.5});
  const p=root.getObjectByName('level-box-edges').geometry.attributes.position;
  for(const box of boxes){let verticals=0;for(let i=0;i<p.count;i+=2){if(p.getX(i)>=12&&p.getX(i)===p.getX(i+1)&&p.getY(i)===p.getY(i+1)&&Math.abs(p.getZ(i)-box.bottom)<1e-5&&Math.abs(p.getZ(i+1)-box.top)<1e-5)verticals++;}assert.equal(verticals,4,`column at ${box.bottom}–${box.top}`);}
+});
+
+test('rear window aperture edges do not depend on room wall segmentation',()=>{
+ const w={at:[0,0],z:1,width:2,height:1,polygon:[[-1,0],[1,0],[1,.4],[-1,.4]]};
+ const edges=windowRearEdges(w);assert.equal(edges.length,24);
+ for(let i=1;i<edges.length;i+=3)assert.equal(edges[i],.4);
+ assert.equal(windowRearEdges({...w,polygon:undefined}).length,0);
 });

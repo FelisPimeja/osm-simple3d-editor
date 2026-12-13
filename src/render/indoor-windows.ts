@@ -65,3 +65,13 @@ export function windowRevealEdges(w: LocalWindow): number[] {
   const front:Pt=[(p[0][0]+p[1][0])/2,(p[0][1]+p[1][1])/2],back:Pt=[(p[2][0]+p[3][0])/2,(p[2][1]+p[3][1])/2];
   return contour.flatMap(([x,z])=>[front[0]+dx/len*x,front[1]+dy/len*x,w.z+z,back[0]+dx/len*x,back[1]+dy/len*x,w.z+z]);
 }
+
+/** Rear aperture contour remains valid even when the room perimeter is offset or segmented. */
+export function windowRearEdges(w: LocalWindow): number[] {
+  const p=w.polygon;if(!p||p.length<4)return [];
+  const dx=p[2][0]-p[3][0],dy=p[2][1]-p[3][1],len=Math.hypot(dx,dy);if(!len)return [];
+  const center:Pt=[(p[2][0]+p[3][0])/2,(p[2][1]+p[3][1])/2];
+  const contour=w.outline??[[-w.width/2,0],[w.width/2,0],[w.width/2,w.height],[-w.width/2,w.height]];
+  const at=([x,z]:Pt)=>[center[0]+dx/len*x,center[1]+dy/len*x,w.z+z];
+  return contour.flatMap((q,i)=>[...at(q),...at(contour[(i+1)%contour.length])]);
+}

@@ -49,6 +49,7 @@ import { shadeInWorker, shadeWorkerAvailable } from './shade-worker-client';
 import { orientedFrame, type LocalFrame } from './oriented-box';
 import { setTreesMonochrome, setTreesSeasonal, type TreeGroup } from './trees';
 import { UnderlayMeshes } from './underlay-meshes';
+import { rasterFloorMaterial } from './raster-floor';
 import { edgeIntersections } from './edge-intersections';
 
 const DEFAULT_WALL = '#ffffff';
@@ -2664,6 +2665,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       this.indoorSelObj.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line || o instanceof LineSegments2) o.geometry.dispose();
         if (o instanceof LineSegments2 || (o instanceof THREE.Line && o.material instanceof THREE.LineDashedMaterial)) (o.material as THREE.Material).dispose();
+        if (o instanceof THREE.Mesh && o.userData.rasterFloor) (o.material as THREE.Material).dispose();
       });
       this.indoorSelObj = undefined;
     }
@@ -2842,7 +2844,10 @@ export class BuildingsLayer implements CustomLayerInterface {
       const v2 = (r: LonLat[]) => r.map((c) => new THREE.Vector2(...g.toLocal(c)));
       const shape = new THREE.Shape(v2(p.outer));
       for (const h of p.inners) shape.holes.push(new THREE.Path(v2(h)));
-      const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape), INDOOR_SELECT_MATERIAL);
+      const tint = this.level && ['level', 'area', 'room', 'corridor'].includes(it.kind)
+        ? rasterFloorMaterial(INDOOR_SELECT_MATERIAL, () => this.underlays.floorImages(g.model, z), true) : undefined;
+      const fill = new THREE.Mesh(new THREE.ShapeGeometry(shape), tint?.material ?? INDOOR_SELECT_MATERIAL);
+      if (tint) { fill.onBeforeRender = tint.update; fill.userData.rasterFloor = true; }
       fill.position.z = z;
       // Заливка не пишет глубину для контура, поэтому рисуем её после обычного пола.
       fill.renderOrder = 997;
@@ -2920,6 +2925,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const toggled = !this.level !== !level;
     if (this.level?.floor !== level?.floor) this.snaps = undefined;
     this.level = level;
+    this.underlays.setFloor(level?.floor);
     this.indoorSnaps = undefined;
     const focus = this.groups.get(FOCUS_GROUP);
     // Вход в этажи и выход — оболочка здания вместо частей и обратно
@@ -3083,6 +3089,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const o of [...[...this.palePlans.values()].map((p) => p.group), ...[...this.paleLedges.values()].flatMap((l) => l.meshes)]) o.parent?.remove(o);
       this.indoorObj.traverse((o) => {
         if (o instanceof THREE.Mesh || o instanceof THREE.Line || o instanceof Line2) o.geometry.dispose();
+        if (o instanceof THREE.Mesh && o.userData.rasterFloor) (o.material as THREE.Material).dispose();
         if (o.name === 'indoor-steps-outline' && o instanceof THREE.Line) (o.material as THREE.Material).dispose();
         if (o instanceof LineSegments2 && o.material !== ESCALATOR_HANDRAIL && o.material !== ESCALATOR_PALE_HANDRAIL && o.material !== ESCALATOR_SELECTED_HANDRAIL && o.material !== STAIRS_RAIL && o.material !== STAIRS_PALE_RAIL) o.material.dispose();
       });
@@ -3129,7 +3136,9 @@ export class BuildingsLayer implements CustomLayerInterface {
         geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
         if (col) geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
         geo.computeVertexNormals();
-        const mesh = new THREE.Mesh(geo, mat);
+        const tint = col ? rasterFloorMaterial(mat, () => this.underlays.floorImages(g.model, this.level?.floor ?? NaN)) : undefined;
+        const mesh = new THREE.Mesh(geo, tint?.material ?? mat);
+        if (tint) { mesh.onBeforeRender = tint.update; mesh.userData.rasterFloor = true; }
         mesh.frustumCulled = false;
         root.add(mesh);
       }
@@ -3242,7 +3251,10 @@ export class BuildingsLayer implements CustomLayerInterface {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
         geo.computeVertexNormals();
-        const mesh = new THREE.Mesh(geo, INDOOR_SLAB_MATERIAL);
+        const tint = rasterFloorMaterial(INDOOR_SLAB_MATERIAL, () => this.underlays.floorImages(g.model, this.level?.floor ?? NaN));
+        const mesh = new THREE.Mesh(geo, tint.material);
+        mesh.onBeforeRender = tint.update;
+        mesh.userData.rasterFloor = true;
         mesh.frustumCulled = false;
         root.add(mesh);
       }
@@ -4036,7 +4048,10 @@ export class BuildingsLayer implements CustomLayerInterface {
         geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
         if (col) geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
         geo.computeVertexNormals();
-        const mesh = new THREE.Mesh(geo, mat);
+        const tint = col && !pale && this.level
+          ? rasterFloorMaterial(mat, () => this.underlays.floorImages(g.model, this.level?.floor ?? NaN)) : undefined;
+        const mesh = new THREE.Mesh(geo, tint?.material ?? mat);
+        if (tint) { mesh.onBeforeRender = tint.update; mesh.userData.rasterFloor = true; }
         mesh.frustumCulled = false;
         root.add(mesh);
       }
@@ -4442,7 +4457,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       const len = Math.hypot(bx - ax, by - ay);
       /** Проём: доли стены, верх (высота двери) и стеклянное ли полотно. */
       const gaps: [number, number, number, boolean][] = [];
-      const namedGaps: { key?: string; lo: number; hi: number; lintel: number }[] = [];
+      const namedGaps: { key?: string; lo: number; hi: number; lintel: number; jambLo: boolean; jambHi: boolean }[] = [];
       if (len > 1e-6) {
         const dx = (bx - ax) / len, dy = (by - ay) / len;
         for (const door of doorsNear(ax, ay, bx, by)) {
@@ -4459,7 +4474,7 @@ export class BuildingsLayer implements CustomLayerInterface {
           const lo = Math.max(0, t - halfWidth) / len, hi = Math.min(len, t + halfWidth) / len;
           const dz = 'height' in door && door.height ? door.height : DOOR_HEIGHT;
           gaps.push([lo, hi, z0 + dz, 'glass' in door && !!door.glass]);
-          if (door.outline) namedGaps.push({ key: door.key, lo, hi, lintel: z0 + dz });
+          if (door.outline) namedGaps.push({ key: door.key, lo, hi, lintel: z0 + dz, jambLo: t - halfWidth >= -1e-6, jambHi: t + halfWidth <= len + 1e-6 });
         }
       }
       // The notch is open through the entire cut height. Only its front connector
@@ -4530,8 +4545,8 @@ export class BuildingsLayer implements CustomLayerInterface {
           const a=at(lo),b=at(hi),za=Math.min(lintel,z1(lo)),zb=Math.min(lintel,z1(hi));
           // Rear cut helpers must not create bold jambs on adjacent solid faces.
           // Only a real door in a linear wall owns the vertical opening outline.
-          if(linearCutTop&&lo>1e-6&&za>z0&&namedGaps.some(g=>Math.abs(g.lo-lo)<1e-6))cutTopLines.push(...a,z0,...a,za);
-          if(linearCutTop&&hi<1-1e-6&&zb>z0&&namedGaps.some(g=>Math.abs(g.hi-hi)<1e-6))cutTopLines.push(...b,z0,...b,zb);
+          if(linearCutTop&&za>z0&&namedGaps.some(g=>g.jambLo&&Math.abs(g.lo-lo)<1e-6))cutTopLines.push(...a,z0,...a,za);
+          if(linearCutTop&&zb>z0&&namedGaps.some(g=>g.jambHi&&Math.abs(g.hi-hi)<1e-6))cutTopLines.push(...b,z0,...b,zb);
           if(z1(lo)>lintel+0.01&&z1(hi)>lintel+0.01)cutTopLines.push(...a,lintel,...b,lintel);
         }
         [lo, hi, lintel] = [g0, g1, gl];
@@ -7573,7 +7588,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     g.entrances = [];
     g.entranceTags = tags;
     // Окна по тегам (ниши рисует сам объём) — в режиме здания выбираются и правятся как входы
-    const windowPlaces = g.focusScene && (windowsEnabled || g.items.some(it=>it.feature.windows?.some(w=>w.id<0))) ? this.windowPlaces(g, tags) : [];
+    const windowPlaces = g.focusScene && (windowsEnabled || g.items.some(it=>it.feature.windows?.some(w=>w.id<0||!!w.at))) ? this.windowPlaces(g, tags) : [];
     if (!tags.size && !windowPlaces.length) return;
     // Режим здания: вход со скрытого объекта (контур скрыт по умолчанию; глазик, изоляция) — только на стене
     // видимого, иначе при изоляции части висели бы входы чужих стен. На карте скрыт голый контур — его входы нужны
@@ -11057,7 +11072,7 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
     });
   }
   const genPanes = panes.length, genLines = paneLines.length;
-  if ((windowsEnabled || f.windows?.some(w=>w.id<0)) && winHere && !shell && !roofOnly && !flat && !tri.pending && f.windows?.length) {
+  if ((windowsEnabled || f.windows?.some(w=>w.id<0||!!w.at)) && winHere && !shell && !roofOnly && !flat && !tri.pending && f.windows?.length) {
     timed('здание: ниши окон', () => {
       // Фильтр и здесь: в кеше тайлов признаки, собранные до правил (window=yes на входе — дверь со стеклом)
       const wins = new Map(f.windows!.filter((w) => isWallWindow(w.tags)).map((w) => [w.id, w.tags]));

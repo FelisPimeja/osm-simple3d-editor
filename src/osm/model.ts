@@ -22,7 +22,7 @@ export interface Feature3D {
   ways?: MemberWay[];
   /** Узлы контура с entrance=* (вход на фасаде): id и теги узла. */
   entrances?: Entrance[];
-  /** Узлы контура с window=* (кроме no и skylight): id и теги узла. */
+  /** Окна контура или лежащие на фасаде отдельные узлы с координатами at. */
   windows?: Entrance[];
 }
 
@@ -606,7 +606,7 @@ export function facadeEntranceOf(t?: Record<string, string>): string | undefined
  */
 function attachWallEntrances(features: Feature3D[], nodes: Map<number, OsmNode>) {
   const used = new Set(features.flatMap((f) => (f.entrances ?? []).map((e) => e.id)));
-  const loose = [...nodes.values()].filter((n) => facadeEntranceOf(n.tags) && !used.has(n.id));
+  const loose = [...nodes.values()].filter((n) => isWallWindow(n.tags) || (facadeEntranceOf(n.tags) && !used.has(n.id)));
   if (!loose.length) return;
   const pad = 2e-6;
   const boxes = features.map((f) => {
@@ -617,15 +617,17 @@ function attachWallEntrances(features: Feature3D[], nodes: Map<number, OsmNode>)
   for (const n of loose) {
     const kx = Math.cos(n.lat * Math.PI / 180) * 111320, ky = 111320;
     for (const [fi, f] of features.entries()) {
+      const window = isWallWindow(n.tags);
+      if (window && f.windows?.some(w => w.id === n.id)) continue;
       const bx = boxes[fi];
       if (n.lon < bx[0] || n.lon > bx[2] || n.lat < bx[1] || n.lat > bx[3]) continue;
       const on = f.polygons.some((p) => [p.outer, ...p.inners].some((r) => r.some((a, i) => {
         const b = r[(i + 1) % r.length];
         const ex = (b[0] - a[0]) * kx, ey = (b[1] - a[1]) * ky, px = (n.lon - a[0]) * kx, py = (n.lat - a[1]) * ky, l2 = ex * ex + ey * ey;
         const t = l2 ? Math.max(0, Math.min(1, (px * ex + py * ey) / l2)) : 0;
-        return Math.hypot(px - ex * t, py - ey * t) <= WALL_ENTRANCE_TOL;
+        return Math.hypot(px - ex * t, py - ey * t) <= (window ? .15 : WALL_ENTRANCE_TOL);
       })));
-      if (on) (f.entrances ??= []).push({ id: n.id, tags: n.tags!, at: [n.lon, n.lat] });
+      if (on) (window ? (f.windows ??= []) : (f.entrances ??= [])).push({ id: n.id, tags: n.tags!, at: [n.lon, n.lat] });
     }
   }
 }

@@ -21,7 +21,9 @@ export function withEntranceTags(f:Feature3D, nodeTags:Map<number,Record<string,
   const tags=nodeTags.get(id)??winSource.get(id);
   if(tags&&isWallWindow(tags))wins.set(id,tags);
  }
- const located=extraWindows.filter(w=>w.at&&isWallWindow(w.tags)&&!wins.has(w.id)&&f.polygons.some(p=>[p.outer,...p.inners].some(r=>r.some((a,i)=>{
+ const candidates=new Map((f.windows??[]).filter(w=>w.at).map(w=>[w.id,{...w,tags:nodeTags.get(w.id)??w.tags}]));
+ for(const w of extraWindows)candidates.set(w.id,w);
+ const located=[...candidates.values()].filter(w=>w.at&&isWallWindow(w.tags)&&!wins.has(w.id)&&f.polygons.some(p=>[p.outer,...p.inners].some(r=>r.some((a,i)=>{
   const b=r[(i+1)%r.length],at=w.at!,kx=111320*Math.cos(at[1]*Math.PI/180),ky=111320;
   const ax=(a[0]-at[0])*kx,ay=(a[1]-at[1])*ky,dx=(b[0]-a[0])*kx,dy=(b[1]-a[1])*ky;
   const t=Math.max(0,Math.min(1,-(ax*dx+ay*dy)/(dx*dx+dy*dy||1)));

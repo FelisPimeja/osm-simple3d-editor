@@ -25,3 +25,11 @@ test('copied window nodes attach by facade position without becoming contour ver
  assert.equal(withEntranceTags(f,new Map([[-10,tags]]),new Map(),[],[{...window,at:[.5,.1]}]).windows,undefined);
  assert.equal(withEntranceTags(f,new Map(),new Map(),[],[]).windows,undefined);
 });
+
+test('loaded off-contour windows survive unrelated edits and accept tag removal',()=>{
+ const tags={window:'yes',level:'2'},window={id:100,tags,at:[.5,0]},loaded={...f,windows:[window]};
+ assert.equal(withEntranceTags(loaded,new Map([[88,{name:'other'}]]),new Map()),loaded);
+ const changed={...tags,'window:width':'2'};
+ assert.equal(withEntranceTags(loaded,new Map([[100,changed]]),new Map()).windows[0].tags,changed);
+ assert.equal(withEntranceTags(loaded,new Map([[100,{}]]),new Map()).windows,undefined);
+});

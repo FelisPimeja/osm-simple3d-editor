@@ -1212,7 +1212,9 @@ function withEntranceEdits(f: Feature3D): Feature3D {
     const at=session.get(`node/${id}`)?.polygons?.[0]?.outer[0];
     return at?[{id,tags,at}]:[];
   });
-  return withEntranceTags(f, sessionNodeTags, dataEntrances, wall.length ? [...own ?? [], ...wall] : own,windows);
+  const loadedWindows=f.windows??overpass.cachedFeature(f.key)?.windows;
+  const source=loadedWindows&&!f.windows?{...f,windows:loadedWindows}:f;
+  return withEntranceTags(source, sessionNodeTags, dataEntrances, wall.length ? [...own ?? [], ...wall] : own,windows);
 }
 overpass.setExtras(createdShapes);
 setNodeExists((id) => !!session.get(`node/${id}`));
@@ -5970,7 +5972,12 @@ function levelOffsetTarget(point: [number, number], back: boolean): OffsetTarget
   let polys: P[] = [];
   if (!back) {
     const local = (r: LonLat[]) => r.map((c) => overpassLayer.focusToLocal(c)!);
-    polys = (levelSection(shownLevel) ?? []).map((p) => ({ key: focus!.key, outer: local(p[0]), inners: p.slice(1).map(local) }));
+    // An explicit indoor selection takes precedence over the floor outline.
+    // Keep that scope even outside its footprint, rather than silently switching floors.
+    const selected = indoorSelection.filter(f => !f.point && !f.line);
+    polys = selected.length
+      ? selected.flatMap(f => f.polygons.map(p => ({ key: f.key, outer: local(p.outer), inners: p.inners.map(local) })))
+      : (levelSection(shownLevel) ?? []).map((p) => ({ key: focus!.key, outer: local(p[0]), inners: p.slice(1).map(local) }));
   } else {
     // Части, чья оболочка проходит через пол этажа
     for (const f of groupFeatures(focus)) {
@@ -6856,7 +6863,9 @@ function placeWindowGroup(screen: [number, number]) {
   }
   if (!edits.length) return;
   session.editMany(edits);
+  const keepAdding = addWindowOnly;
   stopPoint();
+  if (keepAdding) startAddOpening('window');
   setStatus(trn(n, 'Вставлено окон: {n}. Отменить — Ctrl+Z.|Вставлено окон: {n}. Отменить — Ctrl+Z.'));
 }
 
@@ -11180,7 +11189,7 @@ document.addEventListener('keydown', (e) => {
   closeCtxMenu();
   cancelCopyPick();
   if (action === 'move') moveSelected(); else if (action === 'push') startPush(); else if (action === 'shape') startShape(); else if (action === 'split') startSplit();
-  else if (action === 'rotate') startRotate(); else if (action === 'scale') startScale(); else if (action === 'square') squareSelected(); else if (action === 'merge') mergeSelected(); else if (action === 'point') { if (pointPick) stopPoint(); else if(shownLevel&&openingPreset!=='point')startAddOpening(openingPreset);else startPoint(); }
+  else if (action === 'rotate') startRotate(); else if (action === 'scale') startScale(); else if (action === 'square') squareSelected(); else if (action === 'merge') mergeSelected(); else if (action === 'point') { if (pointPick) stopPoint(); else if(openingPreset!=='point')startAddOpening(openingPreset);else startPoint(); }
   else if (action === 'wall') startWall(); else if (action === 'measure') startMeasure(); else if (action === 'paint') startPaint(); else if (action === 'offset') startOffset();
   else if (action === 'rect' || action === 'polygon' || action === 'circle' || action === 'ngon') startDraw(action);
   else if (action === 'context') toggleContext(); else focusAction(action);
@@ -14689,7 +14698,7 @@ let pointPick = false;
 /** «Точка» запущена на карте (только вход на фасад), а не в режиме здания. */
 let pointOnMap = false;
 const pointBtn = focusToolbar.querySelector<HTMLButtonElement>('[data-tool="point"]')!;
-let openingPreset: 'point' | 'door' | 'window' = 'point';
+let openingPreset: 'point' | 'door' | 'window' = 'door';
 const pointIcon = pointBtn.querySelector('svg')!.innerHTML;
 const openingIcons = {
   point: pointIcon,
@@ -14699,7 +14708,7 @@ const openingIcons = {
 const openingIcon = (kind: keyof typeof openingIcons) => `<svg aria-hidden="true" viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">${openingIcons[kind]}</svg>`;
 pointBtn.insertAdjacentHTML('beforeend','<span class="flyout-arrow" data-opening-menu data-flyout></span>');
 pointBtn.addEventListener('click', e => {
-  if (!(e.target as HTMLElement).closest('[data-opening-menu]') || !shownLevel) return;
+  if (!(e.target as HTMLElement).closest('[data-opening-menu]')) return;
   e.stopImmediatePropagation();
   if (rectFlyout) { closeRectFlyout(); return; }
   const menu = document.createElement('div'); menu.className = 'tool-flyout';
@@ -14708,6 +14717,7 @@ pointBtn.addEventListener('click', e => {
     const choice = (e.target as HTMLElement).closest<HTMLElement>('[data-opening]'); if (!choice) return;
     e.stopPropagation(); openingPreset = choice.dataset.opening as typeof openingPreset;
     pointBtn.querySelector('svg')!.innerHTML = openingIcons[openingPreset];
+    syncPlanTools();
     closeRectFlyout(); if (pointPick) stopPoint();
     if (openingPreset === 'point') startPoint(); else startAddOpening(openingPreset);
   });
@@ -14715,7 +14725,7 @@ pointBtn.addEventListener('click', e => {
 });
 pointBtn.addEventListener('click', () => {
   if (pointPick) stopPoint();
-  else if (shownLevel && openingPreset !== 'point') startAddOpening(openingPreset);
+  else if (openingPreset !== 'point') startAddOpening(openingPreset);
   else startPoint();
 });
 /** Точка ближе стольких px к стороне — на стороне (дверь, вход). */
@@ -14753,8 +14763,9 @@ function syncPlanTools() {
   wallBtn.hidden = !focus;
   wallBtn.title = `${LINEAR_TITLES[linearKind()]} (F)`;
   pointBtn.hidden = !focus;
-  pointBtn.querySelector<HTMLElement>('[data-opening-menu]')!.hidden = !shownLevel;
-  pointBtn.title = shownLevel && openingPreset !== 'point' ? `${openingPreset === 'window' ? tr('Окно') : tr('Дверь')} (X)` : shownLevel ? tr('Точка на плане этажа: на стене помещения — дверь, на наружной стене — вход, внутри — объект этажа (X)') : tr('Вход: точка entrance на фасаде здания (X)');
+  pointBtn.querySelector<HTMLElement>('[data-opening-menu]')!.hidden = false;
+  pointBtn.querySelector('svg')!.innerHTML = openingIcons[openingPreset];
+  pointBtn.title = openingPreset !== 'point' ? `${openingPreset === 'window' ? tr('Окно') : tr('Дверь')} (X)` : shownLevel ? tr('Точка на плане этажа: на стене помещения — дверь, на наружной стене — вход, внутри — объект этажа (X)') : `${tr('Точка')} (X)`;
 }
 
 /** Этаж, на котором работает Точка: показанный, а в режиме объёмов — уровень пола нулевого этажа (входы с улицы). */
@@ -15127,7 +15138,11 @@ function startAddOpening(kind: 'door' | 'window') {
   if (!pointPick) return;
   addDoorOnly = true;
   addWindowOnly = kind === 'window'; openingPreset = kind;
-  pointBtn.title = `${kind === 'window' ? tr('Окно') : tr('Дверь')} (X)`;
+  syncPlanTools();
+  if (kind === 'window' && focus && !shownLevel) {
+    windowGroup = [{ tags: { window: 'yes' }, d: [0, 0, 0] }];
+    if (lastPointer) hoverPoint(lastPointer);
+  }
   if (crossPlace()) startAim();
   else setStatus(kind === 'window' ? tr('Наведите курсор на стену — клик ставит окно. Esc — отмена.') : tr('Наведите курсор на стену — клик ставит дверь. Esc — отмена.'));
 }
@@ -15384,6 +15399,11 @@ function hoverPoint(screen: [number, number]) {
   if (windowGroup) return hoverWindowGroup(screen);
   if (entranceGroup) return hoverEntranceGroup(screen);
   if (!focus) return hoverMapEntrance(screen);
+  if (!shownLevel && !addDoorOnly && !doorPaste) {
+    previewEntranceAt(undefined);
+    overpassLayer.setDrawPreview(undefined);
+    return;
+  }
   const t = pointTarget(screen);
   // Shift: стена под точкой — зафиксирована, пока клавиша зажата
   if (shiftHeld && !pointLock && t?.side) pointLock = t.side;
@@ -15728,11 +15748,11 @@ function solidDoorEditsImpl(door:IndoorFeature,at:LonLat|undefined,tags=door.tag
 /** Поставить точку: новый узел (в стороны помещений и, у входа, в пути здания) или теги на готовую вершину. */
 function placePoint(screen: [number, number]) {
   if (doorMove) return commitDoorMove(screen);
+  if (windowGroup) return placeWindowGroup(screen);
   if (addDoorOnly) {
     const t = pointTarget(screen);
     if (t?.kind !== 'door' && t?.kind !== 'entrance') return setStatus(tr('Проём ставится только на стену — наведите на неё.'), true);
   }
-  if (windowGroup) return placeWindowGroup(screen);
   if (entranceGroup) return placeEntranceGroup(screen);
   const rev = indoorEditRev, fRev = facadeEntranceRev;
   placePointAt(screen);
@@ -15883,7 +15903,9 @@ function placePointAt(screen: [number, number]) {
 let lastPlacedEntrance: number | undefined;
 function placeFacadeEntrance(t: PointTarget, copy = doorPaste?.[0]) {
   // Вход на фасаде — он же дверь плана первого этажа: indoor=door и level=0
-  const tags: Record<string, string> = { ...(copy ?? { entrance: 'yes', door: 'yes' }), indoor: 'door', level: '0' };
+  const tags: Record<string, string> = copy || addDoorOnly || !focus
+    ? { ...(copy ?? { entrance: 'yes', door: 'yes' }), indoor: 'door', level: '0' }
+    : { level: '0' };
   const edits: ObjectEdit[] = [];
   let id: number;
   if (t.node !== undefined) {
@@ -15907,7 +15929,7 @@ function placeFacadeEntrance(t: PointTarget, copy = doorPaste?.[0]) {
   session.editMany(edits);
   facadeEntranceRev++;
   lastPlacedEntrance = id;
-  setStatus(tr('Поставлен вход {key}.', { key: `node/${id}` }));
+  setStatus(tags.door ? tr('Поставлен вход {key}.', { key: `node/${id}` }) : tr('Поставлена точка {key}: вид задайте в свойствах.', { key: `node/${id}` }));
 }
 /**
  * «Вход» на карте (тот же инструмент, что в режиме здания): место на ближайшей к попаданию стороне контура здания

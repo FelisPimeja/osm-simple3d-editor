@@ -3,6 +3,7 @@
  * На земле (на отметке 0) — рисуются до зданий, как снимок: видны сквозь прозрачные здания и в режиме контуров, здания их закрывают.
  * Подложка этажа — после зданий, чуть выше пола, с проверкой глубины: поверх заливки помещений (план виден сквозь
  * то, что по нему нарисовано), но за стенами, которые ближе к камере.
+ * Совпадающая с активным полом (±10 см) — чуть ниже пола; его материал читает изображение с цветной заливкой 10%.
  * Стоящая (фасад, разрез) — тоже после зданий с проверкой глубины, но придвинута к камере (polygonOffset): видна
  * и тогда, когда совпадает со стеной.
  */
@@ -56,6 +57,17 @@ export class UnderlayMeshes {
   private renderer?: THREE.WebGLRenderer;
   /** Выделенные подложки (id). */
   private selected = new Set<string>();
+  private floor?: number;
+
+  setFloor(floor: number | undefined) {
+    if (this.floor === floor) return;
+    this.floor = floor;
+    for (const e of this.entries.values()) this.place(e);
+  }
+
+  private onFloor(u: Underlay) {
+    return this.floor !== undefined && !isVertical(u) && Math.abs(u.elevation - this.floor) <= .100000001;
+  }
 
   constructor(private readonly repaint: () => void) {}
 
@@ -100,16 +112,26 @@ export class UnderlayMeshes {
     // Локальная система в метрах: x — восток, y — север, z — вверх (как у групп зданий)
     e.model.makeTranslation(c.x, c.y, 0).scale(new THREE.Vector3(s, -s, s));
     const vertical = isVertical(u);
-    mesh.position.set(0, 0, u.elevation + (vertical ? 0 : u.level === undefined ? FLAT_OFFSET : FLOOR_OFFSET));
+    mesh.position.set(0, 0, this.onFloor(u) ? this.floor! - .03 : u.elevation + (vertical ? 0 : u.level === undefined ? FLAT_OFFSET : FLOOR_OFFSET));
     // R_z(rotation)·R_x(tilt)·R_z(spin)
     mesh.quaternion.setFromAxisAngle(Z, u.rotation).multiply(q.setFromAxisAngle(X, u.tilt)).multiply(q2.setFromAxisAngle(Z, u.spin ?? 0));
-    mesh.material.depthTest = over(u);
+    mesh.material.depthTest = this.onFloor(u) || over(u);
     mesh.material.polygonOffset = vertical;
     mesh.material.polygonOffsetFactor = mesh.material.polygonOffsetUnits = vertical ? -4 : 0;
     mesh.scale.set(u.width * u.scale * (u.mirror ? -1 : 1), u.height * u.scale, 1);
     mesh.material.opacity = u.opacity;
     mesh.visible = u.visible;
     e.outline.visible = this.selected.has(u.id);
+  }
+
+  /** Floor-local coordinates to image UVs; ordinary depth still hides the raster behind solids. */
+  floorImages(model: THREE.Matrix4, floor: number) {
+    if (this.floor === undefined || Math.abs(floor - this.floor) > .001) return [];
+    return [...this.entries.values()].filter(e => this.onFloor(e.u) && e.u.visible && e.u.opacity > 0 && e.mesh.material.map && e.mesh.material.visible).map(e => {
+      e.mesh.updateMatrix();
+      const image = new THREE.Matrix4().multiplyMatrices(e.model, e.mesh.matrix).invert().multiply(model);
+      return { texture: e.mesh.material.map!, matrix: image, opacity: e.u.opacity };
+    });
   }
 
   /** Выделить подложки (рамка поверх всего). */
@@ -181,7 +203,7 @@ export class UnderlayMeshes {
 
   /** Есть видимые подложки прохода 'over' (этажей и поднятые над землёй). */
   hasOver(): boolean {
-    for (const e of this.entries.values()) if (e.mesh.visible && e.mesh.material.visible && over(e.u)) return true;
+    for (const e of this.entries.values()) if (e.mesh.visible && e.mesh.material.visible && (this.onFloor(e.u) || over(e.u))) return true;
     return false;
   }
 
@@ -194,7 +216,7 @@ export class UnderlayMeshes {
     if (!renderer) return;
     for (const e of this.entries.values()) {
       if (!e.mesh.visible || !e.mesh.material.visible) continue;
-      if (pass === 'outline' ? !e.outline.visible : over(e.u) !== (pass === 'over')) continue;
+      if (pass === 'outline' ? !e.outline.visible : (this.onFloor(e.u) || over(e.u)) !== (pass === 'over')) continue;
       e.camera.layers.set(pass === 'outline' ? OUTLINE : 0);
       e.camera.projectionMatrix.copy(main).multiply(e.model);
       renderer.resetState();

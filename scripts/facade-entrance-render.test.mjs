@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {before,after,test} from 'node:test';import {createServer} from 'vite';
-let v,BuildingsLayer;
-before(async()=>{globalThis.window={};v=await createServer({configFile:false,server:{middlewareMode:true,ws:false,watch:null},appType:'custom'});({BuildingsLayer}=await v.ssrLoadModule('/src/render/buildings-layer.ts'));});
+let v,BuildingsLayer,parseBuildings;
+before(async()=>{globalThis.window={};v=await createServer({configFile:false,server:{middlewareMode:true,ws:false,watch:null},appType:'custom'});({BuildingsLayer}=await v.ssrLoadModule('/src/render/buildings-layer.ts'));({parseBuildings}=await v.ssrLoadModule('/src/osm/model.ts'));});
 after(async()=>{await v.close();delete globalThis.window;});
 for(const defaults of [false,true])test(`facade entrances follow default building height (defaults=${defaults})`,()=>{
  const layer=new BuildingsLayer('test');
@@ -51,4 +51,23 @@ test('off-contour copied windows cut facade geometry in map and building modes',
   assert.equal(blocked(6.5),true,'wall below sill stays solid');assert.equal(blocked(8.5),true,'lintel stays solid');
   if(focus){const place=g.entrances.find(e=>e.id===-10);assert.ok(place?.window,'copied window remains selectable in building mode');}
  }
+});
+
+test('uploaded separate window nodes reload as facade openings without contour membership',async()=>{
+ const THREE=await import('three');
+ const ll=([x,y])=>[37+x/(111320*Math.cos(55*Math.PI/180)),55+y/111320];
+ const coords=[[0,0],[10,0],[10,10],[0,10],[5,0],[5,2]];
+ const elements=coords.map((p,i)=>{const [lon,lat]=ll(p);return {type:'node',id:i+1,version:1,lon,lat,...(i>=4?{tags:{window:'yes',level:'2','window:width':'2','window:height':'1','window:breast':'1'}}:{})};});
+ elements.push({type:'way',id:10,version:1,nodes:[1,2,3,4,1],tags:{building:'yes',height:'12','building:levels':'4'}});
+ const {features}=parseBuildings(elements),f=features[0];
+ assert.deepEqual(f.windows.map(w=>w.id),[5]);
+ assert.deepEqual(f.windows[0].at,ll([5,0]));
+ assert.ok(!f.polygons[0].outerIds.includes(5));
+ const layer=new BuildingsLayer('uploaded');layer.setGraphics({windows:false,windowsNeighbours:true});layer.setGroup('map',features,[37,55]);
+ const g=layer.groups.get('map'),item=g.items[0],at=g.toLocal(ll([5,0]));
+ const ray=new THREE.Ray(new THREE.Vector3(at[0],at[1]-1,7.5),new THREE.Vector3(0,1,0));
+ let blocked=false;
+ for(let i=0;i<item.wallVertices*3;i+=9){const hit=new THREE.Vector3();if(ray.intersectTriangle(new THREE.Vector3().fromArray(item.positions,i),new THREE.Vector3().fromArray(item.positions,i+3),new THREE.Vector3().fromArray(item.positions,i+6),false,hit)&&Math.abs(hit.y-at[1])<.05)blocked=true;}
+ assert.equal(blocked,false,'loaded window cuts the map facade');
+ layer.setFocus(features);assert.ok(layer.groups.get('@focus').entrances.some(e=>e.id===5));
 });

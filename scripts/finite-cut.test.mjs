@@ -87,3 +87,12 @@ test('a line through the hole interior alone does not create a cell',()=>{
  assert.equal(pieces.length,1);
  assert.deepEqual(pc.xor(face,...pieces),[]);
 });
+
+test('bent cut returning to a concave outer boundary keeps its pocket',()=>{
+ const face=[[[0,0],[12,0],[12,12],[8,12],[8,10],[3,10],[3,12],[0,12],[0,0]]];
+ const path=[[3,10],[3,3],[9,3],[9,10],[8,10]];
+ for(const line of [path,[...path].reverse()]){
+  const pieces=finiteCutPieces([face],line,face);
+  assert.equal(pieces.length,2);
+ }
+});

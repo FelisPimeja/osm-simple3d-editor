@@ -3,7 +3,7 @@ import type { Map as MlMap } from 'maplibre-gl';
 import { server, SERVERS } from '../osm/servers';
 import { fetchOverpassTile, overpassFree } from '../osm/overpass';
 import { ApiError, completeRelations, fetchMapSplit, fetchRelationFull, type Bbox, type OsmElement } from '../osm/api';
-import { centroid, incompleteBuildingRelations, incompleteIndoorRelations, isBareOutlineTags, kindOf, markOutlinesWithParts, parseBuildings, type BuildingGroup, type Entrance, type Feature3D, type IndoorFeature, type MemberWay, type Polygon } from '../osm/model';
+import { centroid, incompleteBuildingRelations, incompleteIndoorRelations, isWallWindow, isBareOutlineTags, kindOf, markOutlinesWithParts, parseBuildings, type BuildingGroup, type Entrance, type Feature3D, type IndoorFeature, type MemberWay, type Polygon } from '../osm/model';
 import { RequestPool } from '../osm/request-pool';
 import type { BuildingsLayer, RenderedFeature } from '../render/buildings-layer';
 import { GRID_ZOOM } from '../tiles/tile-features';
@@ -453,6 +453,21 @@ export class OverpassTiles {
       if (e.state === 'ready') for (const f of e.features) for (const x of f.entrances ?? []) out.set(x.id, x.tags);
     }
     return out;
+  }
+
+  private facadeWindowsCache?: {revision:number; windows:Entrance[]};
+  /** Window nodes can be loaded by the indoor snapshot after building metadata was cached. */
+  dataWindows(): Entrance[] {
+    if(this.facadeWindowsCache?.revision===this.revision)return this.facadeWindowsCache.windows;
+    const windows=new Map<number,Entrance>();
+    for(const entry of this.cache.values())if(entry.state==='ready')for(const f of entry.indoor??[]){
+      if(f.point&&f.key.startsWith('node/')&&isWallWindow(f.tags)){
+        const id=Number(f.key.slice(5));windows.set(id,{id,tags:f.tags,at:f.point});
+      }
+    }
+    const list=[...windows.values()];
+    this.facadeWindowsCache={revision:this.revision,windows:list};
+    return list;
   }
 
   /** Исходные данные тайла без несохранённых правок сессии и без нарисованного overlay. */

@@ -6,6 +6,7 @@ export function rasterFloorMaterial(base: THREE.MeshBasicMaterial | THREE.MeshLa
   const material = base.clone();
   let count = -1;
   const uniforms: Record<string, {value: unknown}> = {};
+  const compiledUniforms = new Set<Record<string, {value: unknown}>>();
   const update = () => {
     const list = images();
     for (let i = 0; i < list.length; i++) {
@@ -13,12 +14,17 @@ export function rasterFloorMaterial(base: THREE.MeshBasicMaterial | THREE.MeshLa
       (uniforms[`rfMatrix${i}`] ??= {value:null}).value = list[i].matrix;
       (uniforms[`rfOpacity${i}`] ??= {value:0}).value = list[i].opacity;
     }
+    // Three reuses compiled programs without calling onBeforeCompile again.
+    // Its current uniform table may belong to the zero-image variant after a
+    // floor rebuild; keep every cached variant connected to the same slots.
+    for (const table of compiledUniforms) Object.assign(table, uniforms);
     if (count !== list.length) { count = list.length; material.needsUpdate = true; }
   };
   update();
   material.customProgramCacheKey = () => `raster-floor-${selection}-${count}`;
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms);
+    compiledUniforms.add(shader.uniforms);
     shader.vertexShader = 'varying vec3 rfPosition;\n' + shader.vertexShader;
     shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nrfPosition = position;');
     let declarations = 'varying vec3 rfPosition;\n';

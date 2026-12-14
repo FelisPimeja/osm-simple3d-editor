@@ -1145,6 +1145,7 @@ function createdShapes(): Feature3D[] {
 
 /** Теги узлов в сессии (id → теги): входы контуров — по ним, а не по загруженным (см. withEntranceEdits). */
 const sessionNodeTags = new Map<number, Record<string, string>>();
+let entranceOverlayCache = new WeakMap<Feature3D, {revision:number; feature:Feature3D}>();
 let sessionWindowsCache: {id:number;tags:Record<string,string>;at:LonLat}[]|undefined;
 /** Входы загруженных данных (id узла → теги): у правленого пути в сессии своих входов нет. */
 let dataEntrances = new Map<number, Record<string, string>>();
@@ -1156,6 +1157,7 @@ let dataEntrances = new Map<number, Record<string, string>>();
 let focusEntranceSig = '';
 function syncDataEntrances() {
   dataEntrances = overpass.dataEntrances();
+  entranceOverlayCache=new WeakMap();
   if (!focus) { focusEntranceSig = ''; return; }
   // Только входы на узлах самого здания: с окружением тайлы соседей несут свои входы — здание и его проверки
   // (секунды на вокзале) пересобирать из-за них незачем
@@ -1189,6 +1191,7 @@ function syncFocusPassages() {
 /** Узлы с правками: теги из сессии (нет в сессии — убрать). */
 function syncSessionNodes(keys: string[]) {
   sessionWindowsCache=undefined;
+  entranceOverlayCache=new WeakMap();
   for (const k of keys) {
     if (!k.startsWith('node/')) continue;
     const t = session.get(k)?.tags;
@@ -1201,8 +1204,10 @@ function syncSessionNodes(keys: string[]) {
  * фасаде с плана этажа). Входы в данных — по тегам узлов при загрузке, правки сессии их не трогают.
  */
 function withEntranceEdits(f: Feature3D): Feature3D {
+  const hit=entranceOverlayCache.get(f);
+  if(hit?.revision===overpass.revision)return hit.feature;
   // Объект из данных без правок узлов — входы уже по данным
-  if (!sessionNodeTags.size && !session.has(f.key)) return f;
+  if (!sessionNodeTags.size && !session.has(f.key) && !overpass.dataWindows().length) return f;
   // Входы на стене (не узлы контура) знают только данные: у объекта из сессии их берём оттуда
   const cached = overpass.cachedFeature(f.key)?.entrances;
   const own = f.entrances ?? cached;
@@ -1214,7 +1219,9 @@ function withEntranceEdits(f: Feature3D): Feature3D {
   });
   const loadedWindows=f.windows??overpass.cachedFeature(f.key)?.windows;
   const source=loadedWindows&&!f.windows?{...f,windows:loadedWindows}:f;
-  return withEntranceTags(source, sessionNodeTags, dataEntrances, wall.length ? [...own ?? [], ...wall] : own,windows);
+  const result=withEntranceTags(source, sessionNodeTags, dataEntrances, wall.length ? [...own ?? [], ...wall] : own,[...overpass.dataWindows(),...windows]);
+  entranceOverlayCache.set(f,{revision:overpass.revision,feature:result});
+  return result;
 }
 overpass.setExtras(createdShapes);
 setNodeExists((id) => !!session.get(`node/${id}`));
@@ -1614,6 +1621,12 @@ map.getCanvasContainer().addEventListener('drop', (e) => {
 document.addEventListener('paste', (e) => {
   const t = e.target as HTMLElement | null;
   if (t?.closest('input, textarea, [contenteditable]')) return;
+  // Native paste may still follow Ctrl/Cmd+V after the editor starts placing
+  // openings from its own clipboard; an older system image is not a new underlay.
+  if (e.defaultPrevented || (pointPick && (windowGroup || doorPaste || entranceGroup))) {
+    e.preventDefault();
+    return;
+  }
   const files = underlayFiles(e.clipboardData);
   if (!files.length) return;
   e.preventDefault();
@@ -11811,6 +11824,11 @@ function loadFocusIndoor(g: BuildingGroup) {
       const parsed = parseBuildings(els);
       rememberIndoorRelations(els, parsed.indoor);
       focusIndoor.set(g.key, parsed.indoor.filter(f=>!overpass.wasUploadedDeleted(f.key)));
+      // Keep facade windows in sync with the complete indoor snapshot as well.
+      void overpass.replaceIndoor(focusIndoor.get(g.key)!, [w-pad,s-pad,e+pad,n+pad]).then(()=>{
+        overpass.rerenderFeatures(g.members);
+        if(focus?.key===g.key)overpassLayer.previewFocusFeatures(groupFeatures(g).map(f=>focusFeature(g,withEntranceEdits(f))));
+      });
       buildingIndoorCache=undefined;
       while (focusIndoor.size > 8) focusIndoor.delete(focusIndoor.keys().next().value!);
       // Подпись плана — по ключам объектов, не по геометрии: свежие данные (обновили здание) перерисовать в любом случае
@@ -13584,7 +13602,7 @@ function deletePassages(fs: IndoorFeature[]) {
 
 function deleteIndoorSelection() {
   if (uploading || deletingIndoorWalls || !canDeleteIndoorSelection()) return;
-  if (indoorSelection.every((f) => f.passage)) return deletePassages(indoorSelection);
+  if (!selectedRoomWalls.length && indoorSelection.length && indoorSelection.every((f) => f.passage)) return deletePassages(indoorSelection);
   if (indoorSelection.length && indoorSelection.every(isOpening)) deleteDoors(indoorSelection);
   else if (!selectedRoomWalls.length && indoorSelection.length && indoorSelection.every(isDeletableSpace)) void deleteIndoorSpaces(withPairs(indoorSelection));
   else void deleteIndoorWalls();
@@ -16907,7 +16925,7 @@ function renderLevelsImpl() {
           return base ? [{ key: f.key, kind: f.kind, polygons: f.polygons, z: base.floor }] : [];
         }),
       // Модели нижних этажей видны сквозь второй свет; маркеры остаются на активном этаже.
-      doorModels: fs.filter((f) => isDoor(f) && f.tags.door === 'revolving')
+      doorModels: fs.filter(isDoor)
         .map((f) => ({ key: f.key, at: f.point!, z: l.floor, tags: f.tags })),
       // Двери этажа — проёмы в стенах
       doors: fs.filter(isDoor).map((f) => f.point!),

@@ -33,3 +33,13 @@ test('loaded off-contour windows survive unrelated edits and accept tag removal'
  assert.equal(withEntranceTags(loaded,new Map([[100,changed]]),new Map()).windows[0].tags,changed);
  assert.equal(withEntranceTags(loaded,new Map([[100,{}]]),new Map()).windows,undefined);
 });
+
+test('indoor snapshots restore loose facade windows on every floor with stale building metadata',()=>{
+ const at=[.5,0];
+ const extra=Array.from({length:5},(_,level)=>({id:100+level,at,tags:{window:'yes',level:String(level)}}));
+ const stale={...f,windows:[extra[1],extra[4]]};
+ const result=withEntranceTags(stale,new Map(),new Map(),[],extra);
+ assert.deepEqual(result.windows.map(w=>w.tags.level).sort(),['0','1','2','3','4']);
+ const removed=withEntranceTags(stale,new Map([[102,{}]]),new Map(),[],extra);
+ assert.equal(removed.windows.some(w=>w.id===102),false);
+});

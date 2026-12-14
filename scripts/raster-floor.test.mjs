@@ -49,3 +49,22 @@ test('selection tint uses 25% opacity only within the raster footprint and retai
  assert.equal(material.depthTest,true);assert.equal(material.depthWrite,false);
  assert.equal(base.opacity,1);
 });
+
+test('cached shader variants retain raster uniforms across floor rebuild transitions',()=>{
+ let images=[];
+ const {material,update}=rasterFloorMaterial(new THREE.MeshBasicMaterial(),()=>images);
+ const compile=()=>{const shader={uniforms:{},vertexShader:'#include <begin_vertex>',fragmentShader:'#include <colorspace_fragment>'};material.onBeforeCompile(shader);return shader;};
+ const empty=compile();
+ const texture=new THREE.Texture(), matrix=new THREE.Matrix4().makeTranslation(3,4,0);
+ images=[{texture,matrix,opacity:.5}];update();
+ const filled=compile();
+ // The renderer retains the latest uniform table when it reuses an older program.
+ images=[];update();const emptyAgain=compile();
+ images=[{texture,matrix,opacity:.75}];update();
+ for(const shader of [empty,filled,emptyAgain]){
+  assert.equal(shader.uniforms.rfMap0.value,texture);
+  assert.equal(shader.uniforms.rfMatrix0.value,matrix);
+  assert.equal(shader.uniforms.rfOpacity0.value,.75);
+  assert.equal(shader.uniforms.rfMap0,filled.uniforms.rfMap0);
+ }
+});

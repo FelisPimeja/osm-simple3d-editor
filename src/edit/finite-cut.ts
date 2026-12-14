@@ -8,8 +8,8 @@ const edges = (p: Poly) => p.flatMap(r => r.slice(0, -1).map((a, i) => [a, r[i +
 /** Undo seams produced by the infinite clipping half-plane outside the drawn cut.
  * Endpoints inside the face may reach the first boundary, but never a later arm of the face. */
 export function finiteCutPieces(pieces: Poly[], path: Pt[], face: Poly, extendEnds = true): Poly[] {
-  // A path joining two points of the same hole encloses a finite pocket together with
-  // an arc of that hole. Clip by this closed boundary directly: extending the open
+  // A path joining two points of the same boundary ring encloses a finite pocket together with
+  // an arc of that ring. Clip by this closed boundary directly: extending the open
   // path to infinity can attach the pocket to an unrelated piece, and the seam
   // repair below would then join the real cut back together as well.
   const onRing = (p: Pt, ring: Pt[]) => {
@@ -22,12 +22,12 @@ export function finiteCutPieces(pieces: Poly[], path: Pt[], face: Poly, extendEn
     }
     return undefined;
   };
-  if (path.length >= 2) for (const ring of face.slice(1)) {
+  if (path.length >= 2) for (const ring of face) {
     const start = onRing(path[0], ring), end = onRing(path.at(-1)!, ring);
     if (start === undefined || end === undefined || Math.hypot(...sub(path[0], path.at(-1)!)) < EPS) continue;
     const n = ring.length - 1, until = start > end ? start : start + n;
     const pocket = [...path];
-    // Walk forward from the end of the drawn line back to its start along the hole.
+    // Walk forward from the end of the drawn line back to its start along the boundary ring.
     for (let i = Math.floor(end) + 1; i < until; i++) pocket.push(ring[i % n]);
     pocket.push(path[0]);
     return [...polygonClipping.intersection(face, [pocket]), ...polygonClipping.difference(face, [pocket])];

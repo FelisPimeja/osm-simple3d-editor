@@ -2520,7 +2520,22 @@ export class BuildingsLayer implements CustomLayerInterface {
         model.rotation.z = angle;
         root.add(model);
       }
-      if (pale) continue;
+      if (pale) {
+        if(diameter===undefined){
+          const half=(tagWidth(d.tags)??DOOR_WIDTH)/2, height=doorHeight(d.tags), tx=Math.cos(angle),ty=Math.sin(angle);
+          const positions:number[]=[];
+          // Both sides of the actual wall, without projecting the door onto a
+          // different building facade or deriving its height from building tags.
+          for(const side of [-.03,.03]){
+            const ox=x-ty*side,oy=y+tx*side;
+            const a=[ox-tx*half,oy-ty*half],b=[ox+tx*half,oy+ty*half],z0=d.z,z1=Math.min(cut,d.z+height);
+            positions.push(a[0],a[1],z0,a[0],a[1],z1,a[0],a[1],z1,b[0],b[1],z1,b[0],b[1],z1,b[0],b[1],z0);
+          }
+          const geo=new THREE.BufferGeometry();geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+          const line=new THREE.LineSegments(geo,UNDERGROUND_MATERIAL);line.computeLineDistances();line.userData.doorKey=d.key;line.frustumCulled=false;root.add(line);
+        }
+        continue;
+      }
       if (diameter === undefined) {
         // Порог поперёк проёма: заметная отметка двери на плане сверху
         const sill = new THREE.Mesh(new THREE.PlaneGeometry(tagWidth(d.tags), 0.3), sel ? DOOR_SELECTED_MATERIAL : DOOR_SILL_MATERIAL);
@@ -3077,7 +3092,10 @@ export class BuildingsLayer implements CustomLayerInterface {
     // Входы на контуре — тоже: у частей выше среза они висели бы в воздухе
     // Оболочка ниже текущего этажа (под его плитой) не рисуется: нижние этажи — пунктирными коробками вместо неё
     const shellPlanes = planes && this.level?.boxes?.length ? [...planes, new THREE.Plane(new THREE.Vector3(0, 0, 1), -(this.level.floor - SLAB_THICKNESS))] : planes;
-    for (const m of [MATERIAL, THIN_MATERIAL, GLASS_MATERIAL, EDGE_MATERIAL, HIDDEN_EDGE_MATERIAL, ENTRANCE_MATERIAL, ENTRANCE_SELECTED_MATERIAL, ENTRANCE_LINE_MATERIAL]) m.clippingPlanes = shellPlanes;
+    for (const m of [MATERIAL, THIN_MATERIAL, GLASS_MATERIAL, EDGE_MATERIAL, HIDDEN_EDGE_MATERIAL]) m.clippingPlanes = shellPlanes;
+    // Lower-floor entrances remain on the facade after the solid shell becomes
+    // dashed floor boxes. Only the upper cut should hide entrance rectangles.
+    for (const m of [ENTRANCE_MATERIAL, ENTRANCE_SELECTED_MATERIAL, ENTRANCE_LINE_MATERIAL, ...entranceTints.values()]) m.clippingPlanes = planes;
     for (const m of [ESCALATOR_BELT, ESCALATOR_SIDE, ESCALATOR_STEP, ESCALATOR_BALUSTRADE, ESCALATOR_HANDRAIL,
       ESCALATOR_PALE_BELT, ESCALATOR_PALE_SIDE, ESCALATOR_PALE_STEP, ESCALATOR_PALE_BALUSTRADE, ESCALATOR_PALE_HANDRAIL,
       STAIRS_MATERIAL, STAIRS_PALE, STAIRS_RAIL, STAIRS_PALE_RAIL, STAIRS_NOSING, STAIRS_PALE_NOSING]) m.clippingPlanes = planes;
@@ -3251,7 +3269,10 @@ export class BuildingsLayer implements CustomLayerInterface {
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
         geo.computeVertexNormals();
-        const tint = rasterFloorMaterial(INDOOR_SLAB_MATERIAL, () => this.underlays.floorImages(g.model, this.level?.floor ?? NaN));
+        // Unmapped space is a floor surface too: use the same unlit compositing
+        // as mapped floors, rather than the structural slab lighting.
+        const tint = rasterFloorMaterial(INDOOR_FLOOR_MATERIAL, () => this.underlays.floorImages(g.model, this.level?.floor ?? NaN));
+        tint.material.vertexColors = false;
         const mesh = new THREE.Mesh(geo, tint.material);
         mesh.onBeforeRender = tint.update;
         mesh.userData.rasterFloor = true;
@@ -7711,7 +7732,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (preview && g === this.groups.get(FOCUS_GROUP)) best.set(preview.id, { place: { id: preview.id, ...preview.place }, rank: -Infinity });
     if (!best.size) return;
     const root = new THREE.Group();
-    const plain: number[] = [], selected: number[] = [], lines: number[] = [];
+    const plain: number[] = [], selected: number[] = [], lines: number[] = [], lowerDoors: number[] = [];
     /** Входы со своим цветом (colour=*) — по цвету отдельным мешем. */
     const painted = new Map<string, number[]>();
     const level = g === this.groups.get(FOCUS_GROUP) ? this.level : undefined;
@@ -7739,6 +7760,15 @@ export class BuildingsLayer implements CustomLayerInterface {
         const a = [ox - e.t[0] * w, oy - e.t[1] * w], b = [ox + e.t[0] * w, oy + e.t[1] * w], z0 = e.z, z1 = e.z + e.window.height;
         selected.push(a[0], a[1], z0, b[0], b[1], z0, b[0], b[1], z1, a[0], a[1], z0, b[0], b[1], z1, a[0], a[1], z1);
         lines.push(a[0], a[1], z0, b[0], b[1], z0, b[0], b[1], z0, b[0], b[1], z1, b[0], b[1], z1, a[0], a[1], z1, a[0], a[1], z1, a[0], a[1], z0);
+        continue;
+      }
+      if (level && e.z < level.floor - 1e-3) {
+        // Lower floors are depth-only boxes: a recessed door rectangle would be
+        // hidden by their uncut face. Draw its outline on the facade instead.
+        const w=(e.width??ENTRANCE_WIDTH)/2, z0=e.z, z1=e.z+(e.height??ENTRANCE_HEIGHT);
+        const ox=e.p[0]+e.n[0]*.03, oy=e.p[1]+e.n[1]*.03;
+        const a=[ox-e.t[0]*w,oy-e.t[1]*w], b=[ox+e.t[0]*w,oy+e.t[1]*w];
+        lowerDoors.push(a[0],a[1],z0,a[0],a[1],z1,a[0],a[1],z1,b[0],b[1],z1,b[0],b[1],z1,b[0],b[1],z0);
         continue;
       }
       const lift = this.entrancesSelected.includes(e.id) || lit.has(e.id) || e.id === this.entranceHovered || e.id === mp?.id;
@@ -7819,6 +7849,12 @@ export class BuildingsLayer implements CustomLayerInterface {
       h.renderOrder = 6;
       h.frustumCulled = false;
       root.add(h);
+    }
+    if(lowerDoors.length){
+      const geometry=new THREE.BufferGeometry();
+      geometry.setAttribute('position',new THREE.Float32BufferAttribute(lowerDoors,3));
+      const line=new THREE.LineSegments(geometry,UNDERGROUND_MATERIAL);
+      line.name='lower-floor-entrances';line.computeLineDistances();line.renderOrder=2;line.frustumCulled=false;root.add(line);
     }
     const lg = new THREE.BufferGeometry();
     lg.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));

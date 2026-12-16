@@ -34,7 +34,13 @@ export function installEditorDebug(hooks: Hooks) {
   download.addEventListener('click', () => { checkpoint('export'); recorder.download(); sync(); });
   clear.addEventListener('click', () => { recorder.clear(); checkpoint('cleared', true); sync(); });
   const note = document.createElement('small'); note.textContent = tr('Журнал хранится в этой вкладке и содержит геометрию и правки.');
-  el.append(label, download, clear, status, note); hooks.section(el); sync();
+  el.append(label, download, clear);
+  const josm = document.getElementById('open-in-josm');
+  if (josm && !josm.hidden) {
+    const row = document.createElement('div'); row.className = 'editor-debug-row';
+    row.append(josm); el.append(row);
+  }
+  el.append(status, note); hooks.section(el); sync();
   const interaction = (type: string, data: unknown, after = false) => {
     if (!recorder.enabled) return;
     if (['input.pointerdown', 'input.click', 'input.keydown'].includes(type)) checkpoint(type);

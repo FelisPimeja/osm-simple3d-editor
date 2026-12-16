@@ -1107,9 +1107,9 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .basemap-menu .underlay-set-actions .underlay-export { flex-basis: 100%; }
 
 .editor-debug { padding: 8px 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.editor-debug > label, .editor-debug > small { flex-basis: 100%; }
+.editor-debug > label, .editor-debug > small, .editor-debug-row { flex-basis: 100%; }
 .editor-debug > label { display: flex; align-items: center; gap: 6px; }
 .editor-debug > small { color: #6b7280; }
-.editor-debug > button { width: auto; height: auto; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
+.editor-debug button { width: auto; height: auto; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
 
 .room-ref-conflict { color: #b45309; margin: 2px 0 8px; }

@@ -405,6 +405,20 @@ export class EditSession {
     return this.original.get(key);
   }
 
+  /** Explicitly repair a mistaken tag baseline, retaining edits and geometry.
+   * The missing initial tag edit is restored at the start of undo history.
+   * Call only after reviewing the fresh server state, never as conflict auto-resolution.
+   */
+  correctTagBaseline(key: string, tags: Tags, version: number): boolean {
+    const f = this.get(key), old = this.original.get(key);
+    if (!f || !old || this.created.has(key) || sameTags(old, tags)) return false;
+    this.original.set(key, { ...tags });
+    f.version = version;
+    this.undoStack.unshift([{ key, before: { ...tags }, after: { ...old } }]);
+    this.onChange([key]);
+    return true;
+  }
+
   /** Записать значения тегов (undefined или '' — удалить тег). Один вызов — один шаг истории. */
   setTags(key: string, values: Record<string, string | undefined>) {
     const f = this.get(key);

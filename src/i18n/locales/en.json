@@ -1925,5 +1925,12 @@
   "Проём ставится только на стену — наведите на неё.": "An opening must be placed on a wall — point at one.",
   "Поставлено окно {key}.": "Placed window {key}.",
   "Окно: клик по стене — поставить. Esc — отмена.": "Window: click a wall to place. Esc to cancel.",
-  "Добавить окно на стену (X)": "Add a window to this wall (X)"
+  "Добавить окно на стену (X)": "Add a window to this wall (X)",
+  "На сервере узел без тегов. Локально добавлен проём:": "The server node has no tags. Locally added opening:",
+  "Восстановить добавление проёма": "Restore opening addition",
+  "Данные изменились. Повторите проверку перед отправкой.": "Data changed. Check again before uploading.",
+  "Добавление проёма восстановлено. Геометрия и остальные правки сохранены. Повторите отправку.": "Opening addition restored. Geometry and other edits have been preserved. Retry uploading.",
+  "Открыть в Josm": "Open in JOSM",
+  "Область передана в JOSM новым слоем.": "Area sent to JOSM as a new layer.",
+  "Не удалось открыть область в JOSM. Запустите JOSM и включите Remote Control.": "Could not open the area in JOSM. Start JOSM and enable Remote Control."
 }

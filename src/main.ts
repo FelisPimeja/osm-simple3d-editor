@@ -1847,7 +1847,22 @@ const windowTuner = (() => {
   return document.getElementById('window-tuner-panel')!;
 })();
 
-if (import.meta.env.DEV) for (const id of ['gfx-window-tuner', 'gfx-show-keys', 'gfx-roads-debug']) document.getElementById(id)!.hidden = false;
+if (import.meta.env.DEV) for (const id of ['gfx-window-tuner', 'gfx-show-keys', 'gfx-roads-debug', 'open-in-josm']) document.getElementById(id)!.hidden = false;
+document.getElementById('open-in-josm')!.addEventListener('click', async (event) => {
+  if (!import.meta.env.DEV) return;
+  const button = event.currentTarget as HTMLButtonElement;
+  const bounds = map.getBounds();
+  const params = new URLSearchParams({ left: String(bounds.getWest()), right: String(bounds.getEast()),
+    bottom: String(bounds.getSouth()), top: String(bounds.getNorth()), new_layer: 'true' });
+  button.disabled = true;
+  try {
+    const response = await fetch(`${JOSM_URL}/load_and_zoom?${params}`, { signal: AbortSignal.timeout(30000) });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    setStatus(tr('Область передана в JOSM новым слоем.'));
+  } catch (error) {
+    setStatus(tr('Не удалось открыть область в JOSM. Запустите JOSM и включите Remote Control.') + ` (${(error as Error).message})`, true);
+  } finally { button.disabled = false; }
+});
 
 // Отладка дорог (только dev): панель служебных видов сборки дорог и ж/д — модуль грузится только в dev
 const roadsDebugPanel = document.getElementById('roads-debug-panel')!;
@@ -15643,7 +15658,11 @@ function placeSolidWallDoorImpl(wall:IndoorFeature,at:LonLat,tags:Record<string,
   const polygons=[{outer:coords,outerIds:ids,inners:[]}],line={ids,coords};
   edits.push({key:ck,create:{key:ck,version:0,tags:wallTags,line,polygons}});
   if(Number(key.split('/')[1])>0){
-    trackIndoor(key,door);
+    // This is an existing, possibly untagged vertex. The opening's new tags
+    // and projected position must never become its server baseline.
+    const id=Number(key.split('/')[1]);
+    const before=sessionNodeTags.get(id)??dataEntrances.get(id)??{};
+    trackIndoor(key,{...door,tags:{...before},point:target!.at});
     edits.push({key,tags:{...session.get(key)!.tags,...tags}});
   }else edits.push({key,create:{key,version:0,tags,polygons:[{outer:[door.point!],outerIds:[Number(key.split('/')[1])],inners:[]}]}});
   if(target?.building.length){
@@ -20748,7 +20767,7 @@ function renderChanges() {
       <span class="ch-icon">${icon}</span>
       <span class="ch-title">${name ? esc(name) : ''}<span class="ch-key">${esc(c.key)}</span>${c.created ? `<span class="ch-new">${tr('новый')}</span>` : ''}</span>
       ${revert}
-      <div class="ch-diff">${diff}</div></li>`;
+      <div class="ch-diff">${diff}${openingBaselineRepairs.has(c.key) ? `<p>${tr('На сервере узел без тегов. Локально добавлен проём:')} ${esc(Object.entries(c.after).map(([k,v]) => `${k}=${v}`).join(', '))}</p><button type="button" data-repair-opening-baseline="${esc(c.key)}">${tr('Восстановить добавление проёма')}</button>` : ''}</div></li>`;
   }).join('');
   const issues = changes.length ? changeIssues(changes.filter((c) => !c.deleted).map((c) => c.key)) : [];
   changeIssuesShown = issues;
@@ -21030,6 +21049,47 @@ setInterval(() => {
 let bgCheckedDepth = 0, bgGoodDepth = 0;
 let bgCheckTimer: ReturnType<typeof setTimeout> | undefined;
 let bgCheck: Promise<void> | undefined;
+const openingBaselineRepairs = new Map<string, number>();
+/** Old solid-wall insertion tracked the new opening tags as the baseline of
+ * an existing bare vertex. Offer an explicit repair only for that narrow case.
+ * Fresh state is checked again on click; normal conflicts remain protected.
+ */
+function lostOpeningAddition(c: ReturnType<EditSession['changes']>[number]): boolean {
+  return c.key.startsWith('node/') && !c.created && !c.deleted && c.feature.version === 0
+    && !!(c.before.window || c.before.door || c.before.entrance)
+    && !!(c.after.window || c.after.door || c.after.entrance);
+}
+async function offerOpeningBaselineRepair(keys: string[]) {
+  const rev = sessionRevision;
+  const candidates = session.changes().filter(c => keys.includes(c.key) && lostOpeningAddition(c));
+  if (!candidates.length) return;
+  try {
+    const fresh = await fetchElements(candidates.map(c => c.key), server().api);
+    if (rev !== sessionRevision) return;
+    for (const c of candidates) {
+      const node = fresh.get(c.key);
+      if (node?.type === 'node' && !Object.keys(node.tags ?? {}).length) openingBaselineRepairs.set(c.key, node.version);
+    }
+    renderChanges();
+  } catch (err) { console.warn('[opening-baseline]', err); }
+}
+async function repairOpeningBaseline(key: string) {
+  if (uploading) return;
+  const rev = sessionRevision, expected = openingBaselineRepairs.get(key);
+  const fresh = (await fetchElements([key], server().api)).get(key);
+  const c = session.changes().find(c => c.key === key);
+  if (rev !== sessionRevision || !c || !lostOpeningAddition(c) || fresh?.type !== 'node'
+    || fresh.version !== expected || Object.keys(fresh.tags ?? {}).length) {
+    openingBaselineRepairs.delete(key);
+    renderChanges();
+    return setStatus(tr('Данные изменились. Повторите проверку перед отправкой.'), true);
+  }
+  openingBaselineRepairs.delete(key);
+  session.correctTagBaseline(key, {}, fresh.version);
+  uploadIssueKeys.delete(key);
+  renderChanges();
+  setStatus(tr('Добавление проёма восстановлено. Геометрия и остальные правки сохранены. Повторите отправку.'));
+}
 function scheduleBackgroundCheck() {
   const depth = session.editDepth();
   if (depth < bgGoodDepth) bgGoodDepth = depth;
@@ -21061,6 +21121,7 @@ async function backgroundCheck() {
   setStatus(tr('Проверка правок: сервер отклонит отправку. {list}', { list: problems.slice(0, 3).join('; ') }), true, links.join('; ') + rollback);
   if (conflicts.length) uploadIssueKeys = new Set(conflicts.map((c) => c.key));
   bgFound = conflicts;
+  if (conflicts.length) void offerOpeningBaselineRepair(conflicts.map(c => c.key));
 }
 /** Конфликты последней фоновой проверки: после отката — какие здания обновить с сервера. */
 let bgFound: { key: string; gone?: string[] }[] = [];
@@ -21224,6 +21285,7 @@ async function doUpload() {
       uploadIssueKeys = new Set(err.conflicts.map((c) => c.key));
       setStatus(tr('Конфликт с сервером. Проверьте правки по ссылкам; ненужные изменения можно убрать и повторить отправку.'), true,
         err.conflicts.map((c) => `<a href="#edit-${encodeURIComponent(c.key)}" data-focus-edit="${esc(c.key)}">${esc(c.key)} (${esc(c.tags.join(', '))})</a>`).join('; '));
+      void offerOpeningBaselineRepair(err.conflicts.map(c => c.key));
     } else if (err instanceof BrokenRingsError) {
       uploadIssueKeys = new Set(err.broken.map((c) => c.key));
       setStatus(err.message, true, err.broken.map((c) =>
@@ -21317,6 +21379,12 @@ statusEl.addEventListener('click', (e) => {
 
 changesEl.addEventListener('click', (e) => {
   const t = e.target as HTMLElement;
+  const repair = t.closest<HTMLElement>('[data-repair-opening-baseline]');
+  if (repair) {
+    e.preventDefault();
+    void repairOpeningBaseline(repair.dataset.repairOpeningBaseline!).catch(err => setStatus((err as Error).message, true));
+    return;
+  }
   if (t.closest('[data-upload]')) return void doUpload();
   const revert = t.closest<HTMLElement>('[data-revert-key]');
   if (revert) {

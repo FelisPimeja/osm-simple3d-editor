@@ -49,3 +49,15 @@ test('building:levels:underground must be a non-negative integer', () => {
   assert.equal(errors('1.5').length, 1);
   assert.equal(errors('two').length, 1);
 });
+
+test('open roofs may have equal top and base, but inverted extents and enclosed parts still fail', () => {
+  const issues = tags => validateTags('way/1', { 'building:part': 'roof', 'roof:shape': 'flat', ...tags });
+  // Match codes rather than localized prose.
+  const dimensional = list => list.filter(i => i.code === 'heights' || i.code === 'levels');
+  assert.equal(dimensional(issues({'building:levels':'2','building:min_level':'2'})).length, 0);
+  assert.equal(dimensional(issues({height:'6',min_height:'6'})).length, 0);
+  assert.equal(dimensional(issues({height:'6','building:levels':'2'})).length, 0);
+  assert.ok(dimensional(issues({'building:levels':'2','building:min_level':'3'})).length);
+  assert.ok(dimensional(issues({height:'6',min_height:'7'})).length);
+  assert.ok(dimensional(issues({wall:'yes','building:levels':'2','building:min_level':'2'})).length);
+});

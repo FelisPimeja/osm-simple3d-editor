@@ -8,9 +8,9 @@
  */
 export const INHERITABLE = ['building:colour', 'roof:colour', 'building:material', 'roof:material'] as const;
 
-/** Часть-кровля без этажей (навес, крыша над пустотой): стен у неё нет — цвет и материал стен не нужны. */
+/** Открытая часть-кровля: этажность задаёт высоту, стены включаются только явно. */
 export function roofOnlyPart(tags: Record<string, string>): boolean {
-  return (tags['building:part'] === 'roof' || tags.building === 'roof') && tags['building:levels'] === undefined;
+  return (tags['building:part'] === 'roof' || tags.building === 'roof') && tags.wall !== 'yes';
 }
 
 const WALL_ONLY = new Set(['building:colour', 'building:material']);

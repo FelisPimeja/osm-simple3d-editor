@@ -1,6 +1,6 @@
 import type { OsmElement, OsmNode, OsmWay } from './api';
-import { joinRings, pointInRing, type LonLat } from './model';
-import { parseLength } from './heights';
+import { isIndoorPath, joinRings, pointInRing, type LonLat } from './model';
+import { LEVEL_HEIGHT, parseLength } from './heights';
 
 /**
  * Дороги и железные дороги: объёмные мосты, тоннели и развязки, а со слоем дорог — и все дороги на земле (эксперимент).
@@ -51,13 +51,16 @@ export function isTunnel(tags: Record<string, string>): boolean {
 }
 
 /** Уровень пути: layer, а без него мост — 1, тоннель — -1, остальное — 0. */
+export const isIndoorRoad = (tags: Record<string, string>): boolean =>
+  (!!tags.indoor && tags.indoor !== 'no') || isIndoorPath(tags);
+
 export function roadLevel(tags: Record<string, string>): number {
   let l = Number.parseFloat(tags.layer ?? '');
   // Indoor-путь без layer: уровень — из level (нижний из перечисленных), как его кладёт план этажа
-  if (!Number.isFinite(l) && tags.indoor && tags.indoor !== 'no' && tags.level) l = Math.min(...tags.level.split(';').map(Number.parseFloat).filter(Number.isFinite));
+  if (!Number.isFinite(l) && isIndoorRoad(tags) && tags.level) l = Math.min(...tags.level.split(';').map(Number.parseFloat).filter(Number.isFinite));
   // Отрицательный layer без тоннеля и навеса — путь на земле (layer лишь порядок отрисовки, а не глубина). Под землёй
   // (location=underground, indoor: вестибюль метро) — это уровень, даже без tunnel
-  const below = isTunnel(tags) || (tags.covered && tags.covered !== 'no') || tags.location === 'underground' || (tags.indoor && tags.indoor !== 'no');
+  const below = isTunnel(tags) || (tags.covered && tags.covered !== 'no') || tags.location === 'underground' || isIndoorRoad(tags);
   if (Number.isFinite(l) && l < 0 && !below) return 0;
   if (Number.isFinite(l)) return Math.max(-5, Math.min(5, Math.round(l)));
   if (isBridge(tags)) return 1;
@@ -66,8 +69,14 @@ export function roadLevel(tags: Record<string, string>): number {
 }
 
 /** Путь сам по себе не на земле: его высота задана тегами, а не подходами. */
+export function roadFloor(tags: Record<string, string>): number | undefined {
+  if (!/^-?\d+(?:\.\d+)?$/.test(tags.level?.trim() ?? '')) return;
+  const floor = Number(tags.level) * LEVEL_HEIGHT;
+  return floor > 0 ? floor : undefined;
+}
+
 export function isElevated(tags: Record<string, string>): boolean {
-  return roadLevel(tags) !== 0 || isBridge(tags) || isTunnel(tags);
+  return roadFloor(tags) !== undefined || roadLevel(tags) !== 0 || isBridge(tags) || isTunnel(tags);
 }
 
 /** Из ответа /map — все дороги и рельсовые пути (какие из них рисовать, решает слой: см. nearElevated). */
@@ -291,7 +300,7 @@ const PARKING_SMALL = new Set(['parking_space', 'bicycle_parking', 'motorcycle_p
  */
 export function roadAreaKind(tags: Record<string, string> | undefined, closed = true): RoadAreaKind | undefined {
   if (!tags || !closed) return;
-  if (tags.building || (tags.indoor && tags.indoor !== 'no') || tags.location === 'underground' || tags.location === 'rooftop') return;
+  if (tags.building || isIndoorRoad(tags) || tags.location === 'underground' || tags.location === 'rooftop') return;
   if (isBridge(tags) || isTunnel(tags) || (Number.parseFloat(tags.layer ?? '0') || 0) !== 0) return;
   const ah = tags['area:highway'];
   if (ah === 'verge' || tags.landuse === 'grass') return 'verge';
@@ -370,7 +379,7 @@ const FOOT_LINE = new Set(['footway', 'path', 'steps', 'cycleway', 'bridleway', 
 export type RoadLineKind = 'road' | 'foot' | 'rail' | 'tram' | 'subway' | 'indoor';
 export const ROAD_LINE_KINDS: RoadLineKind[] = ['road', 'foot', 'rail', 'tram', 'subway', 'indoor'];
 export function roadLineKind(tags: Record<string, string>): RoadLineKind {
-  if (tags.indoor && tags.indoor !== 'no' && !isRailTags(tags)) return 'indoor';
+  if (isIndoorRoad(tags) && !isRailTags(tags)) return 'indoor';
   if (tags.railway === 'tram') return 'tram';
   if (tags.railway === 'subway') return 'subway';
   if (isRailTags(tags)) return 'rail';

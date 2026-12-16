@@ -84,15 +84,14 @@ export function computeHeights(tags: Record<string, string>): Heights {
   else { top = Math.max(min, DEFAULT_WALL_HEIGHT) + roofHeight; source = 'default'; }
 
   top = Math.max(top, min);
-  // У части-кровли без указанного низа оставляем короткую стенку под крышей.
   const roofOnly = tags['building:part'] === 'roof' || tags.building === 'roof';
-  if (roofOnly && levels === undefined && tags.min_height === undefined && minLevel === undefined) {
-    min = Math.max(0, top - roofHeight - 0.3);
-  }
   if (roofOnly && roofShape !== 'flat' && tags['roof:height'] === undefined && roofLevels === undefined
       && height !== undefined && (tags.min_height !== undefined || minLevel !== undefined) && min > 0) {
     roofHeight = top - min;
   }
   roofHeight = Math.min(roofHeight, top - min);
+  // Этажность задаёт отметку кровли, но не превращает навес в закрытый объём.
+  // Явное wall=yes позволяет оставить стены; собственные скаты и фронтоны крыши сохраняются.
+  if (roofOnly && tags.wall !== 'yes') min = top - roofHeight;
   return { min, wallTop: top - roofHeight, top, roofShape, roofHeight, source };
 }

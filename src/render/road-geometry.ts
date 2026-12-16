@@ -1,8 +1,9 @@
-import { looseLength } from '../osm/heights';
-import { isBridge, isElevated, isRailTags, isTunnel, MinHeap, ROAD_LINE_KINDS, roadLevel, roadLineKind, SURFACE_KINDS, type RoadArea, type RoadAreaKind, type RoadWay, kerbHeight } from '../osm/roads';
+import { LEVEL_HEIGHT, looseLength } from '../osm/heights';
+import { exposedParapet, type ParapetCover } from './bridge-parapets';
+import { isBridge, isIndoorRoad, isElevated, isRailTags, isTunnel, MinHeap, ROAD_LINE_KINDS, roadLevel, roadFloor, roadLineKind, SURFACE_KINDS, type RoadArea, type RoadAreaKind, type RoadWay, kerbHeight } from '../osm/roads';
 import { ShapeUtils, Vector2 } from 'three';
 import { type Polygon as ClipPolygon } from 'polygon-clipping';
-import { pointInRing, type LonLat } from '../osm/model';
+import { parseLevels, pointInRing, type LonLat } from '../osm/model';
 import { cleanPolygons, partition, polygonDifference, unionRings, type Footprint } from './road-partition';
 
 /**
@@ -127,6 +128,8 @@ export function bridgeHeights(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     if (a1 + tol < c0 || c1 + tol < a0 || b1 + tol < d0 || d1 + tol < b0) continue;
     if (sideBySide(pts[i], pts[j], tol) >= SIDE_BY_SIDE_MIN_M) parent[find(i)] = find(j);
   }
+  const floorByGroup = new Map<number, number>();
+  ways.forEach((w, i) => { const floor = roadFloor(w.tags); if (floor !== undefined) floorByGroup.set(find(i), Math.max(floorByGroup.get(find(i)) ?? 0, floor)); });
   // По уровням снизу вверх: высоты уровня известны целиком до того, как их проверяют мосты выше
   for (let k = 0; k < order.length;) {
     const l = level[order[k]];
@@ -142,8 +145,9 @@ export function bridgeHeights(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       // layer > 0 без bridge и без путей под ним — только порядок слоёв (проезд над подземным гаражом и т. п.):
       // остаётся на земле, если не входит в цепочку настоящего моста
-      if (h === undefined && !isBridge(ways[i].tags)) continue;
-      out[i] = h ?? (l === 0 ? LOW_BRIDGE_M : l * LEVEL_STEP_M);
+      const floor = floorByGroup.get(find(i));
+      if (h === undefined && !isBridge(ways[i].tags) && floor === undefined) continue;
+      out[i] = floor !== undefined ? Math.max(h ?? 0, floor) : h ?? (l === 0 ? LOW_BRIDGE_M : l * LEVEL_STEP_M);
       top.set(find(i), Math.max(top.get(find(i)) ?? 0, out[i]!));
     }
     for (const i of same) if (raised(i) && top.has(find(i))) out[i] = top.get(find(i));
@@ -1062,7 +1066,15 @@ interface Edge { a: number; b: number; way: number }
 
 /** toLocal — lon/lat в метры сцены (x — восток, y — север). */
 /** Здание под возможным мостом: внешние кольца следа и высоты (низ, верх), м. */
-export interface Obstacle { rings: LonLat[][]; min: number; top: number }
+export interface Obstacle {
+  rings: LonLat[][]; holes?: LonLat[][]; min: number; top: number;
+  /** Явный layer здания: порядок относительно пути, а не физическая высота. */
+  layer?: number;
+  /** Открытая кровля, а не тело здания/моста. min — низ кровли. */
+  roof?: boolean;
+  /** false: высота кровли лишь запасное значение рендера, не ограничение из тегов. */
+  heightKnown?: boolean;
+}
 
 /**
  * Отметки рельефа на регулярной сетке в метрах сцены (x — восток, y — север): узел (i, j) — (x0 + i·step, y0 + j·step),
@@ -1138,7 +1150,7 @@ const PLATFORM_SIDE = 0x9a8c76;
 const AREA_SNAP_M = 6;
 
 /**
- * obstacles — здания: мост над зданием поднимается выше его крыши. ground — и дороги на земле (слой дорог):
+ * obstacles — здания и кровли: layer задаёт порядок над/под, высоты — габарит прохода. ground — и дороги на земле (слой дорог):
  * плоские ленты по ширине (width → lanes → класс), стыки в узлах — miter, на перекрёстках — заплатка.
  */
 /** Числовой ключ клетки сетки (строки «x,y» на сотнях тысяч поисков были заметной долей сборки). */
@@ -1168,7 +1180,7 @@ function inclined(tags: Record<string, string>): boolean {
  */
 function groundUnderBridges(ways: RoadWay[], toLocal: (p: LonLat) => [number, number]): RoadWay[] {
   const loose = (t: Record<string, string>) => isTunnel(t) && !isBridge(t) && !Number.isFinite(Number.parseFloat(t.layer ?? ''))
-    && !t.level && t.location !== 'underground' && !(t.indoor && t.indoor !== 'no');
+    && !t.level && t.location !== 'underground' && !isIndoorRoad(t);
   const cand = ways.map((w, i) => (loose(w.tags) ? i : -1)).filter((i) => i >= 0);
   if (!cand.length) return ways;
   const above = ways.map((w, i) => (roadLevel(w.tags) > 0 || isBridge(w.tags) ? i : -1)).filter((i) => i >= 0);
@@ -1211,6 +1223,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const addVertex = (x: number, y: number) => { xs.push(x); ys.push(y); return xs.length - 1; };
   const edges: Edge[] = [];
   const { heights: wayHeight, group } = bridgeHeights(ways, toLocal);
+  const floorByGroup = new Map<number, number>();
+  ways.forEach((w, i) => { const floor = roadFloor(w.tags); if (floor !== undefined) floorByGroup.set(group[i], Math.max(floorByGroup.get(group[i]) ?? 0, floor)); });
   // Лифт (узел highway=elevator) соединяет уровни, как лестничный марш, но вертикально: у каждого уровня в нём своя
   // вершина (дорожка на земле не тянется пандусом к тоннелю), а между ними — вертикальное ребро (в отладке)
   const elevatorVertex = new Map<string, number>(), elevatorShafts = new Map<number, Set<number>>();
@@ -1223,6 +1237,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const shaft = elevatorShafts.get(n); if (shaft) shaft.add(v); else elevatorShafts.set(n, new Set([v]));
         return v;
       }
+      // Общий OSM-узел — физическое соединение, даже при разных level/layer путей.
+      // Разные отметки в одной точке допустимы только для лифта (ветка выше).
       let v = vertexOf.get(n);
       if (v === undefined) { const [x, y] = toLocal(w.coords[k]); vertexOf.set(n, v = addVertex(x, y)); }
       return v;
@@ -1417,14 +1433,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       underPairs.push({ ei, ej, te, tf, dBase });
     }
   });
-  // Здания под мостом: полотно над крышей с зазором. Не берём поднятые части (низ выше 3 м — мост, скорее,
-  // проходит под ними) и высокие здания (мост идёт рядом, а не над ними)
-  const obs = obstacles.filter((o) => o.min < 3 && o.top <= OBSTACLE_MAX_TOP_M).map((o) => {
+  // Явный layer и открытые кровли участвуют в порядке над/под. Без layer для обычных
+  // зданий сохраняем прежний отбор: поднятые и высокие части не задирают мост.
+  const obs = obstacles.filter((o) => o.layer !== undefined || o.roof || (o.min < 3 && o.top <= OBSTACLE_MAX_TOP_M)).map((o) => {
     const rings = o.rings.map((r) => r.map(toLocal));
+    const holes = (o.holes ?? []).map(r => r.map(toLocal));
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const r of rings) for (const [x, y] of r) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
-    return { rings, top: o.top, box: [x0, y0, x1, y1] };
+    return { rings, holes, min: o.min, top: o.top, layer: o.layer, roof: o.roof, heightKnown: o.heightKnown, box: [x0, y0, x1, y1] };
   });
+  const buildingCaps = new Map<number, number>();
+  const contains = (o: typeof obs[number], p: [number, number]) => o.rings.some(r => pointInRing(p, r)) && !o.holes.some(r => pointInRing(p, r));
+  const aboveWay = (o: typeof obs[number], wi: number) => o.layer !== undefined && o.layer !== level[wi]
+    ? o.layer > level[wi] : !!o.roof && o.min > 0;
+  const supportsWay = (o: typeof obs[number], wi: number) => !o.roof && (o.layer === undefined || o.layer === level[wi]);
   if (obs.length) {
     const ogrid = new Map<number, number[]>();
     obs.forEach((o, oi) => {
@@ -1447,7 +1469,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       for (let i = 0; i < cnt; i++) {
         const t = (i + 0.5) / cnt, pt: [number, number] = [xs[e.a] + (xs[e.b] - xs[e.a]) * t, ys[e.a] + (ys[e.b] - ys[e.a]) * t];
         let top = -Infinity;
-        for (const oi of near) if (obs[oi].rings.some((r) => pointInRing(pt, r))) top = Math.max(top, obs[oi].top);
+        for (const oi of near) if (supportsWay(obs[oi], e.way) && contains(obs[oi], pt)) top = Math.max(top, obs[oi].top);
         if (top > -Infinity) { const l = tops.get(e.way); if (l) l.push(top); else tops.set(e.way, [top]); }
       }
     });
@@ -1480,15 +1502,40 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (seen.has(oi)) continue;
         seen.add(oi);
         const o = obs[oi];
-        const hit = o.rings.some((r) => pointInRing(p, r) || pointInRing(q, r) || r.some((a, i) => segmentsCross(p, q, a, r[(i + 1) % r.length])));
-        if (!hit || (endsOf.get(group[e.way]) ?? []).some((pt) => touches(o, pt))) continue;
-        const bt = bodyTop.get(e.way);
+        const hit = contains(o, p) || contains(o, q) || contains(o, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2])
+          || o.rings.some(r => r.some((a, i) => segmentsCross(p, q, a, r[(i + 1) % r.length])));
+        if (!hit) continue;
+        if (aboveWay(o, e.way)) {
+          // Над головой — нижняя грань здания/кровли, не её верх. Ограничиваем
+          // единое полотно, чтобы под навесом не возникала ступенька на границе.
+          const cap = Math.max(.05, o.min - clearance(ways[e.way].tags) + groundOverBase(ei));
+          // Запасная высота навеса не может отменить явно размеченный этаж моста.
+          if (o.roof && o.heightKnown === false && cap < (floorByGroup.get(group[e.way]) ?? 0)) continue;
+          // Явный этаж — нижняя граница полотна. Противоречивое положение
+          // соседнего здания не превращает размеченный мост в наземную дорожку.
+          const floor = floorByGroup.get(group[e.way]) ?? 0;
+          buildingCaps.set(group[e.way], Math.min(buildingCaps.get(group[e.way]) ?? Infinity, Math.max(floor, cap)));
+          continue;
+        }
+        const explicitBelow = o.layer !== undefined && o.layer < level[e.way];
+        if (!explicitBelow && (endsOf.get(group[e.way]) ?? []).some((pt) => touches(o, pt))) continue;
+        const bt = supportsWay(o, e.way) ? bodyTop.get(e.way) : undefined;
         const c = crossAt.get(ei) ?? { r: 0, need: 0 };
         c.r = Math.max(c.r, 2);
         c.need = Math.max(c.need, (bt !== undefined ? bt : o.top + OBSTACLE_CLEARANCE_M + DECK_M) + groundOverBase(ei));
         crossAt.set(ei, c);
       }
     });
+  }
+  // Пределы кровли применяются до закрепления полотна и расчёта подходов.
+  // Нижние пересечения не должны снова поднять мост сквозь верхнее здание.
+  ways.forEach((_, wi) => {
+    const cap = buildingCaps.get(group[wi]);
+    if (cap !== undefined && raised(wi)) wayHeight[wi] = Math.min(wayHeight[wi]!, cap);
+  });
+  for (const [ei, c] of crossAt) {
+    const g = group[edges[ei].way];
+    c.need = Math.max(floorByGroup.get(g) ?? 0, Math.min(c.need, buildingCaps.get(g) ?? Infinity));
   }
   const crossedGroups = new Set([...crossAt.keys()].map((ei) => group[edges[ei].way]));
   // Мост без найденных пересечений (и тоннели) — ровный целиком на своей высоте. Мост с пересечениями держит
@@ -1501,7 +1548,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   {
     const gEdges = new Map<number, number[]>();
     edges.forEach((e, ei) => {
-      if (!raised(e.way) || crossedGroups.has(group[e.way])) return;
+      if (!raised(e.way) || crossedGroups.has(group[e.way]) || floorByGroup.has(group[e.way])) return;
       const l = gEdges.get(group[e.way]); if (l) l.push(ei); else gEdges.set(group[e.way], [ei]);
     });
     const incident = new Map<number, number[]>();
@@ -1591,6 +1638,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   }
   /** Рампы-переходы (incline, не лестница): уклон — постоянный, перепад уровня на всю длину пути. */
   const transitionRamp = (wi: number) => transitionSteps.has(wi) && ways[wi].tags.highway !== 'steps';
+  // Высота, заимствованная пандусом у соседнего моста, не делает его мостовой
+  // конструкцией. Явный bridge сохраняет настил даже у наклонного пролёта.
+  const deckWay = (wi: number) => isBridge(ways[wi].tags)
+    || ((wayHeight[wi] ?? 0) > 0 && !inclined(ways[wi].tags) && !transitionRamp(wi));
   const pinnedEdge = new Uint8Array(edges.length);
   edges.forEach((e, ei) => {
     if (wayHeight[e.way] === undefined || transitionSteps.has(e.way) || (raised(e.way) && crossedGroups.has(group[e.way]))) return;
@@ -3009,6 +3060,26 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     if (!flat) break;
   }
+  // Indoor-дорожки без явно заданного перехода — горизонтальные площадки.
+  // Работаем с общими вершинами графа, чтобы прилегающие пандусы сохраняли стык.
+  // Лифт уже имеет отдельные вершины на разных отметках и здесь не склеивается.
+  {
+    const flat = ways.map(w => isIndoorRoad(w.tags) && w.tags.incline === undefined && parseLevels(w.tags.level).length <= 1);
+    const parent = new Int32Array(n).fill(-1);
+    const find = (v: number): number => { let r=v; while(parent[r]!==r)r=parent[r]; while(parent[v]!==v){const next=parent[v];parent[v]=r;v=next;}return r; };
+    for(const e of edges)if(flat[e.way]){
+      if(parent[e.a]<0)parent[e.a]=e.a;if(parent[e.b]<0)parent[e.b]=e.b;
+      parent[find(e.b)]=find(e.a);
+    }
+    const planes = new Map<number, { explicit?: number; fallback: number }>();
+    for(const e of edges)if(flat[e.way]){
+      const root=find(e.a),p=planes.get(root)??{fallback:-Infinity};
+      const levels=parseLevels(ways[e.way].tags.level);
+      if(levels.length===1)p.explicit=Math.max(p.explicit??-Infinity,levels[0]*LEVEL_HEIGHT);
+      p.fallback=Math.max(p.fallback,base[e.a]+height[e.a],base[e.b]+height[e.b]);planes.set(root,p);
+    }
+    for(let v=0;v<n;v++)if(parent[v]>=0){const p=planes.get(find(v))!;height[v]=(p.explicit??p.fallback)-base[v];}
+  }
   const drawn = edges.map((e) => wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
   edges.forEach((e, i) => { if (drawn[i]) { drawnAdj[e.a].push(i); drawnAdj[e.b].push(i); } });
@@ -3242,7 +3313,32 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   });
 
   /** Полотно с настилом (мост): под ним пусто. */
-  const isDeck = (ei: number) => isBridge(ways[edges[ei].way].tags) || (wayHeight[edges[ei].way] ?? 0) > 0;
+  const isDeck = (ei: number) => deckWay(edges[ei].way);
+  const deckRings = new Map<number, number[][]>();
+  const deckSearchPad = widths.reduce((max, width) => Math.max(max, width / 2 + 1), 1);
+  const deckRing = (ei: number) => {
+    let ring = deckRings.get(ei);
+    if (ring) return ring;
+    const e = edges[ei], [ax, ay] = leftAt(ei, e.a), [bx, by] = leftAt(ei, e.b);
+    const k = (side: number, v: number) => Number.isNaN(faceHalf[side][v]) ? 1 : faceHalf[side][v] / (vertexWidth[v] / 2);
+    ring = [[xs[e.a]+ax*k(0,e.a),ys[e.a]+ay*k(0,e.a)], [xs[e.b]+bx*k(0,e.b),ys[e.b]+by*k(0,e.b)],
+      [xs[e.b]-bx*k(1,e.b),ys[e.b]-by*k(1,e.b)], [xs[e.a]-ax*k(1,e.a),ys[e.a]-ay*k(1,e.a)]];
+    deckRings.set(ei, ring); return ring;
+  };
+  const parapet = (ei: number, a: number[], b: number[]) => {
+    const e = edges[ei], covers: ParapetCover[] = [], seen = new Set<number>();
+    const pad = deckSearchPad;
+    for (let gx=Math.floor((Math.min(a[0],b[0])-pad)/CELL);gx<=Math.floor((Math.max(a[0],b[0])+pad)/CELL);gx++)
+      for(let gy=Math.floor((Math.min(a[1],b[1])-pad)/CELL);gy<=Math.floor((Math.max(a[1],b[1])+pad)/CELL);gy++)
+        for(const fj of grid.get(gk(gx,gy))??[]){
+          if(seen.has(fj))continue;seen.add(fj);
+          const f=edges[fj];
+          if(f.way===e.way || !drawn[fj] || !isDeck(fj) || group[f.way]!==group[e.way])continue;
+          covers.push({ring:deckRing(fj),heightAt:(x,y)=>heightOnEdge(fj,x,y)});
+        }
+    for(const [p,q] of exposedParapet([a[0],a[1],a[2]],[b[0],b[1],b[2]],covers))
+      quad(solid,solidC,PARAPET,p,q,[q[0],q[1],q[2]+PARAPET_M],[p[0],p[1],p[2]+PARAPET_M]);
+  };
   /**
    * Свободное место сбоку от края полотна (точка, направление наружу) до края ближайшего другого пути, м. Пути
    * над откосом (мост выше top) не мешают.
@@ -3310,7 +3406,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         quad(solid, solidC, RAIL, at(a2, ha), at(b2, hb), at(b2, hb + RAIL_H_M), at(a2, ha + RAIL_H_M));
       }
     }
-    if (isBridge(tags) || (wayHeight[e.way] ?? 0) > 0) {
+    if (deckWay(e.way)) {
       // Настил: низ и боковины, парапеты по краям
       const da = ha - DECK_M, db = hb - DECK_M;
       quad(solid, solidC, CONCRETE, at(La, da), at(Ra, da), at(Rb, db), at(Lb, db));
@@ -3321,8 +3417,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (!onTop[0][ei] && !joined[0][ei]) quad(solid, solidC, CONCRETE, at(La, ha), at(Lb, hb), at(Lb, db), at(La, da));
       if (!onTop[1][ei] && !joined[1][ei]) quad(solid, solidC, CONCRETE, at(Ra, ha), at(Rb, hb), at(Rb, db), at(Ra, da));
       if (!PATHS.has(tags.highway) || isBridge(tags)) {
-        if (!onTop[0][ei] && !joined[0][ei]) quad(solid, solidC, PARAPET, at(La, ha), at(Lb, hb), at(Lb, hb + PARAPET_M), at(La, ha + PARAPET_M));
-        if (!onTop[1][ei] && !joined[1][ei]) quad(solid, solidC, PARAPET, at(Ra, ha), at(Rb, hb), at(Rb, hb + PARAPET_M), at(Ra, ha + PARAPET_M));
+        if (!onTop[0][ei] && !joined[0][ei]) parapet(ei, at(La, ha), at(Lb, hb));
+        if (!onTop[1][ei] && !joined[1][ei]) parapet(ei, at(Ra, ha), at(Rb, hb));
       }
     } else {
       // Подход на насыпи: подпорные стенки до земли; у железной дороги — откосы 1 : 1,5, насколько позволяет место
@@ -3420,7 +3516,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const top = isRailTags(te) && isRailTags(tf) ? BALLAST : PATHS.has(te.highway) && PATHS.has(tf.highway) ? PATH_TOP : ASPHALT;
     quad(solid, solidC, top, pa, pb, qb, qa);
     // Между подходами — насыпь до земли, под ней не видно; между мостами — низ настила
-    if ((wayHeight[e.way] ?? 0) > 0 || (wayHeight[f.way] ?? 0) > 0) quad(solid, solidC, CONCRETE, [pa[0], pa[1], pa[2] - DECK_M], [qa[0], qa[1], qa[2] - DECK_M], [qb[0], qb[1], qb[2] - DECK_M], [pb[0], pb[1], pb[2] - DECK_M]);
+    if (deckWay(e.way)) quad(solid, solidC, CONCRETE, [pa[0], pa[1], pa[2] - DECK_M], [qa[0], qa[1], qa[2] - DECK_M], [qb[0], qb[1], qb[2] - DECK_M], [pb[0], pb[1], pb[2] - DECK_M]);
   }
 
   // Разделитель посередине между встречными проезжими частями общего полотна: невысокий бортик по стыку лент
@@ -3494,9 +3590,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   edges.forEach((e, ei) => {
     if (!drawn[ei]) return;
     const tags = ways[e.way].tags;
-    if (!isBridge(tags) && !((wayHeight[e.way] ?? 0) > 0)) return;
+    if (!deckWay(e.way)) return;
     // Коридор внутри здания (indoor) держит само здание — опоры не нужны
-    if (tags.indoor && tags.indoor !== 'no') return;
+    if (isIndoorRoad(tags)) return;
     // Тротуар на общем полотне с проезжей частью держится на её опорах
     if (PATHS.has(tags.highway) && [0, 1].some((k) => neighbour[k][ei] >= 0 && !PATHS.has(ways[edges[neighbour[k][ei]].way].tags.highway))) return;
     const l = pierWays.get(e.way); if (l) l.push(ei); else pierWays.set(e.way, [ei]);

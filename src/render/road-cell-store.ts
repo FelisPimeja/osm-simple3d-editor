@@ -15,7 +15,7 @@ const TOUCH_MS = 3_600_000;
  * сборки (правка road-geometry сразу даёт новую версию, старые ячейки не подсовываются).
  */
 const version: Promise<string> = import.meta.env.DEV
-  ? Promise.all([import('./road-geometry.ts?raw'), import('./road-partition.ts?raw'), import('../osm/roads.ts?raw'), import('./road-geometry-worker.ts?raw')])
+  ? Promise.all([import('./road-geometry.ts?raw'), import('./bridge-parapets.ts?raw'), import('./road-partition.ts?raw'), import('../osm/roads.ts?raw'), import('./road-geometry-worker.ts?raw')])
     .then((ms) => hash(ms.map((m) => m.default).join('\n')))
     .catch(() => `dev${Date.now()}`)
   : Promise.resolve(typeof __BUILD__ === 'string' ? __BUILD__ : '0');

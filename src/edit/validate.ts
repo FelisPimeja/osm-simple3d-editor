@@ -2,6 +2,7 @@ import { solidWall, wallLocalPolygons, nearestSolidFace, DOOR_ON_FACE, cutSolidW
 import polygonClipping, { type MultiPolygon } from 'polygon-clipping';
 import { entranceOf, parseLevels, pointInRing, transitOf, pointOnSurface, type BuildingGroup, type Feature3D, type IndoorFeature, type LonLat, type Polygon } from '../osm/model';
 import { computeHeights, parseLength, roofShapeOf } from '../osm/heights';
+import { roofOnlyPart } from '../osm/inherit';
 import { ROOF_SHAPES } from './tag-form';
 import { tr, trn } from '../i18n';
 import { floatingParts } from '../osm/floating';
@@ -249,17 +250,18 @@ export function validateTags(key: string, t: Record<string, string>, hasParts = 
   if (t['building:min_level'] !== undefined && t['building:levels'] === undefined) add('warning', 'levels', tr('building:min_level без building:levels — число этажей части не определено.'), dropMinLevel);
   if (Number(t['building:levels']) === 0 && !(Number(t['building:levels:underground']) > 0)) add('warning', 'levels', tr('building:levels=0 — у здания нет надземных этажей (подземное — с building:levels:underground).'));
   const height = parseLength(t.height), min = parseLength(t.min_height), roof = parseLength(t['roof:height']);
+  const roofOnly = roofOnlyPart(t);
   const before = out.length;
-  if (height !== undefined && min !== undefined && min >= height) {
+  if (height !== undefined && min !== undefined && (min > height || (min === height && !roofOnly))) {
     add('error', 'heights', tr('min_height ({min} м) не меньше height ({height} м) — объём вывернут. height отсчитывают от земли до верха, а не от min_height.', { min: fmt(min), height: fmt(height) }));
   } else if (height !== undefined && roof !== undefined && roofShapeOf(t) !== 'flat' && roof > height - (min ?? 0) + 0.01) {
     add('warning', 'heights', tr('roof:height ({roof} м) больше высоты объёма ({height} м) — крыша обрезана.', { roof: fmt(roof), height: fmt(height - (min ?? 0)) }));
   }
   const levels = Number(t['building:levels']), minLevel = Number(t['building:min_level']);
-  if (t['building:levels'] !== undefined && t['building:min_level'] !== undefined && Number.isFinite(levels) && Number.isFinite(minLevel) && levels <= minLevel) {
+  if (t['building:levels'] !== undefined && t['building:min_level'] !== undefined && Number.isFinite(levels) && Number.isFinite(minLevel) && (levels < minLevel || (levels === minLevel && !roofOnly))) {
     add('error', 'levels', tr('building:levels ({levels}) не больше building:min_level ({min}) — '
       + 'building:levels считает этажи от земли, включая пропущенные снизу.', { levels: t['building:levels'], min: t['building:min_level'] }));
-  } else if (out.length === before && height !== undefined && t['building:levels'] !== undefined && Number.isFinite(levels) && levels > (Number(minLevel) || 0)) {
+  } else if (!roofOnly && out.length === before && height !== undefined && t['building:levels'] !== undefined && Number.isFinite(levels) && levels > (Number(minLevel) || 0)) {
     const h = computeHeights(t);
     const step = (h.wallTop - h.min) / (levels - (Number(minLevel) || 0));
     if (step < MIN_LEVEL_HEIGHT || step > MAX_LEVEL_HEIGHT) {

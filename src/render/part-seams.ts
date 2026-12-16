@@ -19,6 +19,73 @@ const SEAM_EPS = 0.02;
 /** Сторон в одном пересчёте — меньше этого (2^22): номер стороны — младшие разряды ключа. */
 const SIDE_SPAN = 2 ** 22;
 
+type Interval = [number, number];
+/** Участки параллельного ребру луча внутри горизонтального треугольника. */
+function triangleInterval(P: Float32Array, o: number, x: number, y: number, dx: number, dy: number, len: number): Interval | undefined {
+  const area = (P[o + 3] - P[o]) * (P[o + 7] - P[o + 1]) - (P[o + 4] - P[o + 1]) * (P[o + 6] - P[o]);
+  if (Math.abs(area) < 1e-10) return;
+  const sign = Math.sign(area);
+  let lo = 0, hi = len;
+  for (let k = 0; k < 3; k++) {
+    const a = o + k * 3, b = o + ((k + 1) % 3) * 3;
+    const ex = P[b] - P[a], ey = P[b + 1] - P[a + 1];
+    const v = sign * (ex * (y - P[a + 1]) - ey * (x - P[a]));
+    const slope = sign * (ex * dy - ey * dx);
+    if (Math.abs(slope) < 1e-10) { if (v < -1e-8) return; }
+    else if (slope > 0) lo = Math.max(lo, -v / slope);
+    else hi = Math.min(hi, -v / slope);
+    if (hi <= lo) return;
+  }
+  return [lo, hi];
+}
+
+/** Верх колонны внутри кровли и Т-стыки без общих узлов. Убираем лишь участки,
+ * покрытые горизонтальной поверхностью с ОБЕИХ сторон; отверстия и уступы остаются.
+ * Собственные треугольники нужны для стыка двух соседних крыш, чужие — обязательны. */
+export function dropFlatSeams(it: Omit<SeamItem, 'edges'>, neighbours: Omit<SeamItem, 'edges'>[], edges: Float32Array): Float32Array {
+  const out: number[] = [];
+  const triangles = [it, ...neighbours].map(item => {
+    const P = item.positions, offsets: number[] = [];
+    for (let o = 0; o < P.length - item.floorVertices * 3; o += 9) {
+      if (Math.abs(P[o + 2] - P[o + 5]) < 1e-5 && Math.abs(P[o + 2] - P[o + 8]) < 1e-5) offsets.push(o);
+    }
+    return { item, offsets };
+  });
+  for (let s = 0; s < edges.length; s += 6) {
+    const x = edges[s], y = edges[s + 1], z = edges[s + 2];
+    const vx = edges[s + 3] - x, vy = edges[s + 4] - y, len = Math.hypot(vx, vy);
+    if (Math.abs(z - edges[s + 5]) > 1e-5 || len < SEAM_EPS) { out.push(...edges.subarray(s, s + 6)); continue; }
+    const dx = vx / len, dy = vy / len;
+    const sides: { range: Interval; other: boolean }[][] = [[], []];
+    for (const { item, offsets } of triangles) {
+      const box = item.box;
+      if (box.min.x > Math.max(x, x + vx) + .002 || box.max.x < Math.min(x, x + vx) - .002
+        || box.min.y > Math.max(y, y + vy) + .002 || box.max.y < Math.min(y, y + vy) - .002) continue;
+      const P = item.positions;
+      for (const o of offsets) {
+        if (Math.abs(P[o + 2] - z) > 1e-4) continue;
+        for (let side = 0; side < 2; side++) {
+          const offset = side ? .001 : -.001;
+          const range = triangleInterval(P, o, x - dy * offset, y + dx * offset, dx, dy, len);
+          if (range) sides[side].push({ range, other: item !== it });
+        }
+      }
+    }
+    const covered: Interval[] = [];
+    for (const a of sides[0]) for (const b of sides[1]) {
+      if (!a.other && !b.other) continue;
+      const lo = Math.max(a.range[0], b.range[0]), hi = Math.min(a.range[1], b.range[1]);
+      if (hi > lo) covered.push([lo, hi]);
+    }
+    covered.sort((a, b) => a[0] - b[0]);
+    const emit = (a: number, b: number) => { if (b - a > 1e-5) out.push(x + dx * a, y + dy * a, z, x + dx * b, y + dy * b, z); };
+    let at = 0;
+    for (const [lo, hi] of covered) { emit(at, lo); at = Math.max(at, hi); }
+    emit(at, len);
+  }
+  return new Float32Array(out);
+}
+
 /** Ключ вершины: координаты с точностью до сантиметра, 31-битный хеш (совпадения отсеет проверка на прямой). */
 function vertexKey(x: number, y: number, z: number): number {
   return (Math.imul(Math.round(x * 100), 73856093) ^ Math.imul(Math.round(y * 100), 19349663) ^ Math.imul(Math.round(z * 100), 83492791)) >>> 1;
@@ -191,7 +258,7 @@ export function dropPartSeams(items: SeamItem[], wallAngle: number, flatAngle: n
         else if (c0 > 0 || c1 < len) { out = new Float32Array(segs.length + 6); out.set(segs.subarray(0, s)); n = s; emit(px + dx * c0, py + dy * c0, pz + dz * c0, px + dx * c1, py + dy * c1, pz + dz * c1); }
       }
     }
-    result[a] = out ? out.slice(0, n) : segs;
+    result[a] = dropFlatSeams(it, near[a].map(b => items[b]), out ? out.slice(0, n) : segs);
     seamCache.set(segs, { positions: it.positions, deps: near[a].map((b) => items[b].positions), wallCos, flatCos, edges: result[a] });
   }
   return result;

@@ -39,7 +39,7 @@ import { dropJitter } from './jitter';
 import { floatingParts } from '../osm/floating';
 import { INDOOR_GATES, entranceOf, facadeEntranceOf, isWallWindow, pointInRing, pointOnSurface, type Feature3D, type IndoorKind, type LonLat, type Polygon } from '../osm/model';
 import { gateWidth } from '../osm/barriers';
-import { dropPartSeams } from './part-seams';
+import { dropFlatSeams as dropCoveredFlatEdges, dropPartSeams } from './part-seams';
 import { COUNTER_DEPTH, closedCounterSplit, counterRing, isClosedCounterRing } from './counter-ring';
 import { edgePass } from './edge-pass';
 import { silhouetteEdges, type SilhouetteEdges } from './silhouette-edges';
@@ -166,6 +166,11 @@ const DOOR_AXIS_MATERIAL = new THREE.LineDashedMaterial({ color: 0x2563eb, dashS
 export const DOOR_SELECTED_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x2563eb });
 /** Вход на фасаде (entrance=*): белый прямоугольник 1×2 м чуть перед стеной, с тёмной обводкой. */
 const ENTRANCE_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const OPEN_ENTRANCE_MARKER = new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide, transparent: true, opacity: 0.4, depthWrite: false });
+const OPEN_ENTRANCE_SELECTED = OPEN_ENTRANCE_MARKER.clone();
+OPEN_ENTRANCE_SELECTED.color.setHex(0x2563eb);
+const OPEN_ENTRANCE_HALF = 0.55;
+
 const ENTRANCE_SELECTED_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x97beff, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
 const ENTRANCE_LINE_MATERIAL = new THREE.LineBasicMaterial({ color: 0x57534e });
 /** Козырёк над входом (covered=yes) — белая плита, как здания. */
@@ -3095,7 +3100,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     for (const m of [MATERIAL, THIN_MATERIAL, GLASS_MATERIAL, EDGE_MATERIAL, HIDDEN_EDGE_MATERIAL]) m.clippingPlanes = shellPlanes;
     // Lower-floor entrances remain on the facade after the solid shell becomes
     // dashed floor boxes. Only the upper cut should hide entrance rectangles.
-    for (const m of [ENTRANCE_MATERIAL, ENTRANCE_SELECTED_MATERIAL, ENTRANCE_LINE_MATERIAL, ...entranceTints.values()]) m.clippingPlanes = planes;
+    for (const m of [ENTRANCE_MATERIAL, ENTRANCE_SELECTED_MATERIAL, OPEN_ENTRANCE_MARKER, OPEN_ENTRANCE_SELECTED, ENTRANCE_LINE_MATERIAL, ...entranceTints.values()]) m.clippingPlanes = planes;
     for (const m of [ESCALATOR_BELT, ESCALATOR_SIDE, ESCALATOR_STEP, ESCALATOR_BALUSTRADE, ESCALATOR_HANDRAIL,
       ESCALATOR_PALE_BELT, ESCALATOR_PALE_SIDE, ESCALATOR_PALE_STEP, ESCALATOR_PALE_BALUSTRADE, ESCALATOR_PALE_HANDRAIL,
       STAIRS_MATERIAL, STAIRS_PALE, STAIRS_RAIL, STAIRS_PALE_RAIL, STAIRS_NOSING, STAIRS_PALE_NOSING]) m.clippingPlanes = planes;
@@ -7588,7 +7593,9 @@ export class BuildingsLayer implements CustomLayerInterface {
         new THREE.Vector3(lo.x * e.t[0] + lo.y * e.t[1], -(lo.x * e.n[0] + lo.y * e.n[1]), lo.z),
         new THREE.Vector3(dir.x * e.t[0] + dir.y * e.t[1], -(dir.x * e.n[0] + dir.y * e.n[1]), dir.z));
       const w = (e.width ?? ENTRANCE_WIDTH) / 2 + 0.15, depth = e.window ? WINDOW_DEPTH : Math.max(0, -ENTRANCE_OFFSET);
-      const box = new THREE.Box3(new THREE.Vector3(-w, -0.05, -0.15), new THREE.Vector3(w, depth + 0.05, (e.window?.height ?? e.height ?? ENTRANCE_HEIGHT) + 0.15));
+      const box = e.groundMarker
+        ? new THREE.Box3(new THREE.Vector3(-OPEN_ENTRANCE_HALF, -OPEN_ENTRANCE_HALF, 0), new THREE.Vector3(OPEN_ENTRANCE_HALF, OPEN_ENTRANCE_HALF, 0.06))
+        : new THREE.Box3(new THREE.Vector3(-w, -0.05, -0.15), new THREE.Vector3(w, depth + 0.05, (e.window?.height ?? e.height ?? ENTRANCE_HEIGHT) + 0.15));
       if (!local.intersectBox(box, hit)) continue;
       const t = hit.distanceTo(local.origin);
       if (t < bestT) { best = e.id; bestT = t; bestAt = ray.at(t / ray.direction.length(), new THREE.Vector3()); }
@@ -7697,7 +7704,7 @@ export class BuildingsLayer implements CustomLayerInterface {
           // Так же и вход у земли под поднятой видимой частью (узел её контура над входом нижней): при изоляции его нет
           const h = computeHeights(it.tags), z = place?.z ?? floorZ;
           const outside = !!partsHidden && z !== undefined && (z < min - 0.3 || z >= min + h.top - h.min);
-          if (place && (!(offstage || outside) || onShownWall(place.p, place.z))) { const dh = fittedDoorHeight(tags.get(id), it.tags, skillionWallTopAt(rings[0], h, it.tags, place.p)); best.set(id, { place: { id, ...place, z: place.z + gz, width: tagWidth(tags.get(id)), height: dh, wings: doorWings(tags.get(id)), colour: tags.get(id)!.colour, canopy: canopyHeight(tags.get(id), it.tags, dh) }, rank }); }
+          if (place && (!(offstage || outside) || (door.door === 'no' && !partsHidden) || onShownWall(place.p, place.z))) { const dh = fittedDoorHeight(tags.get(id), it.tags, skillionWallTopAt(rings[0], h, it.tags, place.p)); best.set(id, { place: { id, ...place, z: place.z + gz, width: tagWidth(tags.get(id)), height: dh, wings: doorWings(tags.get(id)), colour: tags.get(id)!.colour, canopy: canopyHeight(tags.get(id), it.tags, dh) }, rank }); }
         }));
       }
       // Вход на стене, но не узел контура (дверь indoor-стены на фасаде): на ближайшей стороне, по своей точке
@@ -7733,6 +7740,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (!best.size) return;
     const root = new THREE.Group();
     const plain: number[] = [], selected: number[] = [], lines: number[] = [], lowerDoors: number[] = [];
+    const markers: number[] = [], selectedMarkers: number[] = [];
     /** Входы со своим цветом (colour=*) — по цвету отдельным мешем. */
     const painted = new Map<string, number[]>();
     const level = g === this.groups.get(FOCUS_GROUP) ? this.level : undefined;
@@ -7743,6 +7751,29 @@ export class BuildingsLayer implements CustomLayerInterface {
     const planWallAt = (q: Pt) => planSegs.some((r) => r.some((a, i) => (i + 1 < r.length || r.length > 2) && distToSegment(q, a, r[(i + 1) % r.length]) <= ENTRANCE_ON_WALL + 0.3));
     const onPlan = (e: EntrancePlace) => !!level && e.z >= level.floor - 1e-3 && planWallAt(e.p);
     for (const { place: e } of best.values()) {
+      if (!e.window && tags.get(e.id)?.door === 'no' && !onPlan(e) && !g.items.some(it => {
+        if (strokeOnly(g, it) || g.hidden.has(it.feature.key) || roofOnlyPart(it.tags)) return false;
+        const z = e.z - (onMap && !g.focusScene ? groundFor(it.feature) : 0);
+        if (z < it.box.min.z - 0.05 || z >= it.box.max.z) return false;
+        return it.feature.polygons.some(p => [p.outer, ...p.inners].some(ring => {
+          const points = ring.map(g.toLocal);
+          return points.some((a, i) => distToSegment(e.p, a, points[(i + 1) % points.length]) <= ENTRANCE_ON_WALL);
+        }));
+      })) {
+        e.groundMarker = true;
+        g.entrances.push(e);
+        const active = this.entrancesSelected.includes(e.id) || lit.has(e.id) || e.id === this.entranceHovered;
+        const out = active ? selectedMarkers : markers;
+        const [x, y] = e.p, d = OPEN_ENTRANCE_HALF, z = e.z + 0.02;
+        const corner = (u: number, v: number): Pt => [x + u * e.t[0] + v * e.n[0], y + u * e.t[1] + v * e.n[1]];
+        const a = corner(-d, -d), b = corner(d, -d), c = corner(d, d), dCorner = corner(-d, d);
+        out.push(...a, z, ...b, z, ...c, z, ...a, z, ...c, z, ...dCorner, z);
+        const halfWidth = (e.width ?? ENTRANCE_WIDTH) / 2;
+        const left = corner(-halfWidth, 0), right = corner(halfWidth, 0);
+        const top = e.z + (e.height ?? ENTRANCE_HEIGHT);
+        lines.push(...left, e.z, ...left, top, ...left, top, ...right, top, ...right, top, ...right, e.z);
+        continue;
+      }
       g.entrances.push(e);
       // План этажа рисует проём и маркер двери сам; вход ниже выбранного этажа — на сплошном фасаде, нужен прямоугольник
       if (onPlan(e)) continue;
@@ -7794,7 +7825,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       .flatMap((it) => it.feature.polygons.map((p) => p.outer.map(g.toLocal)));
     const canopy: number[] = [], canopySel: number[] = [];
     for (const e of g.entrances) {
-      if (e.canopy === undefined || e.window) continue;
+      if (e.canopy === undefined || e.window || e.groundMarker) continue;
       const probe: Pt = [e.p[0] + e.n[0] * CANOPY_DEPTH / 2, e.p[1] + e.n[1] * CANOPY_DEPTH / 2];
       if (roofs.some((r) => pointInLocalRing(probe, r))) continue;
       const extra = entranceOf(g.entranceTags.get(e.id)) === 'staircase' ? CANOPY_EXTRA_WIDTH_STAIRCASE : CANOPY_EXTRA_WIDTH;
@@ -7821,7 +7852,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       mesh.frustumCulled = false;
       root.add(mesh);
     }
-    for (const [pos, mat] of [[plain, ENTRANCE_MATERIAL], [selected, ENTRANCE_SELECTED_MATERIAL], ...[...painted].map(([c, pos]) => [pos, entranceTintMaterial(c)] as const)] as const) {
+    for (const [pos, mat] of [[plain, ENTRANCE_MATERIAL], [selected, ENTRANCE_SELECTED_MATERIAL], [markers, OPEN_ENTRANCE_MARKER], [selectedMarkers, OPEN_ENTRANCE_SELECTED], ...[...painted].map(([c, pos]) => [pos, entranceTintMaterial(c)] as const)] as const) {
       if (!pos.length) continue;
       const geom = new THREE.BufferGeometry();
       geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -7842,7 +7873,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const o of [dot, ring]) { o.userData.entrancePoint = true; o.renderOrder = 5; o.frustumCulled = false; root.add(o); }
     }
     // Одно выбранное окно — ручки: по бокам (ширина), снизу (подоконник) и сверху (высота)
-    const win = this.entrancesSelected.length === 1 && g === this.groups.get(FOCUS_GROUP) ? g.entrances.find((e) => e.id === this.entrancesSelected[0] && !onPlan(e)) : undefined;
+    const win = this.entrancesSelected.length === 1 && g === this.groups.get(FOCUS_GROUP) ? g.entrances.find((e) => e.id === this.entrancesSelected[0] && !e.groundMarker && !onPlan(e)) : undefined;
     if (win) for (const [, v] of windowHandlePoints(win)) {
       const h = this.fixedWindowHandle(new THREE.Mesh(WINDOW_HANDLE_GEO, WINDOW_HANDLE_MATERIAL));
       h.position.copy(v);
@@ -8732,16 +8763,25 @@ export class BuildingsLayer implements CustomLayerInterface {
       const c = this.selected.has(it.feature.key) || this.hovered === it.feature.key ? STROKE_SELECTED : STROKE_COLOUR;
       const z = bare || it.box.isEmpty() ? g.footprint : it.box.max.z;
       const selected = focusGroup && strokeOnly(g, it) && this.selected.has(it.feature.key);
+      const itemLines: number[] = [];
       for (const p of it.feature.polygons) {
         for (const ring of [p.outer, ...p.inners]) {
           const pts = ring.map(g.toLocal);
           for (let i = 0; i < pts.length; i++) {
             const a = pts[i], b = pts[(i + 1) % pts.length];
-            (selected ? fat : lines).push(a[0], a[1], z, b[0], b[1], z);
-            if (!selected) colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
+            (selected ? fat : itemLines).push(a[0], a[1], z, b[0], b[1], z);
           }
         }
         if (selected) fill.push(...bottomTriangles([{ outer: p.outer.map(g.toLocal), inners: p.inners.map((r) => r.map(g.toLocal)) }], z));
+      }
+      // Плоские кровли имеют отдельную обводку (включая inner): она тоже может быть
+      // внутренним швом, если отверстие заполнено верхней гранью соседней части.
+      const filtered = this.graphics.partSeams && !bare
+        ? dropCoveredFlatEdges(it, g.items.filter(other => other !== it && !g.hidden.has(other.feature.key) && !strokeOnly(g, other)), new Float32Array(itemLines))
+        : itemLines;
+      for (let i = 0; i < filtered.length; i += 6) {
+        lines.push(filtered[i], filtered[i + 1], filtered[i + 2], filtered[i + 3], filtered[i + 4], filtered[i + 5]);
+        colors.push(c.r, c.g, c.b, c.r, c.g, c.b);
       }
     }
     if (fat.length) {
@@ -8791,7 +8831,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     g.edges = edgeLines(edgeItems, EDGE_MATERIAL, !!this.graphics.partSeams);
     paneEyeHook(g.edges, g.silhouetteEye);
     if (this.level && g === this.groups.get(FOCUS_GROUP)) g.edges.visible = false;
-    const silhouettes = silhouetteLines(edgeItems, EDGE_MATERIAL, g.silhouetteEye);
+    const silhouettes = silhouetteLines(edgeItems, EDGE_MATERIAL, g.silhouetteEye, !!this.graphics.partSeams);
     if (silhouettes) g.edges.add(silhouettes);
     if (this.level && g === this.groups.get(FOCUS_GROUP)) {
       const positions = g.edges.geometry.getAttribute('position').array as Float32Array;
@@ -9162,8 +9202,8 @@ function matchSegments(a: Float32Array, b: Float32Array): [Float32Array, Float32
 
 const silhouetteCache = new WeakMap<Float32Array, { wallVertices: number; roofEnd: number; edges: SilhouetteEdges }>();
 /** Края гладких поверхностей объектов; нет таких — undefined. */
-function silhouetteData(items: Item[]): SilhouetteEdges | undefined {
-  const parts = items.map((it) => {
+function silhouetteData(items: Item[], seams = false): SilhouetteEdges | undefined {
+  let parts = items.map((it) => {
     const roofEnd = CURVED_ROOFS.has(it.tags['roof:shape'] ?? 'flat') ? it.positions.length / 3 - it.floorVertices : it.wallVertices;
     const hit = silhouetteCache.get(it.positions);
     if (hit?.wallVertices === it.wallVertices && hit.roofEnd === roofEnd) return hit.edges;
@@ -9171,6 +9211,29 @@ function silhouetteData(items: Item[]): SilhouetteEdges | undefined {
     silhouetteCache.set(it.positions, { wallVertices: it.wallVertices, roofEnd, edges });
     return edges;
   });
+  if (seams) {
+    const filtered = dropPartSeams(items.map((it, i) => ({ ...it, edges: parts[i].lines })), EDGE_ANGLE, PLANAR_ROOF_EDGE_ANGLE);
+    parts = parts.map((part, i) => {
+      const lines = filtered[i], faces = new Float32Array(lines.length * 2);
+      // Фильтр сохраняет порядок, но может разделить отрезок: нормали обеих граней
+      // для каждого оставшегося фрагмента берём у исходного ребра.
+      let source = 0;
+      for (let s = 0; s < lines.length; s += 6) {
+        for (; source < part.lines.length; source += 6) {
+          const p = part.lines, dx = p[source + 3] - p[source], dy = p[source + 4] - p[source + 1], dz = p[source + 5] - p[source + 2];
+          const len2 = dx * dx + dy * dy + dz * dz;
+          const matches = (o: number) => {
+            const x = lines[o] - p[source], y = lines[o + 1] - p[source + 1], z = lines[o + 2] - p[source + 2];
+            const t = len2 ? (x * dx + y * dy + z * dz) / len2 : 0;
+            return t >= -.001 && t <= 1.001 && Math.hypot(x - t * dx, y - t * dy, z - t * dz) < .02;
+          };
+          if (matches(s) && matches(s + 3)) break;
+        }
+        faces.set(part.faces.subarray(source * 2, source * 2 + 12), s * 2);
+      }
+      return { lines, faces };
+    });
+  }
   const count = parts.reduce((n, e) => n + e.lines.length, 0);
   if (!count) return undefined;
   const lines = new Float32Array(count), faces = new Float32Array(count * 2);
@@ -9180,8 +9243,8 @@ function silhouetteData(items: Item[]): SilhouetteEdges | undefined {
 }
 
 /** Края гладких поверхностей объектов одним LineSegments с копией материала source. */
-function silhouetteLines(items: Item[], source: THREE.LineBasicMaterial, eye: { value: THREE.Vector3 }): THREE.LineSegments | undefined {
-  const edges = silhouetteData(items);
+function silhouetteLines(items: Item[], source: THREE.LineBasicMaterial, eye: { value: THREE.Vector3 }, seams = false): THREE.LineSegments | undefined {
+  const edges = silhouetteData(items, seams);
   if (!edges) return undefined;
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(edges.lines, 3));
@@ -10400,7 +10463,7 @@ function strokeOnly(g: MeshGroup, it: Item): boolean {
   return it.feature.hasParts || g.flat.has(it.feature.key);
 }
 /** Вход на стене: точка у основания (м сцены), направление стены t и наружная нормаль n (единичные), низ z. */
-export interface EntrancePlace { id: number; p: Pt; t: Pt; n: Pt; z: number; width?: number; /** Высота проёма входа (height), м. */ height?: number; /** Створки входа (door:wings). */ wings?: number; /** Цвет полотна (colour=*). */ colour?: string; /** Низ козырька над входом (covered=yes) от порога, м. */ canopy?: number; /** Окно по тегам (window=*): z — подоконник, высота проёма. */ window?: { height: number; outline?: Pt[]; /** Пол этажа окна, м сцены (подоконник — от него). */ floor?: number } }
+export interface EntrancePlace { id: number; groundMarker?: boolean; p: Pt; t: Pt; n: Pt; z: number; width?: number; /** Высота проёма входа (height), м. */ height?: number; /** Створки входа (door:wings). */ wings?: number; /** Цвет полотна (colour=*). */ colour?: string; /** Низ козырька над входом (covered=yes) от порога, м. */ canopy?: number; /** Окно по тегам (window=*): z — подоконник, высота проёма. */ window?: { height: number; outline?: Pt[]; /** Пол этажа окна, м сцены (подоконник — от него). */ floor?: number } }
 
 /**
  * Контур проёма окна по window:shape и window:top:shape (выпуклый, против часовой): вдоль стены от середины и вверх
@@ -10756,7 +10819,8 @@ function passageWalls(walls: number[], polys: LocalPolygon[], passage: { ceiling
 function prepItem(g: MeshGroup, f: Feature3D) {
   // Свои теги главнее унаследованных; в данных объекта ничего не меняется — только для рисования
   const inherited = inheritFor(f);
-  const tags = inherited && Object.keys(inherited).length ? { ...inherited, ...f.tags } : f.tags;
+  let tags = inherited && Object.keys(inherited).length ? { ...inherited, ...f.tags } : f.tags;
+  if (f.renderRoofHeight !== undefined) tags = { ...tags, height: String(f.renderRoofHeight) };
   // Сантиметровая «гармошка» вершин на прямой стене (валидатор: «Зубцы на контуре») давала вертикальные рёбра на
   // плоском фасаде — объём строится по контуру без неё
   const polys = (g.renderFootprints.get(f.key) ?? f.polygons).map((p) => ({ outer: dropJitter(p.outer.map(g.toLocal)), inners: p.inners.map((r) => dropJitter(r.map(g.toLocal))) }));
@@ -10764,12 +10828,17 @@ function prepItem(g: MeshGroup, f: Feature3D) {
   // Контур под частями и здания нулевой высоты — плоский след на земле: видно и можно выделить;
   // без высоты и этажей — тоже, если высоту по умолчанию выключили в настройках; части — всегда, в обоих режимах
   const flat = f.hasParts || g.flat.has(f.key);
+  const roofSlab = !flat && roofOnlyPart(tags) && heights.roofShape === 'flat';
   const unraised = heights.source === 'default' && (!raiseDefault || f.kind === 'part');
-  if (flat || unraised || heights.top - heights.min < MIN_THICKNESS) {
+  if (roofSlab) {
+    // Расчётная отметка кровли остаётся низом плиты, в том числе над галереей.
+    const top = heights.min + 0.1;
+    heights = { ...heights, wallTop: top, top };
+  } else if (flat || unraised || heights.top - heights.min < MIN_THICKNESS) {
     const min = flat ? 0 : heights.min;
     heights = { ...heights, min, wallTop: min + g.footprint, top: min + g.footprint, roofShape: 'flat', roofHeight: 0 };
   }
-  return { tags, polys, heights, flat };
+  return { tags, polys, heights, flat, roofSlab };
 }
 
 /** Совпадающие по высоте грани ближе этого — одна плоскость (крыша нижней части под дном верхней), м. */
@@ -10784,7 +10853,8 @@ interface Contacts { tops: Map<number, ContactFace[]>; bottoms: Map<number, Cont
   doors: { key: string; id?: number; p: Pt; z: number; width?: number }[] }
 
 function hasBottom(prep: ReturnType<typeof prepItem>): boolean {
-  const { tags, heights, flat } = prep;
+  const { tags, heights, flat, roofSlab } = prep;
+  if (roofSlab) return true;
   return !flat && !roofPartBottomless(tags) && heights.min > 0.01 && heights.top - heights.min >= MIN_THICKNESS;
 }
 function hasFlatTop(prep: ReturnType<typeof prepItem>): boolean {
@@ -10977,7 +11047,7 @@ function contactKeys(g: MeshGroup, f: Feature3D): string {
 
 function buildItem(g: MeshGroup, f: Feature3D): Item {
   const prep = timed('здание: подготовка', () => prepItem(g, f));
-  const { tags, polys, heights, flat } = prep;
+  const { tags, polys, heights, flat, roofSlab } = prep;
   const box2 = new THREE.Box2();
   for (const p of polys) for (const [x, y] of p.outer) box2.expandByPoint(new THREE.Vector2(x, y));
   // Арка: объём — от её верха, ниже — стены без полосы проезда и потолок арки
@@ -10998,7 +11068,7 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
   // Часть-кровля сохраняет короткую боковую стенку и дно. wall=no убирает стенку;
   // прозрачная кровля остаётся без дна. Явные height/min_height задают толщину.
   const roofOnly = !flat && isRoofPart(tags) && tri.roof.length > 0;
-  if (roofOnly && tags.wall === 'no') tri.walls = [];
+  if (roofOnly && tags.wall === 'no' && !roofSlab) tri.walls = [];
   // building:part=roof — только скаты, выдавленные на толщину (min..wallTop): без фронтонов и стенок (issue #49)
   // wall=yes возвращает стены и фронтоны (Tag:building:part=roof)
   const shell = roofOnly && tags['building:part'] === 'roof' && tags.wall !== 'yes' && heights.roofShape !== 'flat' && !tri.pending;

@@ -584,7 +584,8 @@ export class RoadsLayer implements CustomLayerInterface {
     const shown = [...byId.values()];
     const debugKey = this.debugHook ? `d${shown.map((w) => w.id).sort((a, b) => a - b).join(',')}` : '';
     const regionKey = region ? region.map((b) => b.map((v) => v.toFixed(5)).join(',')).sort().join(';') : '';
-    const signature = `${regionKey}${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacles.length}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',') + debugKey;
+    const obstacleSignature = strHash(obstacles.map(o => `${o.min},${o.top},${o.layer ?? ''},${+!!o.roof},${o.heightKnown ?? ''},${o.rings.map(r => r.map(p => p.join(',')).join(';')).join('/')},${JSON.stringify(o.holes ?? [])}`).sort().join('|'));
+    const signature = `${regionKey}${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacleSignature}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',') + debugKey;
     if (signature === this.signature) return;
     if (import.meta.env.DEV) {
       const [o, n] = [this.signature.split(':'), signature.split(':')];
@@ -627,7 +628,7 @@ export class RoadsLayer implements CustomLayerInterface {
     }
     for (const b of areaBox) for (let i = Math.floor(b[0] / CELL_M); i <= Math.floor(b[2] / CELL_M); i++) for (let j = Math.floor(b[1] / CELL_M); j <= Math.floor(b[3] / CELL_M); j++) cells.add(`${i},${j}`);
     const obstKeys = new Map<number, string>();
-    const obstKey = (o: Obstacle, k: number) => { let h = obstKeys.get(k); if (h === undefined) obstKeys.set(k, h = strHash(`${o.min},${o.top},${o.rings.map((r) => r.map((p) => `${p[0].toFixed(7)},${p[1].toFixed(7)}`).join(';')).join('/')}`)); return h; };
+    const obstKey = (o: Obstacle, k: number) => { let h = obstKeys.get(k); if (h === undefined) obstKeys.set(k, h = strHash(`${o.min},${o.top},${o.layer ?? ''},${+!!o.roof},${o.heightKnown ?? ''},${JSON.stringify(o.holes ?? [])},${o.rings.map((r) => r.map((p) => `${p[0].toFixed(7)},${p[1].toFixed(7)}`).join(';')).join('/')}`)); return h; };
     const hit = (b: Box, h: Box) => b[0] <= h[2] && b[2] >= h[0] && b[1] <= h[3] && b[3] >= h[1];
     // Только ячейки над загруженными тайлами: длинный путь уходит за них на километры, строить его там — без окружения
     if (region) {

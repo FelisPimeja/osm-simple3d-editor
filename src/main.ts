@@ -1,6 +1,7 @@
 import { SequentialSuggestions, integerConflicts } from './edit/sequential-suggestions';
 import { editorDebug } from './debug/interaction-log';
 import { installEditorDebug } from './debug/editor-debug';
+import { galleryRoofHeights } from './render/gallery-roofs';
 import { createIndoorArea, sameIndoorShape } from './edit/indoor-copy';
 import { LabelOcclusion } from './view/label-occlusion';
 import { withEntranceTags } from './edit/entrance-edits';
@@ -1146,6 +1147,17 @@ function createdShapes(): Feature3D[] {
 /** Теги узлов в сессии (id → теги): входы контуров — по ним, а не по загруженным (см. withEntranceEdits). */
 const sessionNodeTags = new Map<number, Record<string, string>>();
 let entranceOverlayCache = new WeakMap<Feature3D, {revision:number; feature:Feature3D}>();
+let galleryRoofLevels = new Map<string, number>();
+let galleryRoofCache = new WeakMap<Feature3D, Feature3D>();
+function withGalleryRoof(f: Feature3D): Feature3D {
+  const height = galleryRoofLevels.get(f.key);
+  if (height === undefined && f.renderRoofHeight === undefined) return f;
+  const cached = galleryRoofCache.get(f);
+  if (cached && cached.renderRoofHeight === height) return cached;
+  const result = { ...f, renderRoofHeight: height };
+  galleryRoofCache.set(f, result);
+  return result;
+}
 let sessionWindowsCache: {id:number;tags:Record<string,string>;at:LonLat}[]|undefined;
 /** Входы загруженных данных (id узла → теги): у правленого пути в сессии своих входов нет. */
 let dataEntrances = new Map<number, Record<string, string>>();
@@ -1204,6 +1216,7 @@ function syncSessionNodes(keys: string[]) {
  * фасаде с плана этажа). Входы в данных — по тегам узлов при загрузке, правки сессии их не трогают.
  */
 function withEntranceEdits(f: Feature3D): Feature3D {
+  f = withGalleryRoof(f);
   const hit=entranceOverlayCache.get(f);
   if(hit?.revision===overpass.revision)return hit.feature;
   // Объект из данных без правок узлов — входы уже по данным
@@ -3099,16 +3112,30 @@ function scheduleRoads() {
   perfMark('дороги: запрошена пересборка');
   roadsTimer = setTimeout(() => afterGesture(() => {
     roadsTimer = undefined;
+    const roads = timed('дороги: сбор путей тайлов', () => liveRoads());
+    const features = overpass.allFeatures().map(f => (session.get(f.key) as Feature3D | undefined) ?? f)
+      .filter(f => !session.isDeleted(f.key));
+    const roofLevels = galleryRoofHeights(features, roads);
+    const roofChanges = new Set([...galleryRoofLevels.keys(), ...roofLevels.keys()].filter(k => galleryRoofLevels.get(k) !== roofLevels.get(k)));
+    if (roofChanges.size) {
+      galleryRoofLevels = roofLevels;
+      galleryRoofCache = new WeakMap();
+      overpass.rerenderFeatures(roofChanges);
+      if (focus?.members.some(k => roofChanges.has(k))) overpassLayer.previewFocusFeatures(groupFeatures(focus).map(f => focusFeature(focus!, withEntranceEdits(f))));
+    }
     // Здания — для подъёма мостов над крышами (контур с частями не рисуется — берём части)
-    const obstacles = timed('дороги: препятствия', () => overpass.allFeatures()
+    const obstacles = timed('дороги: препятствия', () => features
       // building=bridge / man_made=bridge / bridge:support — сам мост или его опора, не препятствие
       // Подземные (location=underground, layer<0 — ТЦ под площадью) — тоже нет: мост над ними на земле
       .filter((f) => overpass.isVisible(f) && !f.hasParts && f.tags.building !== 'bridge' && f.tags.man_made !== 'bridge' && !f.tags['bridge:support']
-        && f.tags.location !== 'underground' && !(Number(f.tags.layer) < 0)).map((f) => {
-      const h = computeHeights(f.tags);
-      return { rings: f.polygons.map((p) => p.outer), min: h.min, top: h.top };
+        && f.tags.location !== 'underground' && !(Number(f.tags.layer) < 0)).flatMap((f) => {
+      const roofHeight = galleryRoofLevels.get(f.key);
+      const h = computeHeights(roofHeight === undefined ? f.tags : { ...f.tags, height: String(roofHeight) });
+      const layer = Number.parseFloat(f.tags.layer ?? '');
+      const roof = (f.tags.building === 'roof' || f.tags['building:part'] === 'roof') && f.tags.wall !== 'yes';
+      return f.polygons.map(p => ({ rings: [p.outer], holes: p.inners, min: h.min, top: h.top,
+        layer: Number.isFinite(layer) ? layer : undefined, roof, heightKnown: h.source !== 'default' }));
     }));
-    const roads = timed('дороги: сбор путей тайлов', () => liveRoads());
     const areas = timed('дороги: сбор площадей', () => overpass.roadAreas());
     timed('дороги: setRoads (главный поток)', () => roadsLayer.setRoads(roads, obstacles, areas, overpass.roadBoxes()));
   }), 300);

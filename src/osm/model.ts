@@ -18,6 +18,8 @@ export interface Feature3D {
   polygons: Polygon[];
   /** Контур здания, у которого есть building:part — сам не рендерится. */
   hasParts: boolean;
+  /** Только для рендера: верх кровли без высотных тегов над галереей. Не тег OSM. */
+  renderRoofHeight?: number;
   /** У мультиполигона — его пути-члены (для правки топологии); в старом кеше нет. */
   ways?: MemberWay[];
   /** Узлы контура с entrance=* (вход на фасаде): id и теги узла. */
@@ -563,9 +565,16 @@ export function markOutlinesWithParts(features: Feature3D[], targets: Feature3D[
   }
 }
 
-/** Внутренняя лестница-линия: highway=steps + indoor=yes без конвейера. */
+const INDOOR_PATH_HIGHWAYS = new Set(['footway', 'path', 'pedestrian', 'steps', 'cycleway', 'bridleway', 'corridor']);
+/** level достаточен для indoor-дорожки; явное indoor=no сохраняет наружный смысл. */
+export function isIndoorPath(t?: Record<string, string>): boolean {
+  return !!t && INDOOR_PATH_HIGHWAYS.has(t.highway) && t.indoor !== 'no'
+    && ((!!t.indoor && t.indoor !== 'no') || parseLevels(t.level).length > 0);
+}
+
+/** Внутренняя лестница-линия с indoor или level, без конвейера. */
 export const isStairsLine = (t?: Record<string, string>) =>
-  !!t && t.highway === 'steps' && t.indoor === 'yes' && (!t.conveying || t.conveying === 'no');
+  !!t && t.highway === 'steps' && isIndoorPath(t) && (!t.conveying || t.conveying === 'no');
 
 /** Ломаная без поворотов: все точки не дальше 0,3 м (и 3 % длины) от отрезка между концами. */
 export function isStraight(pts: LonLat[]): boolean {

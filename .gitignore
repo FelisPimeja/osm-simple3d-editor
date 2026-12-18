@@ -3,3 +3,6 @@ dist
 .env.local
 .claude/
 .DS_Store
+
+# Local internal documentation
+/docs/internal/

@@ -6,9 +6,10 @@ import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWa
 import { perfMark, recordMs, timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, clipRoadMesh, finishRoadMesh, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
+import { indoorRoadLift, indoorRoadLiftShader } from './indoor-road-lift';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
 const TERRAIN_STEP_M = 5;
@@ -36,7 +37,8 @@ function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): Terrai
 }
 
 // Сдвиг глубины (как у оболочек зданий): рёбра на гранях не тонут в них
-const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+const ROAD_DEPTH_OFFSET = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, ...ROAD_DEPTH_OFFSET });
 /** Рёбра мостов — как у зданий: без них светлые настил, борта и опоры сливались между собой. */
 const EDGES = new THREE.LineBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55 });
 const edgeGeometry = (e: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(e, 3)); return g; };
@@ -65,8 +67,20 @@ const BRIDGE_SHADE_LIFT = 1;
  * Глубина — та же, что у полотна (Equal), поэтому ложится только на него.
  */
 const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
+  ...ROAD_DEPTH_OFFSET,
   stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0,
   stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp });
+// Keep the centimetre-scale mesh separation at close range. At lower zoom,
+// give indoor pavement additional visual clearance without rebuilding the road mesh.
+for (const material of [SOLID, DECK_SHADE]) {
+  material.onBeforeCompile = shader => {
+    shader.uniforms.indoorRoadLift = indoorRoadLift;
+    shader.vertexShader = indoorRoadLiftShader + shader.vertexShader.replace(
+      '#include <project_vertex>',
+      'transformed.z += pavementLift();\n#include <project_vertex>',
+    );
+  };
+}
 /** Объёмы строим от верха полотна выше этого над землёй, м: подходы у земли на нижние уровни тень не бросают. */
 const DECK_CAST_LIFT = 1;
 
@@ -266,6 +280,7 @@ export class RoadsLayer implements CustomLayerInterface {
   private map?: MlMap;
   private renderer?: THREE.WebGLRenderer;
   private readonly scene = new THREE.Scene();
+  private readonly debugScene = new THREE.Scene();
   private readonly camera = new THREE.Camera();
   private model = new THREE.Matrix4();
   /** Начало локальной системы сборки и метр в единицах Меркатора. */
@@ -357,16 +372,28 @@ export class RoadsLayer implements CustomLayerInterface {
     if (this.selAxis) this.selAxis.visible = model;
     this.renderer.resetState();
     toneMapping(this.renderer);
+    const zoom = this.map!.getZoom();
+    indoorRoadLift.value = 0.088 * THREE.MathUtils.clamp((22 - zoom) / 4, 0, 1);
     this.renderer.render(this.scene, this.camera);
     if (model) this.deckShadows(_gl);
+  }
+
+  /** Draw after the building layer has composited ground shadows into the map. */
+  renderDebug(options: CustomRenderMethodInput) {
+    if (!this.debugHook || !this.enabled || !this.renderer || !this.meshes.length || this.hidden()) return;
+    this.camera.projectionMatrix = new THREE.Matrix4()
+      .fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]).multiply(this.model);
+    this.renderer.resetState();
+    toneMapping(this.renderer);
+    this.renderer.render(this.debugScene, this.camera);
   }
 
   /** Подключить (или снять — undefined) отладку дорог; сборка нужна заново — с отладочными данными. */
   setDebug(hook: RoadsDebugHook | undefined) {
     if (hook === this.debugHook) return;
-    if (this.debugHook) { this.debugHook.clear(); this.scene.remove(this.debugHook.group); }
+    if (this.debugHook) { this.debugHook.clear(); this.debugScene.remove(this.debugHook.group); }
     this.debugHook = hook;
-    if (hook) this.scene.add(hook.group);
+    if (hook) this.debugScene.add(hook.group);
     this.signature = '';
     this.map?.triggerRepaint();
   }
@@ -584,7 +611,7 @@ export class RoadsLayer implements CustomLayerInterface {
     const shown = [...byId.values()];
     const debugKey = this.debugHook ? `d${shown.map((w) => w.id).sort((a, b) => a - b).join(',')}` : '';
     const regionKey = region ? region.map((b) => b.map((v) => v.toFixed(5)).join(',')).sort().join(';') : '';
-    const obstacleSignature = strHash(obstacles.map(o => `${o.min},${o.top},${o.layer ?? ''},${+!!o.roof},${o.heightKnown ?? ''},${o.rings.map(r => r.map(p => p.join(',')).join(';')).join('/')},${JSON.stringify(o.holes ?? [])}`).sort().join('|'));
+    const obstacleSignature = strHash(obstacles.map(o => `${o.min},${o.top},${o.layer ?? ''},${+!!o.roof},${o.heightKnown ?? ''},${o.surface ?? ''},${+!!o.floorOnly},${JSON.stringify(o.floors ?? {})},${o.rings.map(r => r.map(p => p.join(',')).join(';')).join('/')},${JSON.stringify(o.holes ?? [])}`).sort().join('|'));
     const signature = `${regionKey}${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}:${terrainKey}:${obstacleSignature}:` + keys.join(',') + '|' + [...areaById.keys()].sort().join(',') + debugKey;
     if (signature === this.signature) return;
     if (import.meta.env.DEV) {
@@ -628,7 +655,7 @@ export class RoadsLayer implements CustomLayerInterface {
     }
     for (const b of areaBox) for (let i = Math.floor(b[0] / CELL_M); i <= Math.floor(b[2] / CELL_M); i++) for (let j = Math.floor(b[1] / CELL_M); j <= Math.floor(b[3] / CELL_M); j++) cells.add(`${i},${j}`);
     const obstKeys = new Map<number, string>();
-    const obstKey = (o: Obstacle, k: number) => { let h = obstKeys.get(k); if (h === undefined) obstKeys.set(k, h = strHash(`${o.min},${o.top},${o.layer ?? ''},${+!!o.roof},${o.heightKnown ?? ''},${JSON.stringify(o.holes ?? [])},${o.rings.map((r) => r.map((p) => `${p[0].toFixed(7)},${p[1].toFixed(7)}`).join(';')).join('/')}`)); return h; };
+    const obstKey = (o: Obstacle, k: number) => { let h = obstKeys.get(k); if (h === undefined) obstKeys.set(k, h = strHash(`${o.min},${o.top},${o.layer ?? ''},${+!!o.roof},${o.heightKnown ?? ''},${o.surface ?? ''},${+!!o.floorOnly},${JSON.stringify(o.floors ?? {})},${JSON.stringify(o.holes ?? [])},${o.rings.map((r) => r.map((p) => `${p[0].toFixed(7)},${p[1].toFixed(7)}`).join(';')).join('/')}`)); return h; };
     const hit = (b: Box, h: Box) => b[0] <= h[2] && b[2] >= h[0] && b[1] <= h[3] && b[3] >= h[1];
     // Только ячейки над загруженными тайлами: длинный путь уходит за них на километры, строить его там — без окружения
     if (region) {
@@ -639,7 +666,7 @@ export class RoadsLayer implements CustomLayerInterface {
         if (!rb.some((r) => hit(box, r))) cells.delete(cell);
       }
     }
-    const flags = `${origin.x},${origin.y}|${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey}`;
+    const flags = `floor-surfaces-ramp-grade-path-width|${origin.x},${origin.y}|${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey}`;
     // Мосты, тоннели и всё, что связано с ними по сети (подходы, пути под мостами), — в широкий запас
     const elevated = new Set(nearElevated(ways).map((r) => r.id));
     // Какие ячейки задевает путь — по его отрезкам (рамка длинного косого пути цепляет лишние ячейки, и правка
@@ -777,6 +804,20 @@ export class RoadsLayer implements CustomLayerInterface {
       if (!part.positions.length) continue;
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
+      if (order === 0) {
+        const classes = ways.map(({ tags }) => indoorPavementClass(tags));
+        const bridges = ways.map(({ tags }) => isBridge(tags) ? 1 : 0);
+        const indoor = new Uint8Array(part.positions.length / 3 * 2);
+        part.ways.forEach((way, t) => {
+          if (!classes[way]) return;
+          for (let v = t * 6; v < t * 6 + 6; v += 2) {
+            indoor[v] = classes[way];
+            // Bridges get the base clearance here so the structural mesh keeps its original heights.
+            indoor[v + 1] = bridges[way];
+          }
+        });
+        g.setAttribute('indoorPavement', new THREE.BufferAttribute(indoor, 2));
+      }
       // Своя копия цветов: исходные (part.colors) нужны, чтобы снимать монохром и подсветку
       g.setAttribute('color', new THREE.BufferAttribute(part.colors.slice(), 3));
       if (part.normals) g.setAttribute('normal', new THREE.BufferAttribute(part.normals, 3)); else g.computeVertexNormals();

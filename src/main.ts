@@ -1757,6 +1757,12 @@ map.on('load', () => {
   }, labels);
   map.addLayer(roadsLayer, labels);
   map.addLayer(overpassLayer, labels);
+  if (import.meta.env.DEV) map.addLayer({
+    id: 'osm-roads-debug',
+    type: 'custom',
+    renderingMode: '3d',
+    render: (_gl, options) => roadsLayer.renderDebug(options),
+  }, labels);
   tileBorders.addLayer();
   tileBorders.setEnabled(gfx.tileBorders);
   mapLoaded = true;
@@ -3128,16 +3134,27 @@ function scheduleRoads() {
       if (focus?.members.some(k => roofChanges.has(k))) overpassLayer.previewFocusFeatures(groupFeatures(focus).map(f => focusFeature(focus!, withEntranceEdits(f))));
     }
     // Здания — для подъёма мостов над крышами (контур с частями не рисуется — берём части)
+    const roadFloors = new Map<string, Record<number, number>>();
     const obstacles = timed('дороги: препятствия', () => features
       // building=bridge / man_made=bridge / bridge:support — сам мост или его опора, не препятствие
       // Подземные (location=underground, layer<0 — ТЦ под площадью) — тоже нет: мост над ними на земле
-      .filter((f) => overpass.isVisible(f) && !f.hasParts && f.tags.building !== 'bridge' && f.tags.man_made !== 'bridge' && !f.tags['bridge:support']
+      .filter((f) => overpass.isVisible(f) && f.tags.building !== 'bridge' && f.tags.man_made !== 'bridge' && !f.tags['bridge:support']
         && f.tags.location !== 'underground' && !(Number(f.tags.layer) < 0)).flatMap((f) => {
       const roofHeight = galleryRoofLevels.get(f.key);
       const h = computeHeights(roofHeight === undefined ? f.tags : { ...f.tags, height: String(roofHeight) });
       const layer = Number.parseFloat(f.tags.layer ?? '');
       const roof = (f.tags.building === 'roof' || f.tags['building:part'] === 'roof') && f.tags.wall !== 'yes';
-      return f.polygons.map(p => ({ rings: [p.outer], holes: p.inners, min: h.min, top: h.top,
+      const group = focus?.members.includes(f.key) ? focus : overpass.groupOf(f.key);
+      let floors: Record<number, number> | undefined;
+      if (group) {
+        floors = roadFloors.get(group.key);
+        if (!floors) {
+          floors = Object.fromEntries(buildingLevels(group, focusIndoor.get(group.key) ?? []).map(l => [l.n, l.floor]));
+          roadFloors.set(group.key, floors);
+        }
+      }
+      const surface = h.roofShape === 'flat' ? (roof && h.min === h.top ? h.top + 0.1 : h.top) : undefined;
+      return f.polygons.map(p => ({ rings: [p.outer], holes: p.inners, min: h.min, top: h.top, floors, surface, floorOnly: f.hasParts,
         layer: Number.isFinite(layer) ? layer : undefined, roof, heightKnown: h.source !== 'default' }));
     }));
     const areas = timed('дороги: сбор площадей', () => overpass.roadAreas());
@@ -20775,7 +20792,8 @@ function onSessionChange(keys: string[]) {
   if (!focus && keys.some((k) => indoorEdited.has(k) || indoorCreated.has(k))) scheduleIndoorBadges();
   syncEntranceEdits(keys);
   syncPassageEdits(keys);
-  if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) { scheduleBarriers(); scheduleRoads(); }
+  if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) scheduleBarriers();
+  if (keys.length) scheduleRoads();
   // Правка тегов выбранной в отладке дорог линии — панель сразу по новым тегам (сборка догонит)
   if (infoEl.dataset.roadDebug && roadsDebug?.picks.some((q) => keys.includes(`way/${q.way.id}`))) showRoadsDebugInfo();
   if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) { overpass.refreshTrees(); syncFloraHighlight(); }

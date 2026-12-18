@@ -1,5 +1,5 @@
 import type { OsmElement, OsmNode, OsmWay } from './api';
-import { isIndoorPath, joinRings, pointInRing, type LonLat } from './model';
+import { isIndoorPath, joinRings, parseLevels, pointInRing, type LonLat } from './model';
 import { LEVEL_HEIGHT, parseLength } from './heights';
 
 /**
@@ -52,7 +52,8 @@ export function isTunnel(tags: Record<string, string>): boolean {
 
 /** Уровень пути: layer, а без него мост — 1, тоннель — -1, остальное — 0. */
 export const isIndoorRoad = (tags: Record<string, string>): boolean =>
-  (!!tags.indoor && tags.indoor !== 'no') || isIndoorPath(tags);
+  tags.indoor !== 'no' && (!!tags.indoor || isIndoorPath(tags)
+    || (tags.highway === 'service' && parseLevels(tags.level).length > 0));
 
 export function roadLevel(tags: Record<string, string>): number {
   let l = Number.parseFloat(tags.layer ?? '');

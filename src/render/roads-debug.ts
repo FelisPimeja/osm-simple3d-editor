@@ -91,8 +91,6 @@ const STEPS_PX = 2.5;
 const PATH_PALE = 0.3;
 /** Точки концов дорожек, px. */
 const PATH_END_PX = 5;
-/** Точки концов — чуть выше линии: в её плоскости они спорили бы с ней по глубине, м. */
-const END_LIFT = 0.2;
 export { ROAD_LINE_KINDS, type RoadLineKind };
 const lineKindOf = roadLineKind;
 /** Толстые отрезки (экранная толщина в px): пары вершин xyz, цвета по вершинам или один цвет. */
@@ -140,6 +138,9 @@ function endPoints(pos: Float32Array, col: Float32Array, px0 = END_PX): THREE.Gr
       sh.uniforms.endCenter = endCenter;
       sh.vertexShader = sh.vertexShader.replace('void main() {', `uniform vec2 endCenter;\nvoid main() {`)
         .replace('#include <begin_vertex>', `#include <begin_vertex>\nif (distance(position.xy, endCenter) > ${END_RADIUS_M}.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); gl_PointSize = 0.0; return; }`);
+      // Keep the marker on the line in screen space, but resolve depth ties in its favour.
+      sh.vertexShader = sh.vertexShader.replace('#include <project_vertex>',
+        '#include <project_vertex>\ngl_Position.z -= 0.000001 * gl_Position.w;');
     };
     return m;
   };
@@ -312,7 +313,7 @@ export class RoadsDebug implements RoadsDebugHook {
     const ends = new Map<RoadLineKind, { p: number[]; c: number[] }>(ROAD_LINE_KINDS.map((k) => [k, { p: [], c: [] }]));
     const end = (wi: number, x: number, y: number, z: number, h: number) => {
       const c = endColor(wi, h), e = ends.get(kind[wi].cat)!;
-      e.p.push(x, y, z + LINE_LIFT + END_LIFT); e.c.push(c.r, c.g, c.b);
+      e.p.push(x, y, z + LINE_LIFT); e.c.push(c.r, c.g, c.b);
     };
     for (let i = 0; i < nl; i++) {
       const j = i * LS, wi = L[j + 6];
@@ -578,7 +579,7 @@ export class RoadsDebug implements RoadsDebugHook {
       for (const p of picks) {
       // Весь путь — осью (при любом виде), выбранный отрезок — лентой, опора — линией
       const L = d.lines, seg: number[] = [];
-      for (let i = 0; i < L.length / LS; i++) if (L[i * LS + 6] === p.wi) seg.push(L[i * LS], L[i * LS + 1], L[i * LS + 2] + LINE_LIFT * 2, L[i * LS + 3], L[i * LS + 4], L[i * LS + 5] + LINE_LIFT * 2);
+      for (let i = 0; i < L.length / LS; i++) if (L[i * LS + 6] === p.wi) seg.push(L[i * LS], L[i * LS + 1], L[i * LS + 2] + LINE_LIFT, L[i * LS + 3], L[i * LS + 4], L[i * LS + 5] + LINE_LIFT);
       if (seg.length) hl.add(fatLines(new Float32Array(seg), PICKED_PX, undefined, PICKED, false, false));
       // Направление пути — стрелкой в конечной вершине (по последнему отрезку)
       if (seg.length) {

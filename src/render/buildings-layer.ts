@@ -1,3 +1,4 @@
+import { indoorRoadLift, indoorRoadLiftShader } from './indoor-road-lift';
 import { wallHighlightOffsets } from './wall-highlight';
 import { cutIndoorWindows, windowOnWall, windowReveals, windowRevealEdges, windowRearEdges, type IndoorWindow, type LocalWindow } from './indoor-windows';
 import { roofOnlyPart } from '../osm/inherit';
@@ -1118,8 +1119,20 @@ export class BuildingsLayer implements CustomLayerInterface {
   })), { frustumCulled: false });
   /** Поднятое над землёй (полотно мостов) — в трафарет с проверкой глубины: тень с земли под ним не рисуется поверх него. */
   private readonly shadeOccluderMask = new THREE.ShaderMaterial({
-    vertexShader: `varying float vZ; void main() { vZ = position.z; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
-    fragmentShader: `varying float vZ; void main() { if (vZ < 0.5) discard; gl_FragColor = vec4(0.0); }`,
+    uniforms: { indoorRoadLift },
+    vertexShader: `${indoorRoadLiftShader}
+      varying float vHeightAboveMask;
+      void main() {
+        vec3 p = position;
+        p.z += pavementLift();
+        vHeightAboveMask = position.z - (indoorPavement.x > 0.0 ? 0.02 : 0.5);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+      }`,
+    fragmentShader: `varying float vHeightAboveMask;
+      void main() {
+        if (vHeightAboveMask < 0.0) discard;
+        gl_FragColor = vec4(0.0);
+      }`,
     colorWrite: false, depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth, side: THREE.DoubleSide,
     // Полотно уже в буфере глубины — чуть ближе к камере, чтобы пройти проверку по самому себе
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8,

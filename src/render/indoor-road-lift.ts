@@ -1,0 +1,14 @@
+/** Shared by road rendering and the mask that keeps ground shadows off the road. */
+export const indoorRoadLift = { value: 0 };
+
+export const indoorRoadLiftShader = /* glsl */ `
+attribute vec2 indoorPavement;
+uniform float indoorRoadLift;
+
+float pavementLift() {
+  float indoor = step(0.5, indoorPavement.x);
+  float motor = step(1.5, indoorPavement.x);
+  return indoor * indoorRoadLift + motor * (0.03 + 0.35 * indoorRoadLift)
+    + indoorPavement.y * 0.012;
+}
+`;

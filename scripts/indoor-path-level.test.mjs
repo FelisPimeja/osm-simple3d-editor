@@ -40,3 +40,41 @@ test('single-level indoor paths stay horizontal up to shared inclined approaches
  assert.ok(count);
  for(let i=0;i<lines.length;i+=10)if(lines[i+6]===1&&lines[i]===40)assert.equal(lines[i+2],3);
 });
+
+test('rooftop parking aisle takes its elevation from level and stays horizontal', () => {
+ const tags = { highway: 'service', service: 'parking_aisle', location: 'roof', layer: '1', level: '1' };
+ assert.equal(roads.roadLineKind(tags), 'indoor');
+ assert.equal(roads.isIndoorRoad({ ...tags, indoor: 'no' }), false);
+ const aisle = { id: 1, nodes: [1, 2, 3], coords: [[0, 0], [20, 0], [20, 20]], tags };
+ const ramp = { id: 2, nodes: [4, 1], coords: [[-25, 0], [0, 0]], tags: { highway: 'service', incline: 'up' } };
+ const { debug: { lines } } = buildRoadMesh([aisle, ramp], p => p, [], false, undefined, [], 0, true);
+ const heights = [];
+ for (let i = 0; i < lines.length; i += 10) if (lines[i + 6] === 0) heights.push(lines[i + 2], lines[i + 5]);
+ assert.ok(heights.length);
+ assert.ok(heights.every(z => z === 3));
+});
+
+test('parking aisle uses the building floor and draws only the surface on its roof', () => {
+ const tags = { highway: 'service', service: 'parking_aisle', location: 'roof', layer: '1', level: '1' };
+ const aisle = { id: 1, nodes: [1, 2], coords: [[0, 0], [20, 0]], tags };
+ const building = { rings: [[[-5, -5], [25, -5], [25, 5], [-5, 5]]], min: 0, top: 5, surface: 5, floors: { 1: 5 } };
+ const mesh = buildRoadMesh([aisle], p => p, [building], false, undefined, [], 0, true);
+ const zs = Array.from(mesh.solid.positions).filter((_, i) => i % 3 === 2);
+ assert.ok(zs.length);
+ assert.ok(zs.every(z => Math.abs(z - 5.012) < 1e-5));
+ assert.equal(mesh.debug.piers.length, 0);
+});
+test('indoor footway keeps its width at a wider service road junction', () => {
+ const foot = { id: 1, nodes: [1, 2], coords: [[0, 0], [20, 0]], tags: { highway: 'footway', level: '1' } };
+ const car = { id: 2, nodes: [2, 3], coords: [[20, 0], [40, 0]], tags: { highway: 'service', lanes: '2', level: '1' } };
+ const { debug: { lines, ribbons } } = buildRoadMesh([foot, car], p => p, [], false, undefined, [], 0, true);
+ let checked = 0;
+ for (let i = 0; i < lines.length / 10; i++) {
+  if (lines[i * 10 + 6] !== 0) continue;
+  const r = i * 12;
+  assert.equal(Math.abs(ribbons[r + 1] - ribbons[r + 10]), 2.5);
+  assert.equal(Math.abs(ribbons[r + 4] - ribbons[r + 7]), 2.5);
+  checked++;
+ }
+ assert.ok(checked);
+});

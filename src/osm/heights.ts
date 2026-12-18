@@ -74,7 +74,8 @@ export function computeHeights(tags: Record<string, string>): Heights {
   const roofLevels = parseNum(tags['roof:levels']);
 
   let roofHeight = roofShape === 'flat' ? 0 : roofHeightOf(tags);
-  let min = parseLength(tags.min_height) ?? (minLevel !== undefined ? minLevel * LEVEL_HEIGHT : 0);
+  const minHeight = parseLength(tags.min_height);
+  let min = minHeight ?? (minLevel !== undefined ? minLevel * LEVEL_HEIGHT : 0);
 
   const height = parseLength(tags.height);
   let top: number;
@@ -92,6 +93,8 @@ export function computeHeights(tags: Record<string, string>): Heights {
   roofHeight = Math.min(roofHeight, top - min);
   // Этажность задаёт отметку кровли, но не превращает навес в закрытый объём.
   // Явное wall=yes позволяет оставить стены; собственные скаты и фронтоны крыши сохраняются.
-  if (roofOnly && tags.wall !== 'yes') min = top - roofHeight;
+  const explicitFlatSlab = roofShape === 'flat' && height !== undefined
+    && minHeight !== undefined && height > minHeight;
+  if (roofOnly && tags.wall !== 'yes' && !explicitFlatSlab) min = top - roofHeight;
   return { min, wallTop: top - roofHeight, top, roofShape, roofHeight, source };
 }

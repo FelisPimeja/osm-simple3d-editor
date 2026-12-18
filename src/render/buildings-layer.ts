@@ -5444,7 +5444,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const map3d = [...this.groups.keys()].some((k) => k !== FOCUS_GROUP);
     const cands = on ? [map3d ? this.mapGroupSnap(point, filter, radius, opts) : this.sketchSnap?.(point), this.extraSnap?.(point, radius, opts)].filter((h): h is SnapHit => !!h && filter(h.key)) : [];
     if (this.snapsEnabled && !this.snapsSuspended) { const b = this.contextBoxSnap(point, radius, opts); if (b) cands.push(b); }
-    const result = [own, ...cands].filter((h): h is SnapHit => !!h).sort((a, b) => d(a) - d(b))[0];
+    const result = [own, ...cands].filter((h): h is SnapHit => !!h && !opts.skip?.(h.local, h.key, h.kind)).sort((a, b) => d(a) - d(b))[0];
     this.debugSnap?.({ point, radius, opts, enabled: this.snapsEnabled, suspended: this.snapsSuspended, own, candidates: cands, result });
     return result;
   }
@@ -8776,7 +8776,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       }
       // Плоские кровли имеют отдельную обводку (включая inner): она тоже может быть
       // внутренним швом, если отверстие заполнено верхней гранью соседней части.
-      const filtered = this.graphics.partSeams && !bare
+      const filtered = this.graphics.partSeams && (!focusGroup || !!this.level) && !bare
         ? dropCoveredFlatEdges(it, g.items.filter(other => other !== it && !g.hidden.has(other.feature.key) && !strokeOnly(g, other)), new Float32Array(itemLines))
         : itemLines;
       for (let i = 0; i < filtered.length; i += 6) {
@@ -8828,10 +8828,12 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (g !== this.groups.get(FOCUS_GROUP)) this.updateSelEdges(g);
     if (!this.graphics.edges || !g.mesh) return;
     const edgeItems = g.items.filter((it) => !exclude?.has(it.feature.key) && !g.hidden.has(it.feature.key) && !strokeOnly(g, it));
-    g.edges = edgeLines(edgeItems, EDGE_MATERIAL, !!this.graphics.partSeams);
+    // In building edit mode, coplanar boundaries identify separately editable parts.
+    const hidePartSeams = !!this.graphics.partSeams && (g !== this.groups.get(FOCUS_GROUP) || !!this.level);
+    g.edges = edgeLines(edgeItems, EDGE_MATERIAL, hidePartSeams);
     paneEyeHook(g.edges, g.silhouetteEye);
     if (this.level && g === this.groups.get(FOCUS_GROUP)) g.edges.visible = false;
-    const silhouettes = silhouetteLines(edgeItems, EDGE_MATERIAL, g.silhouetteEye, !!this.graphics.partSeams);
+    const silhouettes = silhouetteLines(edgeItems, EDGE_MATERIAL, g.silhouetteEye, hidePartSeams);
     if (silhouettes) g.edges.add(silhouettes);
     if (this.level && g === this.groups.get(FOCUS_GROUP)) {
       const positions = g.edges.geometry.getAttribute('position').array as Float32Array;
@@ -10050,7 +10052,11 @@ function collectSnaps(g: MeshGroup, floors: number[] = [], planFloor?: number): 
     if (it.box.isEmpty() || g.hidden.has(it.feature.key)) continue;
     const key = it.feature.key;
     const z0 = it.box.min.z;
-    const z1 = Math.max(z0, Math.min(computeHeights(it.tags).wallTop, it.box.max.z));
+    const heights = computeHeights(it.tags);
+    // Flat open roofs get a slab in prepItem; its top is above the tagged elevation.
+    const z1 = roofOnlyPart(it.tags) && heights.roofShape === 'flat'
+      ? it.box.max.z
+      : Math.max(z0, Math.min(heights.wallTop, it.box.max.z));
     const levels = z1 - z0 > 0.05 ? [z0, z1] : [z0]; // у плоских следов — один уровень
     // A tall column intersects every occupied floor, not only its base and top.
     // Give the active floor real vertex/midpoint/edge snaps, independent of the optional “levels” snap kind.
@@ -10831,9 +10837,11 @@ function prepItem(g: MeshGroup, f: Feature3D) {
   const roofSlab = !flat && roofOnlyPart(tags) && heights.roofShape === 'flat';
   const unraised = heights.source === 'default' && (!raiseDefault || f.kind === 'part');
   if (roofSlab) {
-    // Расчётная отметка кровли остаётся низом плиты, в том числе над галереей.
-    const top = heights.min + 0.1;
-    heights = { ...heights, wallTop: top, top };
+    // Без заданной толщины расчётная отметка остаётся низом плиты.
+    if (heights.top === heights.min) {
+      const top = heights.min + 0.1;
+      heights = { ...heights, wallTop: top, top };
+    }
   } else if (flat || unraised || heights.top - heights.min < MIN_THICKNESS) {
     const min = flat ? 0 : heights.min;
     heights = { ...heights, min, wallTop: min + g.footprint, top: min + g.footprint, roofShape: 'flat', roofHeight: 0 };
@@ -11069,10 +11077,12 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
   // прозрачная кровля остаётся без дна. Явные height/min_height задают толщину.
   const roofOnly = !flat && isRoofPart(tags) && tri.roof.length > 0;
   if (roofOnly && tags.wall === 'no' && !roofSlab) tri.walls = [];
-  // building:part=roof — только скаты, выдавленные на толщину (min..wallTop): без фронтонов и стенок (issue #49)
-  // wall=yes возвращает стены и фронтоны (Tag:building:part=roof)
-  const shell = roofOnly && tags['building:part'] === 'roof' && tags.wall !== 'yes' && heights.roofShape !== 'flat' && !tri.pending;
-  // Без зазора под скатами (min = низ ската) — только скаты: торец минимальной толщины виден полоской фасада
+  // Явная высота ската задаёт объём кровли: сохраняем фронтоны и дно от отметки карниза.
+  // Для навесов без заданной высоты ската сохраняем открытые скаты (issue #49).
+  const hasRoofVolume = heights.roofHeight > 0
+    && (tags['roof:height'] !== undefined || tags['roof:levels'] !== undefined);
+  const shell = roofOnly && tags['building:part'] === 'roof' && tags.wall !== 'yes'
+    && heights.roofShape !== 'flat' && !hasRoofVolume && !tri.pending;
   const thickness = heights.wallTop - heights.min;
   if (shell) tri.walls = thickness > 0.01 ? roofShell(tri.roof, thickness) : [];
   // Дно — у объектов с объёмом над землёй (видно снизу); на земле его не видно — треугольники не тратим. Цвет — как у стен.

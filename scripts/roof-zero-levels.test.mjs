@@ -34,3 +34,16 @@ test('positive roof levels and flat roofs retain their height rules', () => {
   assert.equal(h.top, 8);
   assert.equal(h.wallTop, 5);
 });
+
+test('flat roof slabs preserve explicit bounds and otherwise have one reference elevation', () => {
+  for (const kind of ['building', 'building:part']) {
+    const roof = { [kind]: 'roof', 'roof:shape': 'flat', height: '5' };
+    const explicit = computeHeights({ ...roof, min_height: '2.5' });
+    assert.equal(explicit.min, 2.5);
+    assert.equal(explicit.wallTop, 5);
+    assert.equal(explicit.top, 5);
+    const implicit = computeHeights(roof);
+    assert.equal(implicit.min, implicit.top);
+    assert.equal(implicit.top, 5);
+  }
+});

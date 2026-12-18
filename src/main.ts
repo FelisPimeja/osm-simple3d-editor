@@ -1,3 +1,4 @@
+import { dropJitter } from './render/jitter';
 import { SequentialSuggestions, integerConflicts } from './edit/sequential-suggestions';
 import { editorDebug } from './debug/interaction-log';
 import { installEditorDebug } from './debug/editor-debug';
@@ -49,7 +50,7 @@ import { reportsAvailable, reportsEnabled, reportUploadFailure, setReportsEnable
 import { checkWindows, type CheckOpening, type CheckPart, type WindowProblem } from './edit/window-checks';
 import { computeHeights, LEVEL_HEIGHT, parseLength, roofHeightOf, roofShapeOf } from './osm/heights';
 import { skillionDirection } from './edit/skillion-defaults';
-import { skillionHeights, skillionRoofHeight } from './render/building-geometry';
+import { fitSkillionSeam, skillionHeights, skillionRoofHeight, skillionWallTopAt } from './render/building-geometry';
 import { escalatorFloorHoles } from './render/escalator-openings';
 import { CATEGORY_COLOURS, CATEGORY_LABELS, CATEGORY_ORDER, categorySource, indoorCategory, roomValueOf, type IndoorCategory } from './osm/indoor-categories';
 import { ViewCube } from './view/view-cube';
@@ -1146,7 +1147,7 @@ function createdShapes(): Feature3D[] {
 
 /** Теги узлов в сессии (id → теги): входы контуров — по ним, а не по загруженным (см. withEntranceEdits). */
 const sessionNodeTags = new Map<number, Record<string, string>>();
-let entranceOverlayCache = new WeakMap<Feature3D, {revision:number; feature:Feature3D}>();
+let entranceOverlayCache = new WeakMap<Feature3D, {revision:number; polygons:Feature3D["polygons"]; tags:Feature3D["tags"]; feature:Feature3D}>();
 let galleryRoofLevels = new Map<string, number>();
 let galleryRoofCache = new WeakMap<Feature3D, Feature3D>();
 function withGalleryRoof(f: Feature3D): Feature3D {
@@ -1218,7 +1219,10 @@ function syncSessionNodes(keys: string[]) {
 function withEntranceEdits(f: Feature3D): Feature3D {
   f = withGalleryRoof(f);
   const hit=entranceOverlayCache.get(f);
-  if(hit?.revision===overpass.revision)return hit.feature;
+  // EditSession changes geometry and tags in place on the tracked object.
+  if (hit?.revision === overpass.revision && hit.polygons === f.polygons && hit.tags === f.tags) {
+    return hit.feature;
+  }
   // Объект из данных без правок узлов — входы уже по данным
   if (!sessionNodeTags.size && !session.has(f.key) && !overpass.dataWindows().length) return f;
   // Входы на стене (не узлы контура) знают только данные: у объекта из сессии их берём оттуда
@@ -1233,7 +1237,7 @@ function withEntranceEdits(f: Feature3D): Feature3D {
   const loadedWindows=f.windows??overpass.cachedFeature(f.key)?.windows;
   const source=loadedWindows&&!f.windows?{...f,windows:loadedWindows}:f;
   const result=withEntranceTags(source, sessionNodeTags, dataEntrances, wall.length ? [...own ?? [], ...wall] : own,[...overpass.dataWindows(),...windows]);
-  entranceOverlayCache.set(f,{revision:overpass.revision,feature:result});
+  entranceOverlayCache.set(f, { revision: overpass.revision, polygons: f.polygons, tags: f.tags, feature: result });
   return result;
 }
 overpass.setExtras(createdShapes);
@@ -5241,7 +5245,18 @@ function mergeIn(pending: EditGroup | undefined): string | undefined {
     return [...q, q[0]];
   })));
   let union: ReturnType<typeof polygonClipping.union>;
-  try { union = polygonClipping.union(shapes[0], ...shapes.slice(1)); } catch { return tr('Не удалось объединить контуры.'); }
+  try {
+    union = polygonClipping.union(shapes[0], ...shapes.slice(1));
+    if (union.length > 1) {
+      // Совмещаем почти совпадающие вершины и добавляем их в смежные стороны.
+      // Дальше union по-прежнему требует общей стороны, а не одного угла.
+      const aligned = prepareIndoorUnion(shapes, SHARE_EPS);
+      union = polygonClipping.union(aligned[0], ...aligned.slice(1));
+    }
+  } catch {
+    return tr('Не удалось объединить контуры.');
+  }
+  editorDebug.record('merge.parts', () => ({ keys, shapes, result: union }));
   if (union.length !== 1) return tr('Части не соприкасаются: объединить можно только части с общей стороной.');
 
   // Вершины объединения — прежние узлы, где совпадают, иначе новые
@@ -8588,12 +8603,15 @@ function topologyEdits(items: { f: Feature3D; rewrites: RingRewrite[] }[], inser
       const allowed = new Set([...old, ...r.ids, ...inserts.map((x) => x.id), ...(r.extra ?? []).flatMap((x) => x.ids),
         ...(r.absorbs ?? []).flatMap((k) => p.innerIds?.[k - 1] ?? []), ...adopted.flatMap((id) => lineOf(id) ?? [])]);
       const role = r.ring ? 'inner' : 'outer';
+      const absorbedNodes = new Set((r.absorbs ?? []).flatMap(k => p.innerIds?.[k - 1] ?? []));
       const ringWays: RingWay[] = [];
       for (const m of [...members, ...adopted.map((ref) => ({ type: 'way' as const, ref, role }))]) {
-        if (m.type !== 'way' || (m.role === 'inner') !== (role === 'inner')) continue;
+        if (m.type !== 'way' || (m.role !== 'inner' && role === 'inner')) continue;
         const nodes = lineOf(m.ref);
         if (!nodes) return tr('{key}: нет данных пути way/{ref} — перезагрузите видимые тайлы.', { key: f.key, ref: m.ref });
-        if (nodes.every((id) => allowed.has(id))) ringWays.push({ id: m.ref, role: m.role, nodes, tags: ways.get(m.ref)?.tags });
+        const becomesOuter = role === 'outer' && m.role === 'inner';
+        if (becomesOuter && !nodes.every(id => absorbedNodes.has(id) || inserts.some(x => x.id === id))) continue;
+        if (nodes.every(id => allowed.has(id))) ringWays.push({ id: m.ref, role: becomesOuter ? 'outer' : m.role, nodes, tags: ways.get(m.ref)?.tags });
       }
       const res = restructureRing(ringWays, [r.ids, ...(r.extra ?? []).map((x) => x.ids)], role, () => nextNewId--);
       // Новая сторона, которую этим же шагом уже завёл сосед (удалили общий узел у нескольких отношений), — его путь
@@ -8617,10 +8635,11 @@ function topologyEdits(items: { f: Feature3D; rewrites: RingRewrite[] }[], inser
       for (const c of res.created) { lines.set(c.id, c.nodes); created.set(c.id, { tags: c.tags, splitFrom: c.splitFrom === undefined ? undefined : rootOf(c.splitFrom) ?? c.splitFrom }); }
       for (const [orig, ids] of res.pieces) if (ids.length) pieces.set(orig, [...(pieces.get(orig) ?? []), ...ids]);
       const ringIds = new Set(ringWays.map((w) => w.id));
-      const keep = new Set(res.members.map((m) => m.id));
+      const keep = new Map(res.members.map(m => [m.id, m.role]));
       const had = new Set(members.filter((m) => m.type === 'way').map((m) => m.ref));
       members = [
-        ...members.filter((m) => m.type !== 'way' || !ringIds.has(m.ref) || keep.has(m.ref)),
+        ...members.flatMap(m => m.type !== 'way' || !ringIds.has(m.ref) ? [m]
+          : keep.has(m.ref) ? [{ ...m, role: keep.get(m.ref)! }] : []),
         ...res.members.filter((m) => !had.has(m.id)).map((m) => ({ type: 'way' as const, ref: m.id, role: m.role })),
       ];
     }
@@ -8716,6 +8735,34 @@ function pushedRing(e: SideEnds, fresh: Map<number, LonLat>): { ids: number[]; c
   return { ids, coords };
 }
 
+/**
+ * Если двор вышел за периметр, разность превращает его в выемку.
+ * Остальные дворы должны остаться внутри единого внешнего кольца.
+ */
+function openedCourtyard(p: Polygon, ring: number, moved: LonLat[]): Pt[] | undefined {
+  const close = (r: LonLat[]) => {
+    const points = r.map(c => overpassLayer.focusToLocal(c)!);
+    return [...points, points[0]];
+  };
+  if (!ring || moved.length < 3) return;
+  const outer = close(p.outer), hole = close(moved);
+  try {
+    const pieces = polygonClipping.difference([outer], [hole]);
+    if (pieces.length !== 1 || pieces[0].length !== 1) return;
+    const boundary = pieces[0][0].slice(0, -1) as Pt[];
+    if (ringArea(boundary) >= ringArea(outer) - 1e-8) return;
+    for (const [j, inner] of p.inners.entries()) {
+      if (j === ring - 1) continue;
+      const closed = close(inner);
+      const lost = polygonClipping.difference([closed], pieces);
+      if (lost.some(q => ringArea(q[0] as Pt[]) > 1e-8)) return;
+    }
+    return boundary;
+  } catch {
+    return;
+  }
+}
+
 /** Правки вытягивания стены: свободные углы двигаются, общие — заменяются новыми узлами (см. topologyEdits). */
 function pushSideEdits(f: Feature3D, edge: NonNullable<PushTarget['edge']>, dz: number): ObjectEdit[] | string {
   const e = pushSideEnds(f, edge, dz);
@@ -8728,7 +8775,6 @@ function pushSideEdits(f: Feature3D, edge: NonNullable<PushTarget['edge']>, dz: 
     if (pi !== edge.poly || ri !== edge.ring) for (const id of r ?? []) shared.add(id);
   }));
   // «С соседями» — только если есть кого тянуть; иначе это то же, что «отдельно» (там кольца ещё и приводятся в порядок)
-  if (pushTool.glue && [...gluedSideMoves(e).keys()].some((id) => shared.has(id))) return levelSafeEdits([f.key], gluedSideEdits(f, edge, e), gluedSideMoves(e));
   const outIds: number[] = [], outC: LonLat[] = [], inserts: Insert[] = [], fresh = new Map<number, LonLat>();
   /** Сдвинутые прежние узлы — их новые места нужны и путям-членам. */
   const moved = new Map<number, LonLat>();
@@ -8756,6 +8802,39 @@ function pushSideEdits(f: Feature3D, edge: NonNullable<PushTarget['edge']>, dz: 
     } else if (k === i) { put(ids[k], was[k]); add(at); } // наружу: старый угол остаётся, новый — следом
     else { add(at); put(ids[k], was[k]); }
   }
+  const polygon = f.polygons[edge.poly];
+  const opened = openedCourtyard(polygon, edge.ring, outC);
+  if (opened && polygon.outerIds) {
+    const local = (c: LonLat) => overpassLayer.focusToLocal(c)!;
+    const outerNodes = polygon.outer.map((c, i) => ({ id: polygon.outerIds![i], c, p: local(c) }));
+    const nodes = [...outerNodes, ...outC.map((c, i) => ({ id: outIds[i], c, p: local(c) }))];
+    const boundary = opened.map(p => {
+      const known = nodes.find(n => Math.hypot(n.p[0] - p[0], n.p[1] - p[1]) < 1e-6);
+      if (known) return known;
+      const id = nextNewId--, c = overpassLayer.focusToLngLat(p[0], p[1])!;
+      fresh.set(id, c);
+      const side = outerNodes.findIndex((a, i) => segDist2(p, a.p, outerNodes[(i + 1) % outerNodes.length].p) < 1e-12);
+      if (side >= 0) inserts.push({ id, u: outerNodes[side].id, v: outerNodes[(side + 1) % outerNodes.length].id });
+      return { id, c, p };
+    });
+    // Polygon clipping drops collinear vertices. Keep them to preserve shared sides.
+    const retained = boundary.flatMap((a, i) => {
+      const b = boundary[(i + 1) % boundary.length];
+      const dx = b.p[0] - a.p[0], dy = b.p[1] - a.p[1], length2 = dx * dx + dy * dy;
+      const middle = nodes.flatMap(n => {
+        const t = ((n.p[0] - a.p[0]) * dx + (n.p[1] - a.p[1]) * dy) / length2;
+        return t > 1e-7 && t < 1 - 1e-7 && segDist2(n.p, a.p, b.p) < 1e-12 ? [{ n, t }] : [];
+      }).sort((u, v) => u.t - v.t);
+      return [a, ...middle.filter((m, j) => !j || m.t - middle[j - 1].t > 1e-7).map(m => m.n)];
+    });
+    const rewrite = { poly: edge.poly, ring: 0, ids: retained.map(n => n.id), coords: retained.map(n => n.c), absorbs: [edge.ring] };
+    const edits = topologyEdits([{ f, rewrites: [rewrite] }], inserts, new Map([...fresh, ...moved]));
+    if (typeof edits === 'string') return edits;
+    dropRings(edits, f.key, edge.poly, [edge.ring]);
+    pruneMembers(edits, f);
+    return edits;
+  }
+  if (pushTool.glue && [...gluedSideMoves(e).keys()].some((id) => shared.has(id))) return levelSafeEdits([f.key], gluedSideEdits(f, edge, e), gluedSideMoves(e));
   const norm = mergeTouchingRings(f, { poly: edge.poly, ring: edge.ring, ids: outIds, coords: outC });
   const edits = topologyEdits([{ f, rewrites: norm.rewrites }], [...inserts, ...norm.inserts], new Map([...fresh, ...moved]));
   if (typeof edits === 'string') return edits;
@@ -9289,6 +9368,11 @@ function pushSidePolygons(f: Feature3D, edge: NonNullable<PushTarget['edge']>, d
   const e = pushSideEnds(f, edge, d);
   if (!e) return f.polygons;
   const ring = pushedRing(e, new Map()).coords;
+  const opened = openedCourtyard(f.polygons[edge.poly], edge.ring, ring);
+  if (opened) return f.polygons.map((p, i) => i !== edge.poly ? p : {
+    outer: opened.map(([x, y]) => overpassLayer.focusToLngLat(x, y)!),
+    inners: p.inners.filter((_, j) => j !== edge.ring - 1),
+  });
   return f.polygons.map((p, pi) => (pi !== edge.poly ? p : edge.ring
     ? { ...p, inners: p.inners.map((r, ri) => (ri === edge.ring - 1 ? ring : r)) }
     : { ...p, outer: ring }));
@@ -9341,14 +9425,16 @@ function previewPush(t: PushTarget, dz: number | undefined) {
   if (dz === undefined) { restore(new Set()); overpassLayer.setLinked([]); return previewFocus(f); }
   if (t.face !== 'side') restore(new Set(pushKeys(t)));
   overpassLayer.setLinked([]);
-  if (t.face === 'side' && pushTool.glue) {
+  const sidePreview = t.face === 'side' ? pushSidePolygons(f, t.edge!, dz) : undefined;
+  const opened = sidePreview && t.edge && sidePreview[t.edge.poly].inners.length < f.polygons[t.edge.poly].inners.length;
+  if (t.face === 'side' && pushTool.glue && !opened) {
     const e = pushSideEnds(f, t.edge!, dz);
     const edits = e ? nodeMoveEdits(gluedSideMoves(e), true) : undefined;
     if (Array.isArray(edits)) {
       const live = new Map(liveFeatures().map((g) => [g.key, g] as const));
       // Сам объект — со своими новыми углами (у углов на прямой с соседней стороной — старый и новый)
       const keys = new Set<string>([f.key]);
-      previewFocus({ ...f, polygons: pushSidePolygons(f, t.edge!, dz) });
+      previewFocus({ ...f, polygons: sidePreview! });
       const apart = levelApartKeys([f.key]);
       for (const x of edits) {
         const g = live.get(x.key);
@@ -9364,7 +9450,7 @@ function previewPush(t: PushTarget, dz: number | undefined) {
       return;
     }
   }
-  if (t.face === 'side') return previewFocus({ ...f, polygons: pushSidePolygons(f, t.edge!, dz) });
+  if (t.face === 'side') return previewFocus({ ...f, polygons: sidePreview! });
   previewFocus({ ...f, tags: pushedTags(f, t.face, dz) });
   // Остальные выделенные — тем же сдвигом
   const others = pushKeys(t).filter((k) => k !== t.key);
@@ -18688,6 +18774,10 @@ function openCtxMenu(x: number, y: number, where: 'list' | 'scene' | 'empty' | '
   const snaps = `<li class="ctx-sep"></li><li><button type="button" data-ctx="snaps">${overpassLayer.snapsEnabled ? tr('Выключить привязки') : tr('Включить привязки')}${kbd('S')}</button></li>`;
   const exit = inScene ? `<li class="ctx-sep"></li><li><button type="button" data-ctx="exit">${tr('Выйти из режима редактирования')}${kbd('Esc')}</button></li>` : '';
   const keys = selection.filter((k) => focus!.members.includes(k));
+  const canvas = map.getCanvas().getBoundingClientRect();
+  ctxSkillionPoint = [x - canvas.left, y - canvas.top];
+  const joinRoofs = where === 'scene' && skillionJoin(keys, ctxSkillionPoint)
+    ? `<li><button type="button" data-ctx="join-skillion">${tr('Состыковать скаты')}</button></li>` : '';
   const anyShown = keys.some((k) => !focusHidden.has(k)), anyHidden = keys.some((k) => focusHidden.has(k));
   const n = keys.length > 1 ? ` (${keys.length})` : '';
   ctxMenu.innerHTML = where === 'empty' ? `
@@ -18697,9 +18787,72 @@ function openCtxMenu(x: number, y: number, where: 'list' | 'scene' | 'empty' | '
     ${inScene
       ? showAll
       : `<li><button type="button" data-ctx="show"${anyHidden ? '' : ' disabled'}>${tr('Показать объекты')}${n}</button></li>`}
-    ${fitOutlineItem(keys)}<li><button type="button" data-ctx="exclude"${keys.length ? '' : ' disabled'}>${tr('Исключить из модели')}${n}</button></li>
+    ${fitOutlineItem(keys)}${joinRoofs}<li><button type="button" data-ctx="exclude"${keys.length ? '' : ' disabled'}>${tr('Исключить из модели')}${n}</button></li>
     <li><button type="button" data-ctx="delete"${keys.length ? '' : ' disabled'}>${tr('Удалить')}${n}${kbd('Del')}</button></li>${inScene ? '' : showAll}${snaps}${exit}`;
   placeCtxMenu(x, y);
+}
+
+/**
+ * A right click chooses the closest shared edge. The first roof selected is the reference.
+ */
+function skillionJoin(keys: string[], at: Pt) {
+  if (!focus || shownLevel || keys.length !== 2) return;
+  const [reference, moving] = keys.map(key => session.get(key) as Feature3D | undefined
+    ?? overpass.get(key)?.feature ?? overpass.findFeature(key));
+  if (!reference || !moving || [reference, moving].some(f =>
+    roofShapeOf(f.tags) !== 'skillion' || f.polygons?.length !== 1)) return;
+
+  const edges = (p: Polygon) => [p.outer, ...p.inners].flatMap((ring, j) => {
+    const ids = j === 0 ? p.outerIds : p.innerIds?.[j - 1];
+    return ids ? ring.map((a, k) => {
+      const next = (k + 1) % ring.length;
+      const ends = [ids[k], ids[next]].sort((u, v) => u - v);
+      return { a, b: ring[next], key: ends.join('/') };
+    }) : [];
+  });
+  const movingEdges = new Set(edges(moving.polygons[0]).map(edge => edge.key));
+  const common = edges(reference.polygons[0]).filter(edge => movingEdges.has(edge.key));
+  if (!common.length) return;
+
+  const localRing = (f: Feature3D) => dropJitter(f.polygons[0].outer.map(p => overpassLayer.focusToLocal(p)!));
+  const referenceRing = localRing(reference);
+  const referenceHeight = computeHeights(reference.tags);
+  const candidates = common.flatMap(edge => {
+    const a = overpassLayer.focusToLocal(edge.a), b = overpassLayer.focusToLocal(edge.b);
+    if (!a || !b) return [];
+    const za = skillionWallTopAt(referenceRing, referenceHeight, reference.tags, a)!;
+    const zb = skillionWallTopAt(referenceRing, referenceHeight, reference.tags, b)!;
+    const sa = overpassLayer.focusScreenPoint(edge.a, za), sb = overpassLayer.focusScreenPoint(edge.b, zb);
+    if (!sa || !sb) return [{ a, b, za, zb, distance: Infinity }];
+    const dx = sb[0] - sa[0], dy = sb[1] - sa[1];
+    const t = Math.max(0, Math.min(1, ((at[0] - sa[0]) * dx + (at[1] - sa[1]) * dy) / (dx * dx + dy * dy || 1)));
+    return [{ a, b, za, zb, distance: Math.hypot(at[0] - sa[0] - t * dx, at[1] - sa[1] - t * dy) }];
+  });
+  const edge = candidates.sort((a, b) => a.distance - b.distance)[0];
+  if (!edge) return;
+  return { moving, ring: localRing(moving), edge };
+}
+
+function joinSelectedSkillionRoofs(at: Pt) {
+  const join = skillionJoin(selection, at);
+  if (!join) return;
+  const { moving, ring, edge } = join;
+  const heights = computeHeights(moving.tags);
+  const fit = fitSkillionSeam(ring, heights, moving.tags, edge.a, edge.b, edge.za, edge.zb);
+  const openRoof = (moving.tags['building:part'] === 'roof' || moving.tags.building === 'roof') && moving.tags.wall !== 'yes';
+  if (!fit || (!openRoof && fit.low < heights.min)) {
+    setStatus(tr('Не удалось состыковать скаты на этом ребре.'), true);
+    return;
+  }
+  const metres = (value: number) => String(Number(value.toFixed(7)));
+  if (!entity(moving.key)) return;
+  session.setTags(moving.key, {
+    height: metres(fit.high),
+    ...(openRoof ? { min_height: metres(fit.low) } : {}),
+    'roof:height': metres(fit.high - fit.low),
+    'roof:direction': metres(fit.direction),
+  });
+  setStatus(tr('Скаты состыкованы по общему ребру.'));
 }
 
 /** Пункт меню у выделенного контура (outline) отношения: подогнать контур под текущий след частей. */
@@ -18718,6 +18871,7 @@ function placeCtxMenu(x: number, y: number) {
 
 /** Точка последнего правого клика по карте — для перехода на панорамы. */
 let ctxLngLat: maplibregl.LngLat | undefined;
+let ctxSkillionPoint: Pt;
 
 /**
  * Яндекс Панорамы — только переходом на сайт Яндекс Карт: условия API не разрешают показывать их панорамы
@@ -18754,6 +18908,7 @@ ctxMenu.addEventListener('click', (e) => {
   }
   if (!action || !focus) return;
   closeCtxMenu();
+  if (action === 'join-skillion') return joinSelectedSkillionRoofs(ctxSkillionPoint);
   if (action === 'level-generate') {
     if (ctxLevel === undefined) return;
     if (currentLevel !== ctxLevel) { currentLevel = ctxLevel; linkLevel = undefined; renderLevels(); }

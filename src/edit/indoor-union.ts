@@ -80,9 +80,9 @@ export function indoorUnionMultiEdits(keep:IndoorFeature,tags:Record<string,stri
 /** Node shared boundaries before clipping: a lon/lat round trip must not turn
  * one common side into two almost coincident segments. Only numerical noise
  * (one micrometre in scene coordinates) is reconciled, never real gaps. */
-export function prepareIndoorUnion(inputs:MultiPolygon[]):MultiPolygon[]{
+export function prepareIndoorUnion(inputs: MultiPolygon[], tolerance = 1e-6): MultiPolygon[] {
   type Pt=[number,number];
-  const tolerance=1e-6,vertices:Pt[]=[];
+  const vertices:Pt[]=[];
   const canonical=(p:Pt):Pt=>{
     const found=vertices.find(q=>Math.hypot(q[0]-p[0],q[1]-p[1])<=tolerance);
     if(found)return found;

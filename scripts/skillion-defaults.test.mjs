@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 import { createServer } from 'vite';
 
-let vite, skillionDirection, skillionRoofHeight, skillionWallTopAt, buildTriangles, computeHeights;
+let vite, skillionDirection, skillionRoofHeight, skillionWallTopAt, fitSkillionSeam, buildTriangles, computeHeights;
 before(async () => {
   vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null }, appType: 'custom' });
   ({ skillionDirection } = await vite.ssrLoadModule('/src/edit/skillion-defaults.ts'));
-  ({ skillionRoofHeight, skillionWallTopAt, buildTriangles } = await vite.ssrLoadModule('/src/render/building-geometry.ts'));
+  ({ skillionRoofHeight, skillionWallTopAt, fitSkillionSeam, buildTriangles } = await vite.ssrLoadModule('/src/render/building-geometry.ts'));
   ({ computeHeights } = await vite.ssrLoadModule('/src/osm/heights.ts'));
 });
 after(async () => { await vite.close(); });
@@ -48,4 +48,18 @@ test('высота стены под скатом в точке двери (rela
   assert.ok(Math.abs(skillionWallTopAt(annex, h, tags, [0, 3]) - 2.52) < 1e-9);
   assert.ok(Math.abs(skillionWallTopAt(annex, h, tags, [-2, 3]) - 0.52) < 1e-9);
   assert.equal(skillionWallTopAt(annex, computeHeights({ height: '3' }), { height: '3' }, [0, 3]), undefined);
+});
+
+test('fitted skillion matches both ends of a slanted seam', () => {
+  const ring = [[0, 0], [5, 1], [4, 6], [0, 5]];
+  const [a, b] = ring;
+  const tags = { 'building:part': 'roof', height: '5', min_height: '2.5',
+    'roof:shape': 'skillion', 'roof:height': '2.5', 'roof:direction': '180' };
+  const fit = fitSkillionSeam(ring, computeHeights(tags), tags, a, b, 3.2, 4.1);
+  assert.ok(fit);
+  const updated = { ...tags, height: String(fit.high), min_height: String(fit.low),
+    'roof:height': String(fit.high - fit.low), 'roof:direction': String(fit.direction) };
+  const heights = computeHeights(updated);
+  assert.ok(Math.abs(skillionWallTopAt(ring, heights, updated, a) - 3.2) < 1e-8);
+  assert.ok(Math.abs(skillionWallTopAt(ring, heights, updated, b) - 4.1) < 1e-8);
 });

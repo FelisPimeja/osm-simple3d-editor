@@ -373,7 +373,10 @@ export class SplitTool {
     const ax = this.shift && this.locked !== undefined && this.axes ? (this.locked ? this.axes.y : this.axes.x) : undefined;
     // Рёбра самого разреза (кроме последнего, от которого ведём)
     const extraEdges = own.slice(1, -1).map((p, i) => ({ a: at(own[i]), b: at(p), key }));
-    const s = this.layer.snapAt(point, undefined, undefined, { from: prev && at(prev), extra, extraEdges, dir: ax && new THREE.Vector3(ax[0], ax[1], 0) });
+    const s = this.layer.snapAt(point, undefined, undefined, {
+      from: prev && at(prev), extra, extraEdges, dir: ax && new THREE.Vector3(ax[0], ax[1], 0),
+      skip: (p, _key, kind) => kind === 'center' || Math.abs(p.z - this.z) >= 0.05,
+    });
     const flat = s && s.kind !== 'center' && Math.abs(s.local.z - this.z) < 0.05 ? s : undefined;
     if (this.shift) {
       // Точка остаётся на оси, а привязка к точке (вершина, середина…) ставит её вровень с этой точкой:
@@ -583,7 +586,9 @@ export class SplitTool {
     // Перпендикуляр к ребру строится от последней точки текущего сегмента.
     const previous = this.bends.at(-1) ?? this.start?.p;
     const from = previous && new THREE.Vector3(previous[0], previous[1], this.z);
-    const snap = this.snap = this.layer.snapAt(point, (k) => k === this.target, undefined, { from });
+    const snap = this.snap = this.layer.snapAt(point, (k) => k === this.target, undefined, {
+      from, skip: (p, _key, kind) => kind === 'center' || Math.abs(p.z - this.z) >= 0.05,
+    });
     const onTop = snap && Math.abs(snap.local.z - this.z) < 0.05 && snap.kind !== 'center';
     const best = (onTop ? this.nearestEdge([snap.local.x, snap.local.y], point, true, onlyPoly) : undefined)
       ?? this.nearestEdge(this.planePoint(point), point, false, onlyPoly);

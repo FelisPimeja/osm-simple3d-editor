@@ -789,6 +789,27 @@ export function skillionWallTopAt(ring: Pt[], h: Heights, tags: Record<string, s
   return hh.wallTop + hh.roofHeight * (1 - Math.max(0, Math.min(1, (proj(q) - lo) / span)));
 }
 
+/**
+ * Fit the moving roof plane to two seam heights, retaining its slope across the seam.
+ * Return the azimuth, eaves and ridge heights used by the skillion renderer.
+ */
+export function fitSkillionSeam(
+  ring: Pt[], h: Heights, tags: Record<string, string>, a: Pt, b: Pt, za: number, zb: number,
+): { direction: number; low: number; high: number } | undefined {
+  const dx = b[0] - a[0], dy = b[1] - a[1], length = Math.hypot(dx, dy);
+  if (length < 1e-6) return;
+  const ux = dx / length, uy = dy / length;
+  const { proj, span } = slope(ring, tags['roof:direction']);
+  const rise = skillionHeights(ring, h, tags).roofHeight;
+  const cross = -proj([-uy, ux]) * rise / span;
+  const along = (zb - za) / length;
+  const gx = along * ux - cross * uy, gy = along * uy + cross * ux;
+  const elevations = ring.map(([x, y]) => za + gx * (x - a[0]) + gy * (y - a[1]));
+  const low = Math.min(...elevations), high = Math.max(...elevations);
+  if (low < 0 || !Number.isFinite(high) || high - low < 1e-6) return;
+  return { direction: (Math.atan2(-gx, -gy) * 180 / Math.PI + 360) % 360, low, high };
+}
+
 /** Наибольший уклон односкатной крыши без своей высоты (roof:height / roof:levels), градусы. */
 export const SKILLION_MAX_PITCH = 25;
 

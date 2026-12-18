@@ -161,7 +161,7 @@ export class MeasureTool {
     this.vcb.hidden = false;
     if (this.onPick) {
       const deg = bearing(d);
-      this.vcb.innerHTML = `<span class="vcb-label">${tr('Направление')}</span><span class="vcb-value">${flat < 1e-3 ? '—' : deg}</span>°
+      this.vcb.innerHTML = `<span class="vcb-label">${tr('Направление')}</span><span class="vcb-value">${flat < 1e-3 ? '—' : deg.toFixed(1)}</span>°
         <span class="vcb-axis">${flat < 1e-3 ? '' : compass(deg)}</span>`;
       return;
     }
@@ -180,7 +180,8 @@ export class MeasureTool {
 
 /** Азимут (0 — север, по часовой) горизонтальной проекции вектора, целые градусы 0–359. */
 function bearing(d: THREE.Vector3): number {
-  return (Math.round(Math.atan2(d.x, d.y) * 180 / Math.PI) + 360) % 360;
+  const tenths = Math.round(Math.atan2(d.x, d.y) * 1800 / Math.PI);
+  return ((tenths + 3600) % 3600) / 10;
 }
 
 const COMPASS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSW', 'SW', 'WSW', 'W', 'WNW', 'NW', 'NNW'];

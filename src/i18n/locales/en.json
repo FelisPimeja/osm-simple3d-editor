@@ -1932,5 +1932,8 @@
   "Добавление проёма восстановлено. Геометрия и остальные правки сохранены. Повторите отправку.": "Opening addition restored. Geometry and other edits have been preserved. Retry uploading.",
   "Открыть в Josm": "Open in JOSM",
   "Область передана в JOSM новым слоем.": "Area sent to JOSM as a new layer.",
-  "Не удалось открыть область в JOSM. Запустите JOSM и включите Remote Control.": "Could not open the area in JOSM. Start JOSM and enable Remote Control."
+  "Не удалось открыть область в JOSM. Запустите JOSM и включите Remote Control.": "Could not open the area in JOSM. Start JOSM and enable Remote Control.",
+  "Состыковать скаты": "Join roof slopes",
+  "Не удалось состыковать скаты на этом ребре.": "Could not join the roof slopes along this edge.",
+  "Скаты состыкованы по общему ребру.": "Roof slopes joined along the shared edge."
 }

@@ -3184,12 +3184,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   /** Смещение к левому краю отрезка в вершине v (по направлению a→b), со стыком, если в v сходятся два отрезка. */
   /** Отрезки дорог (не рельсы) в вершине — поднятые и на земле вместе: стык моста с дорогой на земле. */
   const roadAdj: number[][] = Array.from({ length: n }, () => []);
-  edges.forEach((e, ei) => { if (!isRailTags(ways[e.way].tags)) { roadAdj[e.a].push(ei); roadAdj[e.b].push(ei); } });
+  const railAdj: number[][] = Array.from({ length: n }, () => []);
+  edges.forEach((e, ei) => {
+    const adj = isRailTags(ways[e.way].tags) ? railAdj : roadAdj;
+    adj[e.a].push(ei);
+    adj[e.b].push(ei);
+  });
   /** Сосед для стыка в вершине: второй поднятый отрезок или, если дорог в вершине ровно две, — отрезок на земле. */
   const joinOf = (ei: number, v: number): number | undefined => {
     const ds = drawnAdj[v];
     if (ds.length === 2) return ds[0] === ei ? ds[1] : ds[0];
-    const rs = roadAdj[v];
+    const rs = isRailTags(ways[edges[ei].way].tags) ? railAdj[v] : roadAdj[v];
     return ds.length === 1 && rs.length === 2 && rs.includes(ei) ? (rs[0] === ei ? rs[1] : rs[0]) : undefined;
   };
   const leftAt = (ei: number, v: number): [number, number] => {
@@ -3459,6 +3464,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     return best;
   };
+  // Continue the pavement miter down to the toe so adjacent slope faces share
+  // an edge all the way to the ground, including where a retaining wall starts.
+  const railSlopeFoot = (ei: number, v: number, p: number[], h: number, sign: number) => {
+    const e = edges[ei], l = len(e) || 1;
+    const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l;
+    const next = joinOf(ei, v);
+    const [mx, my] = next !== undefined && edges[next].way === e.way
+      ? leftAt(ei, v).map((d) => d / (vertexWidth[v] / 2))
+      : [nx, ny];
+    const scale = Math.hypot(mx, my) || 1;
+    const dx = mx * sign / scale, dy = my * sign / scale;
+    const run = Math.min(Math.max(0, h) * SLOPE_RUN, freeSide(p[0], p[1], dx, dy, e.way, h) / scale);
+    return { p: [p[0] + mx * sign * run, p[1] + my * sign * run], z: Math.max(0, h - run / SLOPE_RUN) };
+  };
 
   const usedWays = new Set<number>();
   const cuts: number[] = [];
@@ -3474,10 +3493,20 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const indoor = isIndoorRoad(tags) && !isBridge(tags) && !isTunnel(tags);
     const support = buildingSurface[ei];
     const offset = indoor ? (support ?? 0) + INDOOR_ROAD_Z : 0;
-    const ha = height[e.a] + offset, hb = height[e.b] + offset;
+    const rail = isRailTags(tags);
+    // At ground level the track still sits on a ballast prism. Match its
+    // cross section where the elevated mesh takes over from the ground mesh.
+    const railApproach = rail && tags.railway !== 'tram' && !isDeck(ei)
+      && !isTunnel(tags) && height[e.a] >= 0 && height[e.b] >= 0;
+    const ha = Math.max(height[e.a] + offset, railApproach ? RAIL_BALLAST_H_M : -Infinity);
+    const hb = Math.max(height[e.b] + offset, railApproach ? RAIL_BALLAST_H_M : -Infinity);
     const k = (side: number, v: number) => (fixedPathWidth[e.way] || Number.isNaN(faceHalf[side][v]) ? 1 : faceHalf[side][v] / (vertexWidth[v] / 2));
-    const La = [ax + lax * k(0, e.a), ay + lay * k(0, e.a)], Ra = [ax - lax * k(1, e.a), ay - lay * k(1, e.a)];
-    const Lb = [bx + lbx * k(0, e.b), by + lby * k(0, e.b)], Rb = [bx - lbx * k(1, e.b), by - lby * k(1, e.b)];
+    const ballastScale = (v: number, h: number) => railApproach
+      ? 1 - Math.min(0.5, Math.max(0, 2 * RAIL_BALLAST_H_M - h) * SLOPE_RUN / (vertexWidth[v] / 2))
+      : 1;
+    const sa = ballastScale(e.a, ha), sb = ballastScale(e.b, hb);
+    const La = [ax + lax * sa * k(0, e.a), ay + lay * sa * k(0, e.a)], Ra = [ax - lax * sa * k(1, e.a), ay - lay * sa * k(1, e.a)];
+    const Lb = [bx + lbx * sb * k(0, e.b), by + lby * sb * k(0, e.b)], Rb = [bx - lbx * sb * k(1, e.b), by - lby * sb * k(1, e.b)];
     const at = (p: number[], z: number) => [p[0], p[1], z];
     const top = isRailTags(tags) ? BALLAST : PATHS.has(tags.highway) ? PATH_TOP : ASPHALT;
     if (support !== undefined && indoor) {
@@ -3496,12 +3525,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return;
     }
     quad(solid, solidC, top, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
-    if (isRailTags(tags)) {
+    if (rail) {
       // Два рельса по оси пути: колея 1520 мм (узкоколейка — 750), рельс 0,1 × 0,15 м
-      const l = len(e) || 1, nx = -(by - ay) / l, ny = (bx - ax) / l;
+      const af = 2 / vertexWidth[e.a], bf = 2 / vertexWidth[e.b];
       const g = tags.railway === 'narrow_gauge' ? 0.375 : 0.76;
       for (const off of [g, -g]) {
-        const box = (d: number) => [[ax + nx * (off + d), ay + ny * (off + d)], [bx + nx * (off + d), by + ny * (off + d)]];
+        const box = (d: number) => [[ax + lax * af * (off + d), ay + lay * af * (off + d)], [bx + lbx * bf * (off + d), by + lby * bf * (off + d)]];
         const [a1, b1] = box(0.05), [a2, b2] = box(-0.05);
         quad(solid, solidC, RAIL, at(a1, ha + RAIL_H_M), at(b1, hb + RAIL_H_M), at(b2, hb + RAIL_H_M), at(a2, ha + RAIL_H_M));
         quad(solid, solidC, RAIL, at(a1, ha), at(b1, hb), at(b1, hb + RAIL_H_M), at(a1, ha + RAIL_H_M));
@@ -3525,10 +3554,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     } else {
       // Подход на насыпи: подпорные стенки до земли; у железной дороги — откосы 1 : 1,5, насколько позволяет место
       // до соседних путей (остаток высоты — стенка у подножия)
-      const rail = isRailTags(tags);
       // Торец насыпи там, где она переходит в мост (под настилом пусто) или лента обрывается над землёй: у дороги —
       // стенка, у железной дороги — откос вперёд по ходу пути (под мост) с клиньями к боковым откосам
       for (const [v, L, R, h, out] of [[e.a, La, Ra, ha, -1], [e.b, Lb, Rb, hb, 1]] as const) {
+        if (ground && railApproach && railAdj[v].some((ej) => !drawn[ej])) continue;
         if (h <= GROUND_EPS) continue;
         if (drawnAdj[v].length !== 1 && !drawnAdj[v].some((ej) => ej !== ei && isDeck(ej))) continue;
         // Переход в мост: стенка — от низа настила, её верх не ложится на полотно швом поперёк дороги
@@ -3541,13 +3570,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         quad(solid, solidC, EMBANKMENT, at(L, h), at(R, h), at(Rf, z), at(Lf, z));
         if (z > 0.05) quad(solid, solidC, EMBANKMENT, at(Lf, z), at(Rf, z), at(Rf, 0), at(Lf, 0));
         // Клинья на углах: между торцевым и боковым откосом
-        const nx = -dy * out, ny = dx * out; // левая нормаль по ходу a→b
         for (const [P, sgn] of [[L, 1], [R, -1]] as const) {
-          const sx = nx * sgn, sy = ny * sgn;
-          const ws = Math.min(h * SLOPE_RUN, freeSide(P[0], P[1], sx, sy, e.way, h));
-          const side = [P[0] + sx * ws, P[1] + sy * ws], zs = Math.max(0, h - ws / SLOPE_RUN);
+          const side = railSlopeFoot(ei, v, P, h, sgn);
           const end = P === L ? Lf : Rf;
-          tri(solid, solidC, EMBANKMENT, P[0], P[1], h, side[0], side[1], zs, end[0], end[1], z);
+          tri(solid, solidC, EMBANKMENT, P[0], P[1], h, side.p[0], side.p[1], side.z, end[0], end[1], z);
         }
       }
       for (const [k, A, B, sign] of [[0, La, Lb, 1], [1, Ra, Rb, -1]] as const) {
@@ -3562,12 +3588,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           continue;
         }
         if (!rail) { quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, 0), at(A, 0)); continue; }
-        const l = len(e) || 1, nx = -(by - ay) / l * sign, ny = (bx - ax) / l * sign;
-        const foot = (p: number[], h: number) => {
-          const w = Math.min(h * SLOPE_RUN, freeSide(p[0], p[1], nx, ny, e.way, h));
-          return { p: [p[0] + nx * w, p[1] + ny * w], z: Math.max(0, h - w / SLOPE_RUN) };
-        };
-        const fa = foot(A, ha), fb = foot(B, hb);
+        const fa = railSlopeFoot(ei, e.a, A, ha, sign), fb = railSlopeFoot(ei, e.b, B, hb, sign);
         quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(fb.p, fb.z), at(fa.p, fa.z));
         if (fa.z > 0.05 || fb.z > 0.05) quad(solid, solidC, EMBANKMENT, at(fa.p, fa.z), at(fb.p, fb.z), at(fb.p, 0), at(fa.p, 0));
       }
@@ -4342,13 +4363,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // --- Рельсы на земле (слой дорог): балластная призма и два рельса, как на мосту, — объёмом в solid (выбираются по пути)
   if (ground) {
     const railE = edges.map((e, ei) => !drawn[ei] && isRailTags(ways[e.way].tags));
-    const rAdj: number[][] = Array.from({ length: n }, () => []);
-    edges.forEach((e, i) => { if (railE[i]) { rAdj[e.a].push(i); rAdj[e.b].push(i); } });
     /** Единичная нормаль влево по a→b и множитель стыка в вершине v (два рельсовых отрезка — по биссектрисе). */
     const normAt = (ei: number, v: number): [number, number] => {
       const e = edges[ei], l = len(e) || 1;
       const nx = -(ys[e.b] - ys[e.a]) / l, ny = (xs[e.b] - xs[e.a]) / l;
-      const ds = rAdj[v];
+      const ds = railAdj[v];
       if (ds.length !== 2) return [nx, ny];
       const o = edges[ds[0] === ei ? ds[1] : ds[0]], ol = len(o) || 1;
       // Нормаль соседа, направленного в ту же сторону, что a→b
@@ -4380,7 +4399,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         quad(solid, solidC, BALLAST, P(e.a, na, -topHalf, Z), P(e.a, na, -half, 0), P(e.b, nb, -half, 0), P(e.b, nb, -topHalf, Z));
         // Торец призмы, где путь кончается
         for (const [v, nrm] of [[e.a, na], [e.b, nb]] as const) {
-          if (rAdj[v].length === 1) quad(solid, solidC, BALLAST, P(v, nrm, half, 0), P(v, nrm, -half, 0), P(v, nrm, -topHalf, Z), P(v, nrm, topHalf, Z));
+          if (railAdj[v].length === 1) quad(solid, solidC, BALLAST, P(v, nrm, half, 0), P(v, nrm, -half, 0), P(v, nrm, -topHalf, Z), P(v, nrm, topHalf, Z));
         }
       }
       for (const off of [g, -g]) {

@@ -6,3 +6,6 @@ dist
 
 # Local internal documentation
 /docs/internal/
+
+# Local VS Code MCP configuration
+/.vscode/mcp.json

@@ -1,4 +1,4 @@
-import { indoorRoadLift, indoorRoadLiftShader } from './indoor-road-lift';
+import { indoorRoadLift, indoorRoadLiftShader, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
 import { wallHighlightOffsets } from './wall-highlight';
 import { cutIndoorWindows, windowOnWall, windowReveals, windowRevealEdges, windowRearEdges, type IndoorWindow, type LocalWindow } from './indoor-windows';
 import { roofOnlyPart } from '../osm/inherit';
@@ -1063,8 +1063,19 @@ export class BuildingsLayer implements CustomLayerInterface {
     timed(`${this.id}: отрисовка (весь кадр слоя)`, () => this.renderFrame(gl, options));
   }
 
-  private renderFrame(_gl: WebGL2RenderingContext, options: CustomRenderMethodInput) {
+  private readonly canvasViewport = new THREE.Vector4();
+
+  private renderFrame(gl: WebGL2RenderingContext, options: CustomRenderMethodInput) {
     if (!this.renderer) return;
+    const w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
+    const viewport = this.renderer.getViewport(this.canvasViewport);
+    if (viewport.z !== w || viewport.w !== h) {
+      // MapLibre resizes the shared canvas. Three still uses its saved viewport
+      // when switching back from a shadow target to the default framebuffer.
+      this.renderer.resetState();
+      this.renderer.setViewport(0, 0, w, h);
+      this.renderer.setScissor(0, 0, w, h);
+    }
     startShadeBudget();
     toneMapping(this.renderer);
     // Проекция кадра — и для инструментов, когда слой зданий скрыт (подгонка подложки на карте)
@@ -1121,21 +1132,25 @@ export class BuildingsLayer implements CustomLayerInterface {
   private readonly shadeOccluderMask = new THREE.ShaderMaterial({
     uniforms: { indoorRoadLift },
     vertexShader: `${indoorRoadLiftShader}
+      attribute float embankment;
       varying float vHeightAboveMask;
       void main() {
-        vec3 p = position;
-        p.z += pavementLift();
+        vec3 transformed = position;
+        transformed.z += pavementLift();
         vHeightAboveMask = position.z - (indoorPavement.x > 0.0 ? 0.02 : 0.5);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        // An embankment occludes projected ground shadows down to its toe.
+        if (embankment > 0.5) vHeightAboveMask = 1.0;
+        #include <project_vertex>
       }`,
     fragmentShader: `varying float vHeightAboveMask;
       void main() {
         if (vHeightAboveMask < 0.0) discard;
         gl_FragColor = vec4(0.0);
       }`,
-    colorWrite: false, depthTest: true, depthWrite: false, depthFunc: THREE.LessEqualDepth, side: THREE.DoubleSide,
-    // Полотно уже в буфере глубины — чуть ближе к камере, чтобы пройти проверку по самому себе
-    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8,
+    // Mask only samples where the road actually won the depth test, including
+    // the toe of the embankment against raised ground pavement.
+    colorWrite: false, depthTest: true, depthWrite: false, depthFunc: THREE.EqualDepth, side: THREE.DoubleSide,
+    ...ROAD_DEPTH_OFFSET,
     stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
     stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilWriteMask: 0xff, stencilFuncMask: 0xff,
   });
@@ -1192,6 +1207,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       mat.uniforms.center.value.set(local.x, local.y);
       mat.uniforms.radius.value = radius;
       // Глаз в координатах группы — для сдвига тени к камере (на рельефе)
+      if (mat.uniforms.terrainBias) mat.uniforms.terrainBias.value = ground.on ? 1 : 0;
       if (direct) cameraEye(main.clone().multiply(model), mat.uniforms.eye.value);
     };
     // Все тени одним проходом заданными материалами (у клонов материалов свои uniforms — ставим каждому)

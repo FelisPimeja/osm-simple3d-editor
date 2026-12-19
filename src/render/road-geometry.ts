@@ -1038,6 +1038,11 @@ const PATH_TOP = hex(0xb9a98f);
 const CONCRETE = hex(0xcfcac0);
 const PARAPET = hex(0xe4e0d8);
 const EMBANKMENT = hex(0xb7b2a6);
+/** Embankment faces in the immutable mesh palette, before selection recolors them. */
+export function isEmbankmentFace(colors: Float32Array, triangle: number): boolean {
+  const i = triangle * 9;
+  return EMBANKMENT.every((channel, c) => Math.fround(channel) === colors[i + c]);
+}
 const TUNNEL = hex(0x3f73c4);
 
 /** Материалы покрытия: метки кусков разбивки и треугольников покрытия (выше номеров путей). */
@@ -3332,6 +3337,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       seen.add(fj);
       const f = edges[fj];
       if (f.way === e.way || !drawn[fj] || fixedPathWidth[f.way]) continue;
+      const railPair = isRailTags(ways[e.way].tags) && isRailTags(ways[f.way].tags);
+      if (railPair && level[e.way] !== level[f.way]) continue;
       // Мост с подходом соседней проезжей части (концы мостов встречных полос не напротив) — тоже, если вровень
       const fBridge = (wayHeight[f.way] ?? 0) > 0;
       if (bridge && fBridge && group[f.way] !== group[e.way]) continue;
@@ -3341,7 +3348,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const t = (mx - xs[f.a]) * vx + (my - ys[f.a]) * vy;
       if (t < 0 || t > lf) continue;
       const px = xs[f.a] + vx * t, py = ys[f.a] + vy * t;
-      const step = !(bridge && fBridge) && Math.abs((height[f.a] + (height[f.b] - height[f.a]) * (t / lf)) - (height[e.a] + height[e.b]) / 2) > RAMP_JOIN_DH_M;
+      const dh = Math.abs((height[f.a] + (height[f.b] - height[f.a]) * (t / lf)) - (height[e.a] + height[e.b]) / 2);
+      // Separate rail beds at different heights keep their own shoulders.
+      if (railPair && dh > RAMP_JOIN_DH_M) continue;
+      const step = !(bridge && fBridge) && dh > RAMP_JOIN_DH_M;
       const sOff = (px - mx) * -uy + (py - my) * ux;
       const tol = (widths[e.way] + widths[f.way]) / 2 + (step ? STEP_SEAM_AREA_GAP_M : SIDE_BY_SIDE_TOL_M);
       if (Math.abs(sOff) > tol) continue;
@@ -3354,6 +3364,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
       // Путь почти поверх соседа (у развилки ветки накрывают друг друга) — парапеты с обеих сторон не нужны
       if (Math.abs(sOff) < (widths[e.way] + widths[f.way]) / 4) {
+        // A turnout may cover the track bed without covering the embankment.
+        // Keep the slope and let the clearance check shorten it where necessary.
+        if (isRailTags(ways[e.way].tags) && !deckWay(e.way)) continue;
         // Край соседа по каждую сторону дальше (или почти вровень) своего края — эта сторона внутри общего полотна
         const he = edgeWidth(ei) / 2, hf = edgeWidth(fj) / 2;
         if (sOff + hf >= he - 0.3) onTop[0][ei] = 1;
@@ -3508,6 +3521,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const La = [ax + lax * sa * k(0, e.a), ay + lay * sa * k(0, e.a)], Ra = [ax - lax * sa * k(1, e.a), ay - lay * sa * k(1, e.a)];
     const Lb = [bx + lbx * sb * k(0, e.b), by + lby * sb * k(0, e.b)], Rb = [bx - lbx * sb * k(1, e.b), by - lby * sb * k(1, e.b)];
     const at = (p: number[], z: number) => [p[0], p[1], z];
+    const closeSlopeFoot = (a: number[], za: number, b: number[], zb: number) => {
+      if (Math.max(za, zb) <= 1e-6) return;
+      quad(solid, solidC, EMBANKMENT, at(a, za), at(b, zb), at(b, 0), at(a, 0));
+    };
     const top = isRailTags(tags) ? BALLAST : PATHS.has(tags.highway) ? PATH_TOP : ASPHALT;
     if (support !== undefined && indoor) {
       quad(solid, solidC, top, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
@@ -3568,17 +3585,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const z = Math.max(0, h - w / SLOPE_RUN);
         const Lf = [L[0] + dx * w, L[1] + dy * w], Rf = [R[0] + dx * w, R[1] + dy * w];
         quad(solid, solidC, EMBANKMENT, at(L, h), at(R, h), at(Rf, z), at(Lf, z));
-        if (z > 0.05) quad(solid, solidC, EMBANKMENT, at(Lf, z), at(Rf, z), at(Rf, 0), at(Lf, 0));
+        closeSlopeFoot(Lf, z, Rf, z);
         // Клинья на углах: между торцевым и боковым откосом
         for (const [P, sgn] of [[L, 1], [R, -1]] as const) {
           const side = railSlopeFoot(ei, v, P, h, sgn);
           const end = P === L ? Lf : Rf;
           tri(solid, solidC, EMBANKMENT, P[0], P[1], h, side.p[0], side.p[1], side.z, end[0], end[1], z);
+          closeSlopeFoot(side.p, side.z, end, z);
         }
       }
       for (const [k, A, B, sign] of [[0, La, Lb, 1], [1, Ra, Rb, -1]] as const) {
         if (onTop[k][ei]) continue;
-        if (joined[k][ei]) {
+        if (joined[k][ei] && !(rail && isDeck(neighbour[k][ei]))) {
           // Общее полотно с соседом пониже (до RAMP_JOIN_DH_M): стенка по краю — на разницу высот, чтобы при
           // расхождении уровней она росла от нуля, а не появлялась сразу на пороге
           const fj = neighbour[k][ei];
@@ -3590,7 +3608,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (!rail) { quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, 0), at(A, 0)); continue; }
         const fa = railSlopeFoot(ei, e.a, A, ha, sign), fb = railSlopeFoot(ei, e.b, B, hb, sign);
         quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(fb.p, fb.z), at(fa.p, fa.z));
-        if (fa.z > 0.05 || fb.z > 0.05) quad(solid, solidC, EMBANKMENT, at(fa.p, fa.z), at(fb.p, fb.z), at(fb.p, 0), at(fa.p, 0));
+        closeSlopeFoot(fa.p, fa.z, fb.p, fb.z);
+        for (const [v, p, h, foot] of [[e.a, A, ha, fa], [e.b, B, hb, fb]] as const) {
+          const next = joinOf(ei, v);
+          if (next === undefined || edges[next].way !== e.way) continue;
+          // At the transition into a shared bed the next segment has no slope
+          // on this side. Close the exposed cross section down to the ground.
+          const otherTrack = neighbour[k][next];
+          if (!joined[k][next] || isDeck(otherTrack)) continue;
+          quad(solid, solidC, EMBANKMENT, at(p, h), at(foot.p, foot.z), at(foot.p, 0), at(p, 0));
+        }
       }
     }
   });
@@ -3601,6 +3628,25 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const edgesOf = new Map<number, number[]>();
   edges.forEach((e, ei) => { const l = edgesOf.get(e.way); if (l) l.push(ei); else edgesOf.set(e.way, [ei]); });
   const edgeCache = new Map<string, [number, number, number]>();
+  const railFillerEnds = new Map<number, { v: number; way: number; otherWay: number; sign: number }[]>();
+  for (const { ei, fj, s } of fillers) {
+    const e = edges[ei], f = edges[fj];
+    if (isDeck(ei) || isDeck(fj) || !isRailTags(ways[e.way].tags) || !isRailTags(ways[f.way].tags)) continue;
+    const side = s > 0 ? 0 : 1;
+    const ends = [];
+    for (const v of [e.a, e.b]) {
+      const next = joinOf(ei, v);
+      if (next !== undefined && edges[next].way === e.way && joined[side][next]) continue;
+      ends.push({ v, way: e.way, otherWay: f.way, sign: s > 0 ? 1 : -1 });
+    }
+    if (ends.length) railFillerEnds.set(ei * 2 + side, ends);
+  }
+  const allRailFillerEnds = [...railFillerEnds.entries()].flatMap(([key, ends]) =>
+    ends.map(end => ({ ...end, ei: Math.floor(key / 2) })));
+  const railFillerEndPoint = (ei: number, v: number, sign: number) => {
+    const [dx, dy] = leftAt(ei, v);
+    return [xs[v] + dx * sign, ys[v] + dy * sign, height[v]];
+  };
   /** Край пути fw, обращённый к вершине v: точка и высота. */
   const facing = (v: number, fw: number): [number, number, number] => {
     const key = `${v}:${fw}`;
@@ -3642,11 +3688,71 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     const fa = raisedFacing(e.a), fb = raisedFacing(e.b);
     const mutual = neighbour[0][fj] >= 0 && edges[neighbour[0][fj]].way === e.way || neighbour[1][fj] >= 0 && edges[neighbour[1][fj]].way === e.way;
-    const qa = mutual ? half(pa, fa) : fa, qb = mutual ? half(pb, fb) : fb;
+    const ends = railFillerEnds.get(ei * 2 + (sign > 0 ? 0 : 1));
+    const joinEnd = (v: number, own: number[], fallback: number[]) => {
+      if (!ends?.some(end => end.v === v)) return { own, point: fallback };
+      let nearest: typeof allRailFillerEnds[number] | undefined;
+      let distance = widths[e.way] + widths[f.way] + SIDE_BY_SIDE_TOL_M;
+      for (const end of allRailFillerEnds) {
+        if (end.way !== f.way || end.otherWay !== e.way) continue;
+        const d = Math.hypot(xs[v] - xs[end.v], ys[v] - ys[end.v]);
+        if (d >= distance) continue;
+        nearest = end;
+        distance = d;
+      }
+      if (!nearest) return { own, point: fallback };
+      const outward = (edge: Edge, v: number) => {
+        const from = other(edge, v), l = len(edge) || 1;
+        return [(xs[v] - xs[from]) / l, (ys[v] - ys[from]) / l];
+      };
+      const [ax, ay] = outward(e, v), [bx, by] = outward(edges[nearest.ei], nearest.v);
+      const dx = ax + bx, dy = ay + by, l = Math.hypot(dx, dy);
+      if (l <= 1e-6) return { own, point: fallback };
+      const direction = [dx / l, dy / l];
+      const peer = railFillerEndPoint(nearest.ei, nearest.v, nearest.sign);
+      const inside = railFillerEndPoint(ei, other(e, v), sign);
+      const peerInside = railFillerEndPoint(nearest.ei, other(edges[nearest.ei], nearest.v), nearest.sign);
+      const along = (p: number[]) => p[0] * direction[0] + p[1] * direction[1];
+      // Cut both strips at a common station, within both end segments.
+      const station = Math.min(along(own), along(peer));
+      const common = station >= Math.max(along(inside), along(peerInside));
+      const cut = (end: number[], start: number[]) => {
+        const t = (along(end) - station) / (along(end) - along(start) || 1);
+        return end.map((value, i) => value + t * (start[i] - value));
+      };
+      const a = common ? cut(own, inside) : own;
+      const b = common ? cut(peer, peerInside) : peer;
+      return {
+        own: a,
+        point: half(a, b),
+        direction,
+      };
+    };
+    const endA = joinEnd(e.a, pa, mutual ? half(pa, fa) : fa);
+    const endB = joinEnd(e.b, pb, mutual ? half(pb, fb) : fb);
+    const qa = endA.point, qb = endB.point;
     const te = ways[e.way].tags, tf = ways[f.way].tags;
     // Между путями — балласт, между тротуарами — их покрытие, иначе асфальт
     const top = isRailTags(te) && isRailTags(tf) ? BALLAST : PATHS.has(te.highway) && PATHS.has(tf.highway) ? PATH_TOP : ASPHALT;
-    quad(solid, solidC, top, pa, pb, qb, qa);
+    quad(solid, solidC, top, endA.own, endB.own, qb, qa);
+    // Both halves of a shared rail bed end at the same point. Close their
+    // exposed cross sections where the two tracks continue on separate slopes.
+    for (const end of ends ?? []) {
+      const [original, join] = end.v === e.a ? [pa, endA] : [pb, endB];
+      const p = join.own, q = join.point;
+      if (!join.direction) {
+        quad(solid, solidC, EMBANKMENT, p, q, [q[0], q[1], 0], [p[0], p[1], 0]);
+        continue;
+      }
+      const [dx, dy] = join.direction;
+      const toe = ([x, y, h]: number[]) => [x + dx * h * SLOPE_RUN, y + dy * h * SLOPE_RUN, 0];
+      const pt = toe(p), qt = toe(q);
+      quad(solid, solidC, EMBANKMENT, p, q, qt, pt);
+      const side = railSlopeFoot(ei, end.v, original, original[2], sign);
+      const sideToe = [side.p[0], side.p[1], side.z];
+      quad(solid, solidC, EMBANKMENT, p, pt, sideToe, original);
+      if (side.z > 1e-6) tri(solid, solidC, EMBANKMENT, ...pt, ...sideToe, side.p[0], side.p[1], 0);
+    }
     // Между подходами — насыпь до земли, под ней не видно; между мостами — низ настила
     if (isDeck(ei)) quad(solid, solidC, CONCRETE, [pa[0], pa[1], pa[2] - DECK_M], [qa[0], qa[1], qa[2] - DECK_M], [qb[0], qb[1], qb[2] - DECK_M], [pb[0], pb[1], pb[2] - DECK_M]);
   }

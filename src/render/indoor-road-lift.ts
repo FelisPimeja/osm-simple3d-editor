@@ -1,6 +1,9 @@
 /** Shared by road rendering and the mask that keeps ground shadows off the road. */
 export const indoorRoadLift = { value: 0 };
 
+/** Keep the road surface and its shadow passes at identical depth. */
+export const ROAD_DEPTH_OFFSET = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
+
 export const indoorRoadLiftShader = /* glsl */ `
 attribute vec2 indoorPavement;
 uniform float indoorRoadLift;

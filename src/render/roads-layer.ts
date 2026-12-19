@@ -1,15 +1,15 @@
 import * as THREE from 'three';
-import { lit, toneMapping } from './look';
+import { CONTRAST, lit, toneMapping } from './look';
 import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodInput, type Map as MlMap } from 'maplibre-gl';
 import type { LonLat } from '../osm/model';
 import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWay } from '../osm/roads';
 import { perfMark, recordMs, timed } from '../perf';
 import type { ShadeCasters } from './ground-shade';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
-import { indoorRoadLift, indoorRoadLiftShader } from './indoor-road-lift';
+import { indoorRoadLift, indoorRoadLiftShader, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
 const TERRAIN_STEP_M = 5;
@@ -37,7 +37,6 @@ function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): Terrai
 }
 
 // Сдвиг глубины (как у оболочек зданий): рёбра на гранях не тонут в них
-const ROAD_DEPTH_OFFSET = { polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 };
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, ...ROAD_DEPTH_OFFSET });
 /** Рёбра мостов — как у зданий: без них светлые настил, борта и опоры сливались между собой. */
 const EDGES = new THREE.LineBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55 });
@@ -66,7 +65,7 @@ const BRIDGE_SHADE_LIFT = 1;
  * Полотно в тени другого (развязка в несколько уровней): поверх — затемнение там, где трафарет теневых объёмов ≠ 0.
  * Глубина — та же, что у полотна (Equal), поэтому ложится только на него.
  */
-const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
+const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: CONTRAST.shadow, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
   ...ROAD_DEPTH_OFFSET,
   stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0,
   stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp });
@@ -81,8 +80,6 @@ for (const material of [SOLID, DECK_SHADE]) {
     );
   };
 }
-/** Объёмы строим от верха полотна выше этого над землёй, м: подходы у земли на нижние уровни тень не бросают. */
-const DECK_CAST_LIFT = 1;
 
 /** Отладка дорог (панель, только dev): своя группа в сцене слоя, строится из RoadMeshData.debug каждой сборки. */
 export interface RoadsDebugHook {
@@ -457,17 +454,27 @@ export class RoadsLayer implements CustomLayerInterface {
     return { ...this.volumes, model: this.model };
   }
 
-  /** Объёмы от треугольников верха полотна (почти горизонтальные, выше DECK_CAST_LIFT). */
+  /** Use the same caster faces and height cutoff as the ground projection. */
   private buildDeckVolumes(pos: Float32Array) {
     const top: number[] = [];
     for (let i = 0; i < pos.length; i += 9) {
-      if (Math.min(pos[i + 2], pos[i + 5], pos[i + 8]) < DECK_CAST_LIFT) continue;
-      const ux = pos[i + 3] - pos[i], uy = pos[i + 4] - pos[i + 1], uz = pos[i + 5] - pos[i + 2];
-      const vx = pos[i + 6] - pos[i], vy = pos[i + 7] - pos[i + 1], vz = pos[i + 8] - pos[i + 2];
-      const nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
-      // Верх и низ полотна; стены — нет (их тень почти вся под полотном)
-      if (Math.abs(nz) < 0.7 * Math.hypot(nx, ny, nz)) continue;
-      for (let k = 0; k < 9; k++) top.push(pos[i + k]);
+      if (Math.max(pos[i + 2], pos[i + 5], pos[i + 8]) < BRIDGE_SHADE_LIFT) continue;
+      if (Math.min(pos[i + 2], pos[i + 5], pos[i + 8]) >= BRIDGE_SHADE_LIFT) {
+        for (let k = 0; k < 9; k++) top.push(pos[i + k]);
+        continue;
+      }
+      const polygon: number[][] = [];
+      for (let k = 0; k < 9; k += 3) {
+        const a = i + k, b = i + (k + 3) % 9;
+        const az = pos[a + 2], bz = pos[b + 2];
+        const above = az >= BRIDGE_SHADE_LIFT;
+        if (above) polygon.push([pos[a], pos[a + 1], az]);
+        if (above !== (bz >= BRIDGE_SHADE_LIFT)) {
+          const t = (BRIDGE_SHADE_LIFT - az) / (bz - az);
+          polygon.push([pos[a] + (pos[b] - pos[a]) * t, pos[a + 1] + (pos[b + 1] - pos[a + 1]) * t, BRIDGE_SHADE_LIFT]);
+        }
+      }
+      for (let k = 1; k + 1 < polygon.length; k++) top.push(...polygon[0], ...polygon[k], ...polygon[k + 1]);
     }
     if (!top.length) return;
     const built = buildVolumes(top, [[0, top.length / 3]], 0);
@@ -808,7 +815,9 @@ export class RoadsLayer implements CustomLayerInterface {
         const classes = ways.map(({ tags }) => indoorPavementClass(tags));
         const bridges = ways.map(({ tags }) => isBridge(tags) ? 1 : 0);
         const indoor = new Uint8Array(part.positions.length / 3 * 2);
+        const embankment = new Uint8Array(part.positions.length / 3);
         part.ways.forEach((way, t) => {
+          if (isEmbankmentFace(part.colors, t)) embankment.fill(1, t * 3, t * 3 + 3);
           if (!classes[way]) return;
           for (let v = t * 6; v < t * 6 + 6; v += 2) {
             indoor[v] = classes[way];
@@ -817,6 +826,7 @@ export class RoadsLayer implements CustomLayerInterface {
           }
         });
         g.setAttribute('indoorPavement', new THREE.BufferAttribute(indoor, 2));
+        g.setAttribute('embankment', new THREE.BufferAttribute(embankment, 1));
       }
       // Своя копия цветов: исходные (part.colors) нужны, чтобы снимать монохром и подсветку
       g.setAttribute('color', new THREE.BufferAttribute(part.colors.slice(), 3));

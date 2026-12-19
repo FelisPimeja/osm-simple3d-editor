@@ -271,11 +271,17 @@ export function buildShade(sources: ShadeSource[], stale?: () => boolean): THREE
  * и тень на отметках выборки местами уходила под отрисованную поверхность (дыры у стен); сдвиг — доля расстояния.
  */
 const TO_EYE = `uniform vec3 eye;
+    uniform float terrainBias;
     vec3 toEye(vec3 p) {
       #if defined(ON_MAP) || defined(ON_MAP_POS)
       vec3 d = eye - p;
       float l = length(d);
-      return p + d * min(0.5, (1.5 + 0.02 * l) / max(l, 1e-3));
+      // On flat maps, clear the rendered road surface (up to 8 cm above
+      // ground) along the view ray without moving the projected shadow edge.
+      float bias = terrainBias > 0.0
+        ? min(0.5, (1.5 + 0.02 * l) / max(l, 1e-3))
+        : min(0.25, 0.12 / max(d.z, 1e-3));
+      return p + d * bias;
       #else
       return p;
       #endif
@@ -384,6 +390,7 @@ export interface ShadeCasters { objects: THREE.Object3D[]; model: THREE.Matrix4;
  */
 function onMap(m: THREE.ShaderMaterial): THREE.ShaderMaterial {
   const c = m.clone();
+  c.uniforms.terrainBias = { value: 0 };
   c.defines = { ...c.defines, ON_MAP: '' };
   Object.assign(c, {
     blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.ZeroFactor, blendDst: THREE.OneMinusSrcColorFactor,
@@ -402,6 +409,7 @@ export const CAST_ON_MAP = onMap(CAST_MATERIAL);
 /** Первый проход на рельефе: те же вершины, что на карте (сдвиг к камере), — в буфер по максимуму, без глубины. */
 function toBuf(m: THREE.ShaderMaterial): THREE.ShaderMaterial {
   const c = m.clone();
+  c.uniforms.terrainBias = { value: 0 };
   c.defines = { ...c.defines, ON_MAP_POS: '' };
   return c;
 }

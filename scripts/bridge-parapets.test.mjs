@@ -27,3 +27,23 @@ test('cross intersection retains outer parapets but opens all four approaches',(
  }
  assert.ok(outer>0);
 });
+
+test('rail bridge widens its outer shoulders while preserving mapped spacing and explicit width', () => {
+  const track = (id, y, width) => ({
+    id, nodes: [id * 2, id * 2 + 1], coords: [[-25, y], [25, y]],
+    tags: { railway: 'rail', bridge: 'yes', layer: '1', ...(width ? { width } : {}) },
+  });
+  const parapetY = (ways) => {
+    const { solid } = buildRoadMesh(ways, p => p);
+    const ys = new Set();
+    solid.ways.forEach((_, t) => {
+      const i = t * 9;
+      if (solid.colors[i] !== Math.fround(0xe4 / 255)) return;
+      for (let j = 1; j < 9; j += 3) ys.add(Number(solid.positions[i + j].toFixed(2)));
+    });
+    return [...ys].sort((a, b) => a - b);
+  };
+  assert.deepEqual(parapetY([track(1, 0)]), [-3.45, -3.3, 3.3, 3.45]);
+  assert.deepEqual(parapetY([track(1, 0), track(2, 4)]), [-3.45, -3.3, 7.3, 7.45]);
+  assert.deepEqual(parapetY([track(1, 0, '5')]), [-2.5, -2.35, 2.35, 2.5]);
+});

@@ -4,12 +4,14 @@ import { MercatorCoordinate, type CustomLayerInterface, type CustomRenderMethodI
 import type { LonLat } from '../osm/model';
 import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWay } from '../osm/roads';
 import { perfMark, recordMs, timed } from '../perf';
-import type { ShadeCasters } from './ground-shade';
+import { SUN, type ShadeCasters } from './ground-shade';
+import { RoadShadowMap, roadShadow, roadShadowVertex, roadShadowFragment } from './road-shadow-map';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
 import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
 import { indoorRoadLift, indoorRoadLiftShader, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
+import { EmbankmentSurface } from './embankment-surface';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
 const TERRAIN_STEP_M = 5;
@@ -38,6 +40,8 @@ function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): Terrai
 
 // Сдвиг глубины (как у оболочек зданий): рёбра на гранях не тонут в них
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, ...ROAD_DEPTH_OFFSET });
+const ROAD_VOLUME_CAPS = VOLUME_MATERIALS.caps.map(material =>
+  Object.assign(material.clone(), ROAD_DEPTH_OFFSET, { uniforms: material.uniforms }));
 /** Рёбра мостов — как у зданий: без них светлые настил, борта и опоры сливались между собой. */
 const EDGES = new THREE.LineBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55 });
 const edgeGeometry = (e: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(e, 3)); return g; };
@@ -74,9 +78,21 @@ const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: t
 for (const material of [SOLID, DECK_SHADE]) {
   material.onBeforeCompile = shader => {
     shader.uniforms.indoorRoadLift = indoorRoadLift;
-    shader.vertexShader = indoorRoadLiftShader + shader.vertexShader.replace(
+    Object.assign(shader.uniforms, roadShadow);
+    shader.vertexShader = indoorRoadLiftShader + roadShadowVertex + shader.vertexShader.replace(
       '#include <project_vertex>',
-      'transformed.z += pavementLift();\n#include <project_vertex>',
+      `transformed.z += pavementLift();
+      vec3 sun = vec3(${SUN.toArray().map(n => n.toFixed(7)).join(',')});
+      vec3 bias = normal * (dot(normal, sun) < 0.0 ? -0.08 : 0.08);
+      roadShadowPosition = (roadShadowMatrix * vec4(transformed + bias, 1.0)).xyz * 0.5 + 0.5;
+      #include <project_vertex>`,
+    );
+    shader.uniforms.roadShadowOpacity = { value: CONTRAST.shadow };
+    shader.fragmentShader = roadShadowFragment + 'uniform float roadShadowOpacity;\n' + shader.fragmentShader.replace(
+      '#include <colorspace_fragment>',
+      material === SOLID
+        ? '#include <colorspace_fragment>\ngl_FragColor.rgb *= 1.0 - roadShade() * roadShadowOpacity;'
+        : '#include <colorspace_fragment>\nif (roadShade() > 0.5) discard;',
     );
   };
 }
@@ -314,6 +330,7 @@ export class RoadsLayer implements CustomLayerInterface {
   treeCuts: Float64Array = new Float64Array(0);
   /** Коридоры дорог на рельефе (Меркатор, см. road-terrain) — для выравнивания рельефа; пусто — не выравнивать. */
   onCorridors?: (c: Float64Array, tris: Float64Array) => void;
+  onEmbankments?: (surface: EmbankmentSurface) => void;
   /** Вызывается, когда собрана новая сеть (например, чтобы вырубить деревья под мостами). */
   onBuilt?: () => void;
   /** Идёт ли сборка сети в воркере (для индикатора «Строю дороги»). */
@@ -348,6 +365,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   onRemove() {
     this.clear();
+    this.roadShadows.dispose();
     this.renderer?.dispose();
     this.renderer = undefined;
   }
@@ -371,6 +389,14 @@ export class RoadsLayer implements CustomLayerInterface {
     toneMapping(this.renderer);
     const zoom = this.map!.getZoom();
     indoorRoadLift.value = 0.088 * THREE.MathUtils.clamp((22 - zoom) / 4, 0, 1);
+    roadShadow.roadShadowEnabled.value = 0;
+    if (model) {
+      const center = MercatorCoordinate.fromLngLat(this.map!.getCenter(), 0);
+      const canvas = this.renderer.domElement;
+      const mpp = 1 / (this.metre * 512 * 2 ** zoom);
+      this.roadShadows.update(this.renderer, (center.x - this.origin.x) / this.metre,
+        (this.origin.y - center.y) / this.metre, Math.max(canvas.clientWidth, canvas.clientHeight) * mpp * 1.5);
+    }
     this.renderer.render(this.scene, this.camera);
     if (model) this.deckShadows(_gl);
   }
@@ -416,6 +442,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   /** Теневые объёмы верха полотна (по сборке). */
   private volumes?: { caps: THREE.Mesh; sides: THREE.Mesh };
+  private readonly roadShadows = new RoadShadowMap();
   /** Чужие теневые объёмы (здания): их тень тоже ложится на полотно. */
   otherVolumes?: () => { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 }[];
   /**
@@ -423,10 +450,10 @@ export class RoadsLayer implements CustomLayerInterface {
    * зданий), затем полотно ещё раз — затемнение там, где трафарет ≠ 0. Трафарет общий с MapLibre — после очистить.
    */
   private deckShadows(gl: WebGL2RenderingContext) {
-    const v = this.volumes, solid = this.meshes.find((m) => m.userData.part === 0), renderer = this.renderer!;
+    const solid = this.meshes.find((m) => m.userData.part === 0), renderer = this.renderer!;
     const clamp = depthClamp(gl);
     const others = this.otherVolumes?.() ?? [];
-    if ((!v && !others.length) || !solid || !clamp || !this.map) return;
+    if (!others.length || !solid || !clamp || !this.map) return;
     const c = this.map.getCenter(), mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** this.map.getZoom());
     VOLUME_START.value = Math.min(START, 3 * mpp);
     renderer.resetState();
@@ -434,9 +461,10 @@ export class RoadsLayer implements CustomLayerInterface {
     gl.enable(clamp.DEPTH_CLAMP_EXT);
     const cam = new THREE.Camera(), main = this.camera.projectionMatrix.clone().multiply(this.model.clone().invert());
     try {
-      for (const o of [...(v ? [{ ...v, model: this.model }] : []), ...others]) {
+      for (const o of others) {
         cam.projectionMatrix = main.clone().multiply(o.model);
-        for (const part of ['caps', 'sides'] as const) for (const m of VOLUME_MATERIALS[part]) { o[part].material = m; renderer.render(o[part], cam); }
+        for (const m of ROAD_VOLUME_CAPS) { o.caps.material = m; renderer.render(o.caps, cam); }
+        for (const m of VOLUME_MATERIALS.sides) { o.sides.material = m; renderer.render(o.sides, cam); }
       }
     } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
     const was = solid.material;
@@ -477,6 +505,7 @@ export class RoadsLayer implements CustomLayerInterface {
       for (let k = 1; k + 1 < polygon.length; k++) top.push(...polygon[0], ...polygon[k], ...polygon[k + 1]);
     }
     if (!top.length) return;
+    this.roadShadows.setGeometry(Float32Array.from(top));
     const built = buildVolumes(top, [[0, top.length / 3]], 0);
     const mesh = (a: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g); m.frustumCulled = false; return m; };
     this.volumes = { caps: mesh(built.caps), sides: mesh(built.sides) };
@@ -626,7 +655,14 @@ export class RoadsLayer implements CustomLayerInterface {
       perfMark('дороги: новая сборка', ['вид', 'рельеф', 'препятствия', 'пути'].filter((_, i) => o[i] !== n[i]).join(', ') + ` (препятствий ${n[2]}, рельеф ${n[1]})`);
     }
     this.signature = signature;
-    if (!ways.length) { this.cellPlan = undefined; this.clearMeshes(); this.onBusy?.(false); this.onBuilt?.(); return; }
+    if (!ways.length) {
+      this.cellPlan = undefined;
+      this.clearMeshes();
+      this.onEmbankments?.(new EmbankmentSurface());
+      this.onBusy?.(false);
+      this.onBuilt?.();
+      return;
+    }
     this.buildCells(ways, areas, obstacles, partitionDebug, terrainKey, signature, shown, region);
   }
 
@@ -807,6 +843,7 @@ export class RoadsLayer implements CustomLayerInterface {
     for (let i = 0; i < t.length; i += 3) { tris[i] = origin.x + t[i] * m; tris[i + 1] = origin.y - t[i + 1] * m; tris[i + 2] = t[i + 2]; }
     this.onCorridors?.(merc, tris);
     this.parts = [data.solid, data.glass, data.ground];
+    const surface = new EmbankmentSurface();
     for (const [part, material, order] of [[data.solid, SOLID, 0], [data.glass, GLASS, 1], [data.ground, GROUND, 2]] as const) {
       if (!part.positions.length) continue;
       const g = new THREE.BufferGeometry();
@@ -817,7 +854,13 @@ export class RoadsLayer implements CustomLayerInterface {
         const indoor = new Uint8Array(part.positions.length / 3 * 2);
         const embankment = new Uint8Array(part.positions.length / 3);
         part.ways.forEach((way, t) => {
-          if (isEmbankmentFace(part.colors, t)) embankment.fill(1, t * 3, t * 3 + 3);
+          if (isEmbankmentFace(part.colors, t)) {
+            embankment.fill(1, t * 3, t * 3 + 3);
+            const point = (i: number): [number, number, number] => [
+              origin.x + part.positions[i] * m, origin.y - part.positions[i + 1] * m, part.positions[i + 2],
+            ];
+            surface.add([point(t * 9), point(t * 9 + 3), point(t * 9 + 6)]);
+          }
           if (!classes[way]) return;
           for (let v = t * 6; v < t * 6 + 6; v += 2) {
             indoor[v] = classes[way];
@@ -846,6 +889,7 @@ export class RoadsLayer implements CustomLayerInterface {
         this.scene.add(lines);
       }
     }
+    this.onEmbankments?.(surface);
     // На рельефе z — отметки над морем: порог «полотно над землёй» не работает (тени дорог на рельефе и так выключены)
     if (data.solid.positions.length && !onTerrain) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
     this.paint();
@@ -921,11 +965,13 @@ export class RoadsLayer implements CustomLayerInterface {
   clear() {
     this.clearMeshes();
     this.onCorridors?.(new Float64Array(0), new Float64Array(0));
+    this.onEmbankments?.(new EmbankmentSurface());
     this.signature = '';
   }
 
   private clearMeshes() {
     this.debugHook?.clear();
+    this.roadShadows.setGeometry();
     for (const mesh of this.meshes) { mesh.geometry.dispose(); this.scene.remove(mesh); }
     for (const lines of this.edges) { lines.geometry.dispose(); this.scene.remove(lines); }
     this.edges = [];

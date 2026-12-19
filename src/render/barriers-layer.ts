@@ -10,6 +10,7 @@ import { MercatorCoordinate, type Map as MlMap } from 'maplibre-gl';
 import { barrierShape, gateColour, gateWidth, type BarrierGate, type BarrierWay } from '../osm/barriers';
 import { parseLength } from '../osm/heights';
 import { DOOR_GEO, DOOR_MATERIAL, DOOR_SELECTED_MATERIAL, EDGE_MATERIAL, parseColour } from './buildings-layer';
+import type { EmbankmentSurface } from './embankment-surface';
 
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
 const SEE = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false });
@@ -95,6 +96,7 @@ export class BarriersLayer {
   /** Ось каждого пути (по номеру в ways): вершины x, y, z на земле. */
   private axes: number[][] = [];
   private signature = '';
+  private embankments?: EmbankmentSurface;
   private enabled = true;
   private monochrome = false;
   /** Скрыт ли слой сейчас (режим здания без окружения): не рисуется и не кликается. */
@@ -336,6 +338,11 @@ export class BarriersLayer {
     return new THREE.Vector3((c.x - this.origin.x) / this.metre, -(c.y - this.origin.y) / this.metre, altitude).applyMatrix4(this.pickMatrix).z;
   }
 
+  setEmbankments(surface: EmbankmentSurface) {
+    this.embankments = surface;
+    this.signature = '';
+  }
+
   /** Ограждения показанных тайлов (с повторами на границе тайлов). */
   setBarriers(all: BarrierWay[]) {
     if (!this.enabled) return;
@@ -356,6 +363,19 @@ export class BarriersLayer {
     // Локальная система в метрах: x — восток, y — север, z — вверх (как у групп слоя зданий)
     this.model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, 0).scale(new THREE.Vector3(m, -m, m));
     const local = ([lng, lat]: [number, number]): Pt => { const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0); return [(c.x - origin.x) / m, -(c.y - origin.y) / m]; };
+    const mercator = ([x, y]: Pt): Pt => [origin.x + x * m, origin.y - y * m];
+    const surface = this.embankments;
+    const splitOnSlopes = (points: Pt[], closed = false): Pt[] => {
+      if (!surface) return points;
+      const out: Pt[] = [];
+      points.forEach((a, i) => {
+        out.push(a);
+        const b = points[i + 1] ?? (closed ? points[0] : undefined);
+        if (!b) return;
+        for (const t of surface.breaks(mercator(a), mercator(b))) out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      });
+      return out;
+    };
     const part = () => ({ p: [] as number[], c: [] as number[], w: [] as number[], g: [] as number[] });
     const buf = { solid: part(), see: part() }, gateBuf = part(), openBuf = part();
     const gateList: { way: number; gate: BarrierGate; at: Pt; z: number }[] = [];
@@ -369,7 +389,7 @@ export class BarriersLayer {
       let ids = way.nodes.slice(), pts = way.coords.map(local);
       if (closedWay) { ids = ids.slice(0, -1); pts = pts.slice(0, -1); }
       if (pts.length < 2) continue;
-      for (const q of way.coords.map(local)) axes[wi].push(q[0], q[1], sh.min + 0.03);
+      for (const q of splitOnSlopes(way.coords.map(local))) axes[wi].push(q[0], q[1], sh.min + 0.03);
       const col = parseColour(sh.colour), out = sh.seeThrough ? buf.see : buf.solid;
       const z0 = sh.min, z1 = sh.top;
       const put = (o: typeof out, c: THREE.Color, gate: number) => (a: number[], b: number[], d: number[]) => { o.p.push(...a, ...b, ...d); o.w.push(wi); o.g.push(gate); for (let k = 0; k < 3; k++) o.c.push(c.r, c.g, c.b); };
@@ -412,8 +432,9 @@ export class BarriersLayer {
       }
       const quadOf = (tri: ReturnType<typeof put>) => (a: number[], b: number[], c: number[], d: number[]) => { tri(a, b, c); tri(a, c, d); };
       const quad = quadOf(put(out, col, -1));
-      for (const run of runs) {
+      for (const section of runs) {
         const rc = closed && !gaps.length;
+        const run = splitOnSlopes(section, rc);
         const segs = rc ? run.length : run.length - 1;
         if (sh.width <= 0) {
           // Плоскость по оси: низ, верх и вертикали в изломах и на концах
@@ -447,7 +468,7 @@ export class BarriersLayer {
       for (const gp of gaps) {
         const b = gp.gate.tags.barrier;
         const gi = gateList.push({ way: wi, gate: gp.gate, at: at((gp.s0 + gp.s1) / 2), z: z0 }) - 1;
-        const leaf = slice(gp.s0, gp.s1);
+        const leaf = splitOnSlopes(slice(gp.s0, gp.s1));
         if (b === 'entrance' || b === 'stile' || b === 'turnstile') {
           // Проход — пустой проём, как дверь в стене: плоскость по оси только для выбора и подсветки
           const pq = quadOf(put(openBuf, HIGHLIGHT, gi));
@@ -466,9 +487,10 @@ export class BarriersLayer {
       }
     }
     // Рельеф (эксперимент): каждая вершина — на отметку земли в своей точке (стойки остаются вертикальными)
-    if (ground.on) {
+    if (ground.on || surface) {
       const cache = new Map<string, number>();
       const gz = (x: number, y: number) => {
+        if (!ground.on) return 0;
         const k = `${x.toFixed(2)},${y.toFixed(2)}`;
         let v = cache.get(k);
         if (v === undefined) {
@@ -477,9 +499,10 @@ export class BarriersLayer {
         }
         return v;
       };
-      for (const arr of [buf.solid.p, buf.see.p, gateBuf.p, openBuf.p, lines, ...axes]) for (let i = 0; i + 2 < arr.length; i += 3) arr[i + 2] += gz(arr[i], arr[i + 1]);
-      for (const g of gateList) g.z += gz(g.at[0], g.at[1]);
-      this.drape = { positions: new Float32Array([...buf.solid.p, ...buf.see.p, ...gateBuf.p]), height: gz, rev: ground.rev };
+      const base = (x: number, y: number) => Math.max(gz(x, y), surface?.heightAt(mercator([x, y])) ?? -Infinity);
+      for (const arr of [buf.solid.p, buf.see.p, gateBuf.p, openBuf.p, lines, ...axes]) for (let i = 0; i + 2 < arr.length; i += 3) arr[i + 2] += base(arr[i], arr[i + 1]);
+      for (const g of gateList) g.z += base(g.at[0], g.at[1]);
+      if (ground.on) this.drape = { positions: new Float32Array([...buf.solid.p, ...buf.see.p, ...gateBuf.p]), height: gz, rev: ground.rev };
     }
     this.gates = gateList;
     // Проёмы проходов: в выборе — как треугольники, на экране — только выбранные (подсветка)

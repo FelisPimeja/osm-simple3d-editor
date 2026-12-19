@@ -1066,6 +1066,10 @@ const syncRoadsIndicator = () => {
 roadsLayer.onBusy = (busy) => { roadsBuilding = busy; syncRoadsIndicator(); };
 onRoadTerrainBusy((busy) => { roadsLevelling = busy && roadsLayer.isEnabled; syncRoadsIndicator(); });
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
+roadsLayer.onEmbankments = (surface) => {
+  barriersLayer.setEmbankments(surface);
+  scheduleBarriers();
+};
 // Коридоры поменялись — тайлы рельефа по новому адресу (с версией коридоров)
 roadsLayer.onCorridors = (c, tris) => {
   if (!timed('рельеф: сравнение коридоров', () => setRoadCorridors(c, tris))) return;

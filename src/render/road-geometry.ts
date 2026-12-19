@@ -54,6 +54,10 @@ const SMOOTH_ITERATIONS = 40;
 const GROUND_EPS = 0.05;
 const DECK_M = 1.2;
 const PARAPET_M = 1.0;
+const RAIL_PARAPET_WIDTH_M = 0.15;
+const RAIL_PARAPET_CLEARANCE_M = 3.3;
+const RAIL_BRIDGE_FLARE_M = 30;
+const RAIL_BRIDGE_CORNER_SEGMENTS = 6;
 const PIER_STEP_M = 30;
 const PIER_THICK_M = 1.2;
 /** Шаг опор подбирается в этих пределах (одинаковый в пределах моста), м. */
@@ -3427,18 +3431,81 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return surface;
   });
   const isDeck = (ei: number) => buildingSurface[ei] === undefined && deckWay(edges[ei].way);
+  const railDeckHalf = RAIL_PARAPET_CLEARANCE_M + RAIL_PARAPET_WIDTH_M;
+  const defaultRailBridge = ways.map(({ tags }) => {
+    const width = looseLength(tags.width);
+    return isRailTags(tags) && isBridge(tags) && !(width > 0.5 && width < 80);
+  });
+  const outerSide = (ei: number, side: number) => !onTop[side][ei] && !joined[side][ei];
+  // Two consecutive edges have opposite incidence at the shared node when
+  // their stored directions agree. Only two incoming or two outgoing edges
+  // need their left/right sides swapped.
+  const oppositeEdgeDirection = (a: number, b: number, v: number) =>
+    a !== b && (edges[a].a === v) === (edges[b].a === v);
+  const railFlare = new Map<number, { edge: number; left: number; right: number }>();
+  edges.forEach((bridge, bi) => {
+    if (!drawn[bi] || !isDeck(bi) || !defaultRailBridge[bridge.way]) return;
+    for (const end of [bridge.a, bridge.b]) {
+      let ei = joinOf(bi, end), v = end, distance = 0;
+      if (ei === undefined || isDeck(ei)) continue;
+      const outward = [outerSide(bi, 0), outerSide(bi, 1)];
+      const reverse = oppositeEdgeDirection(bi, ei, end);
+      if (reverse) outward.reverse();
+      const forward = edges[ei].a === end;
+      while (ei !== undefined && drawn[ei] && !isDeck(ei) && distance < RAIL_BRIDGE_FLARE_M) {
+        const e = edges[ei];
+        if (!isRailTags(ways[e.way].tags)) break;
+        const t = 1 - distance / RAIL_BRIDGE_FLARE_M;
+        const amount = t * t * (3 - 2 * t);
+        const same = (e.a === v) === forward;
+        const left = outward[same ? 0 : 1] ? amount : 0;
+        const right = outward[same ? 1 : 0] ? amount : 0;
+        const prev = railFlare.get(v);
+        if (prev) {
+          const flip = oppositeEdgeDirection(prev.edge, ei, v);
+          railFlare.set(v, { edge: ei, left: Math.max(left, flip ? prev.right : prev.left), right: Math.max(right, flip ? prev.left : prev.right) });
+        } else railFlare.set(v, { edge: ei, left, right });
+        distance += len(e);
+        v = other(e, v);
+        if (railAdj[v].length !== 2) break;
+        ei = joinOf(ei, v);
+      }
+    }
+  });
+  const deckSideScale = (ei: number, side: number, v: number) => {
+    const e = edges[ei], half = vertexWidth[v] / 2;
+    const seam = faceHalf[side][v];
+    if (fixedPathWidth[e.way]) return 1;
+    if (Number.isFinite(seam)) return seam / half;
+    if (!outerSide(ei, side)) return 1;
+    if (!isDeck(ei)) {
+      const flare = railFlare.get(v);
+      if (!flare || !isRailTags(ways[e.way].tags)) return 1;
+      const flip = oppositeEdgeDirection(flare.edge, ei, v);
+      const amount = side === Number(flip) ? flare.left : flare.right;
+      return 1 + (railDeckHalf / half - 1) * amount;
+    }
+    if (!defaultRailBridge[e.way]) return 1;
+    const next = joinOf(ei, v);
+    if (next !== undefined && isDeck(next)) {
+      const otherEdge = edges[next];
+      const nextSide = oppositeEdgeDirection(ei, next, v) ? 1 - side : side;
+      if (!defaultRailBridge[otherEdge.way] || !outerSide(next, nextSide)) return 1;
+    }
+    return railDeckHalf / half;
+  };
   const deckRings = new Map<number, number[][]>();
-  const deckSearchPad = widths.reduce((max, width) => Math.max(max, width / 2 + 1), 1);
+  const deckSearchPad = widths.reduce((max, width) => Math.max(max, width / 2 + 1), railDeckHalf + 1);
   const deckRing = (ei: number) => {
     let ring = deckRings.get(ei);
     if (ring) return ring;
     const e = edges[ei], [ax, ay] = leftAt(ei, e.a), [bx, by] = leftAt(ei, e.b);
-    const k = (side: number, v: number) => Number.isNaN(faceHalf[side][v]) ? 1 : faceHalf[side][v] / (vertexWidth[v] / 2);
+    const k = (side: number, v: number) => deckSideScale(ei, side, v);
     ring = [[xs[e.a]+ax*k(0,e.a),ys[e.a]+ay*k(0,e.a)], [xs[e.b]+bx*k(0,e.b),ys[e.b]+by*k(0,e.b)],
       [xs[e.b]-bx*k(1,e.b),ys[e.b]-by*k(1,e.b)], [xs[e.a]-ax*k(1,e.a),ys[e.a]-ay*k(1,e.a)]];
     deckRings.set(ei, ring); return ring;
   };
-  const parapet = (ei: number, a: number[], b: number[]) => {
+  const parapet = (ei: number, a: number[], b: number[], side: number) => {
     const e = edges[ei], covers: ParapetCover[] = [], seen = new Set<number>();
     const pad = deckSearchPad;
     for (let gx=Math.floor((Math.min(a[0],b[0])-pad)/CELL);gx<=Math.floor((Math.max(a[0],b[0])+pad)/CELL);gx++)
@@ -3449,8 +3516,26 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           if(f.way===e.way || !drawn[fj] || !isDeck(fj) || group[f.way]!==group[e.way])continue;
           covers.push({ring:deckRing(fj),heightAt:(x,y)=>heightOnEdge(fj,x,y)});
         }
-    for(const [p,q] of exposedParapet([a[0],a[1],a[2]],[b[0],b[1],b[2]],covers))
-      quad(solid,solidC,PARAPET,p,q,[q[0],q[1],q[2]+PARAPET_M],[p[0],p[1],p[2]+PARAPET_M]);
+    const rail = isRailTags(ways[e.way].tags);
+    const [ax, ay] = leftAt(ei, e.a), [bx, by] = leftAt(ei, e.b);
+    const wa = -side * RAIL_PARAPET_WIDTH_M / (vertexWidth[e.a] / 2);
+    const wb = -side * RAIL_PARAPET_WIDTH_M / (vertexWidth[e.b] / 2);
+    const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
+    const inset = (p: number[]) => {
+      const t = length2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2 : 0;
+      return [p[0] + (1 - t) * ax * wa + t * bx * wb, p[1] + (1 - t) * ay * wa + t * by * wb, p[2]];
+    };
+    const top = ([x, y, z]: number[]) => [x, y, z + PARAPET_M];
+    for (const [p, q] of exposedParapet([a[0], a[1], a[2]], [b[0], b[1], b[2]], covers)) {
+      const pt = top(p), qt = top(q);
+      quad(solid, solidC, PARAPET, p, q, qt, pt);
+      if (!rail) continue;
+      const r = inset(p), s = inset(q), rt = top(r), st = top(s);
+      quad(solid, solidC, PARAPET, s, r, rt, st);
+      quad(solid, solidC, PARAPET, pt, qt, st, rt);
+      quad(solid, solidC, PARAPET, r, p, pt, rt);
+      quad(solid, solidC, PARAPET, q, s, st, qt);
+    }
   };
   /**
    * Свободное место сбоку от края полотна (точка, направление наружу) до края ближайшего другого пути, м. Пути
@@ -3513,7 +3598,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       && !isTunnel(tags) && height[e.a] >= 0 && height[e.b] >= 0;
     const ha = Math.max(height[e.a] + offset, railApproach ? RAIL_BALLAST_H_M : -Infinity);
     const hb = Math.max(height[e.b] + offset, railApproach ? RAIL_BALLAST_H_M : -Infinity);
-    const k = (side: number, v: number) => (fixedPathWidth[e.way] || Number.isNaN(faceHalf[side][v]) ? 1 : faceHalf[side][v] / (vertexWidth[v] / 2));
+    const k = (side: number, v: number) => deckSideScale(ei, side, v);
     const ballastScale = (v: number, h: number) => railApproach
       ? 1 - Math.min(0.5, Math.max(0, 2 * RAIL_BALLAST_H_M - h) * SLOPE_RUN / (vertexWidth[v] / 2))
       : 1;
@@ -3565,8 +3650,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (!onTop[0][ei] && !joined[0][ei]) quad(solid, solidC, CONCRETE, at(La, ha), at(Lb, hb), at(Lb, db), at(La, da));
       if (!onTop[1][ei] && !joined[1][ei]) quad(solid, solidC, CONCRETE, at(Ra, ha), at(Rb, hb), at(Rb, db), at(Ra, da));
       if (isBridge(tags) || (!isIndoorRoad(tags) && !PATHS.has(tags.highway))) {
-        if (!onTop[0][ei] && !joined[0][ei]) parapet(ei, at(La, ha), at(Lb, hb));
-        if (!onTop[1][ei] && !joined[1][ei]) parapet(ei, at(Ra, ha), at(Rb, hb));
+        if (!onTop[0][ei] && !joined[0][ei]) parapet(ei, at(La, ha), at(Lb, hb), 1);
+        if (!onTop[1][ei] && !joined[1][ei]) parapet(ei, at(Ra, ha), at(Rb, hb), -1);
       }
     } else {
       // Подход на насыпи: подпорные стенки до земли; у железной дороги — откосы 1 : 1,5, насколько позволяет место
@@ -3578,7 +3663,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (h <= GROUND_EPS) continue;
         if (drawnAdj[v].length !== 1 && !drawnAdj[v].some((ej) => ej !== ei && isDeck(ej))) continue;
         // Переход в мост: стенка — от низа настила, её верх не ложится на полотно швом поперёк дороги
-        const top = drawnAdj[v].some((ej) => ej !== ei && isDeck(ej)) ? Math.max(0, h - DECK_M) : h;
+        const meetsDeck = drawnAdj[v].some((ej) => ej !== ei && isDeck(ej));
+        const top = meetsDeck ? Math.max(0, h - DECK_M) : h;
         if (!rail) { quad(solid, solidC, EMBANKMENT, at(L, top), at(R, top), at(R, 0), at(L, 0)); continue; }
         const l = len(e) || 1, dx = (bx - ax) / l * out, dy = (by - ay) / l * out;
         const w = Math.min(h * SLOPE_RUN, freeSide(xs[v], ys[v], dx, dy, e.way, h));
@@ -3586,12 +3672,24 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         const Lf = [L[0] + dx * w, L[1] + dy * w], Rf = [R[0] + dx * w, R[1] + dy * w];
         quad(solid, solidC, EMBANKMENT, at(L, h), at(R, h), at(Rf, z), at(Lf, z));
         closeSlopeFoot(Lf, z, Rf, z);
-        // Клинья на углах: между торцевым и боковым откосом
+        // Join the side and end profiles with a short quarter-ellipse at a bridge.
         for (const [P, sgn] of [[L, 1], [R, -1]] as const) {
           const side = railSlopeFoot(ei, v, P, h, sgn);
           const end = P === L ? Lf : Rf;
-          tri(solid, solidC, EMBANKMENT, P[0], P[1], h, side.p[0], side.p[1], side.z, end[0], end[1], z);
-          closeSlopeFoot(side.p, side.z, end, z);
+          const segments = meetsDeck ? RAIL_BRIDGE_CORNER_SEGMENTS : 1;
+          let previous = side;
+          for (let i = 1; i <= segments; i++) {
+            const t = i / segments, angle = t * Math.PI / 2;
+            const sx = (side.p[0] - P[0]) * Math.cos(angle) + (end[0] - P[0]) * Math.sin(angle);
+            const sy = (side.p[1] - P[1]) * Math.cos(angle) + (end[1] - P[1]) * Math.sin(angle);
+            const r = Math.hypot(sx, sy);
+            const scale = i < segments && r > 1e-6 ? Math.min(1, freeSide(P[0], P[1], sx / r, sy / r, e.way, h) / r) : 1;
+            const rise = side.z + (z - side.z) * t;
+            const next = i === segments ? { p: end, z } : { p: [P[0] + sx * scale, P[1] + sy * scale], z: h + (rise - h) * scale };
+            tri(solid, solidC, EMBANKMENT, P[0], P[1], h, previous.p[0], previous.p[1], previous.z, next.p[0], next.p[1], next.z);
+            closeSlopeFoot(previous.p, previous.z, next.p, next.z);
+            previous = next;
+          }
         }
       }
       for (const [k, A, B, sign] of [[0, La, Lb, 1], [1, Ra, Rb, -1]] as const) {

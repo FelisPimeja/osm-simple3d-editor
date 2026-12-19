@@ -1047,6 +1047,10 @@ export function isEmbankmentFace(colors: Float32Array, triangle: number): boolea
   const i = triangle * 9;
   return EMBANKMENT.every((channel, c) => Math.fround(channel) === colors[i + c]);
 }
+export function isRailFace(colors: Float32Array, triangle: number): boolean {
+  const i = triangle * 9;
+  return RAIL.every((channel, c) => Math.fround(channel) === colors[i + c]);
+}
 const TUNNEL = hex(0x3f73c4);
 
 /** Материалы покрытия: метки кусков разбивки и треугольников покрытия (выше номеров путей). */

@@ -7,7 +7,7 @@ import { perfMark, recordMs, timed } from '../perf';
 import { SUN, type ShadeCasters } from './ground-shade';
 import { RoadShadowMap, roadShadow, roadShadowVertex, roadShadowFragment } from './road-shadow-map';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, isRailFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
 import { indoorRoadLift, indoorRoadLiftShader, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
@@ -83,7 +83,12 @@ for (const material of [SOLID, DECK_SHADE]) {
       '#include <project_vertex>',
       `transformed.z += pavementLift();
       vec3 sun = vec3(${SUN.toArray().map(n => n.toFixed(7)).join(',')});
-      vec3 bias = normal * (dot(normal, sun) < 0.0 ? -0.08 : 0.08);
+      float facing = dot(normal, sun);
+      vec3 bias = normal * (facing < 0.0 ? -0.08 : 0.08);
+      // Vertical faces turned away from the sun receive no direct light.
+      // Their thin top edges can fall between depth-map samples.
+      float wall = 1.0 - smoothstep(0.02, 0.12, abs(normal.z));
+      roadShadowWallFacing = vec2(facing, wall);
       roadShadowPosition = (roadShadowMatrix * vec4(transformed + bias, 1.0)).xyz * 0.5 + 0.5;
       #include <project_vertex>`,
     );
@@ -92,7 +97,10 @@ for (const material of [SOLID, DECK_SHADE]) {
       '#include <colorspace_fragment>',
       material === SOLID
         ? '#include <colorspace_fragment>\ngl_FragColor.rgb *= 1.0 - roadShade() * roadShadowOpacity;'
-        : '#include <colorspace_fragment>\nif (roadShade() > 0.5) discard;',
+        : `#include <colorspace_fragment>
+          // Fill the remaining shadow coverage without darkening twice.
+          float coverage = roadShade();
+          gl_FragColor.a *= (1.0 - coverage) / (1.0 - coverage * roadShadowOpacity);`,
     );
   };
 }
@@ -483,29 +491,33 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   /** Use the same caster faces and height cutoff as the ground projection. */
-  private buildDeckVolumes(pos: Float32Array) {
+  private buildDeckVolumes({ positions: pos, colors }: RoadPart) {
     const top: number[] = [];
+    const mapCasters: number[] = [];
     for (let i = 0; i < pos.length; i += 9) {
       if (Math.max(pos[i + 2], pos[i + 5], pos[i + 8]) < BRIDGE_SHADE_LIFT) continue;
+      const start = top.length;
       if (Math.min(pos[i + 2], pos[i + 5], pos[i + 8]) >= BRIDGE_SHADE_LIFT) {
         for (let k = 0; k < 9; k++) top.push(pos[i + k]);
-        continue;
-      }
-      const polygon: number[][] = [];
-      for (let k = 0; k < 9; k += 3) {
-        const a = i + k, b = i + (k + 3) % 9;
-        const az = pos[a + 2], bz = pos[b + 2];
-        const above = az >= BRIDGE_SHADE_LIFT;
-        if (above) polygon.push([pos[a], pos[a + 1], az]);
-        if (above !== (bz >= BRIDGE_SHADE_LIFT)) {
-          const t = (BRIDGE_SHADE_LIFT - az) / (bz - az);
-          polygon.push([pos[a] + (pos[b] - pos[a]) * t, pos[a + 1] + (pos[b + 1] - pos[a + 1]) * t, BRIDGE_SHADE_LIFT]);
+      } else {
+        const polygon: number[][] = [];
+        for (let k = 0; k < 9; k += 3) {
+          const a = i + k, b = i + (k + 3) % 9;
+          const az = pos[a + 2], bz = pos[b + 2];
+          const above = az >= BRIDGE_SHADE_LIFT;
+          if (above) polygon.push([pos[a], pos[a + 1], az]);
+          if (above !== (bz >= BRIDGE_SHADE_LIFT)) {
+            const t = (BRIDGE_SHADE_LIFT - az) / (bz - az);
+            polygon.push([pos[a] + (pos[b] - pos[a]) * t, pos[a + 1] + (pos[b + 1] - pos[a + 1]) * t, BRIDGE_SHADE_LIFT]);
+          }
         }
+        for (let k = 1; k + 1 < polygon.length; k++) top.push(...polygon[0], ...polygon[k], ...polygon[k + 1]);
       }
-      for (let k = 1; k + 1 < polygon.length; k++) top.push(...polygon[0], ...polygon[k], ...polygon[k + 1]);
+      // Narrow rails alias in the shared depth map, leaving repeated dark patches on the ballast.
+      if (!isRailFace(colors, i / 9)) for (let k = start; k < top.length; k++) mapCasters.push(top[k]);
     }
     if (!top.length) return;
-    this.roadShadows.setGeometry(Float32Array.from(top));
+    this.roadShadows.setGeometry(Float32Array.from(mapCasters));
     const built = buildVolumes(top, [[0, top.length / 3]], 0);
     const mesh = (a: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g); m.frustumCulled = false; return m; };
     this.volumes = { caps: mesh(built.caps), sides: mesh(built.sides) };
@@ -891,7 +903,7 @@ export class RoadsLayer implements CustomLayerInterface {
     }
     this.onEmbankments?.(surface);
     // На рельефе z — отметки над морем: порог «полотно над землёй» не работает (тени дорог на рельефе и так выключены)
-    if (data.solid.positions.length && !onTerrain) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid.positions));
+    if (data.solid.positions.length && !onTerrain) timed('дороги: теневые объёмы', () => this.buildDeckVolumes(data.solid));
     this.paint();
     this.filterKey = '#';
     if (data.debug) timed('дороги: слой отладки', () => this.debugHook?.install(data, ways, all, ([lng, lat]) => {

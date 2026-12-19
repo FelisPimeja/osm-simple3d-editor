@@ -9,23 +9,63 @@ export const roadShadow = {
   roadShadowDepth: { value: null as THREE.DepthTexture | null },
   roadShadowMatrix: { value: new THREE.Matrix4() },
   roadShadowBias: { value: 0.04 / DEPTH_M },
+  roadShadowWorldHeight: { value: new THREE.Vector3() },
 };
 
 export const roadShadowVertex = `
 uniform mat4 roadShadowMatrix;
 varying vec3 roadShadowPosition;
+varying vec2 roadShadowWallFacing;
 `;
 
 export const roadShadowFragment = `
 uniform float roadShadowEnabled;
 uniform sampler2D roadShadowDepth;
 uniform float roadShadowBias;
+uniform vec3 roadShadowWorldHeight;
 varying vec3 roadShadowPosition;
+varying vec2 roadShadowWallFacing;
+float roadShadowSample(vec3 p, vec2 uv, vec2 slope) {
+  // An oblique face can extrapolate far behind the actual shaded point.
+  // Require the caster to be in front of both depths.
+  float receiverDepth = p.z + min(0.0, dot(slope, uv - p.xy));
+  float casterDepth = texture2D(roadShadowDepth, uv).r;
+  float coverage = step(casterDepth + roadShadowBias, receiverDepth);
+  // Filter taps outside the receiver can hit the deck below it.
+  // That deck cannot block the upward ray toward the sun.
+  float heightAboveReceiver = dot(roadShadowWorldHeight, vec3(uv - p.xy, casterDepth - p.z));
+  return coverage * smoothstep(0.0, 0.03, heightAboveReceiver);
+}
 float roadShade() {
   if (roadShadowEnabled < 0.5) return 0.0;
   vec3 p = roadShadowPosition;
+  // Compare both depths at the same light-space position. At wide extents a
+  // texel covers enough of an inclined face for its depth change to exceed
+  // the fixed bias, producing a repeating self-shadow pattern.
+  vec3 plane = cross(dFdx(p), dFdy(p));
+  // Some road faces are drawn double-sided. Classify the visible side using
+  // rasterizer winding, including when a wall is viewed from behind.
+  float facing = gl_FrontFacing ? roadShadowWallFacing.x : -roadShadowWallFacing.x;
+  float backFace = roadShadowWallFacing.y * smoothstep(0.0, 0.08, -facing);
+  // Near grazing incidence the wall gets little direct light, while a light
+  // texel can span a long strip of the wall. Attenuate the sampled shadow
+  // there so that its quantized edge cannot produce high-contrast bands.
+  float directLight = mix(1.0, smoothstep(0.04, 0.45, facing), roadShadowWallFacing.y);
   if (any(lessThanEqual(p, vec3(0.0))) || any(greaterThanEqual(p, vec3(1.0)))) return 0.0;
-  return step(texture2D(roadShadowDepth, p.xy).r + roadShadowBias, p.z);
+  // A face parallel to the light has no unique receiver depth at the texel center.
+  if (abs(plane.z) <= 0.00001 * length(plane)) return backFace;
+  // Filter the comparison results. Filtering raw depths mixes unrelated
+  // surfaces at silhouettes, especially along thin parapets.
+  const float texel = 1.0 / ${SIZE}.0;
+  vec2 grid = p.xy * ${SIZE}.0 - 0.5;
+  vec2 uv = (floor(grid) + 0.5) * texel;
+  vec2 weight = fract(grid);
+  vec2 slope = -plane.xy / plane.z;
+  float bottom = mix(roadShadowSample(p, uv, slope),
+    roadShadowSample(p, uv + vec2(texel, 0.0), slope), weight.x);
+  float top = mix(roadShadowSample(p, uv + vec2(0.0, texel), slope),
+    roadShadowSample(p, uv + vec2(texel), slope), weight.x);
+  return mix(mix(bottom, top, weight.y) * directLight, 1.0, backFace);
 }
 `;
 
@@ -50,7 +90,7 @@ export class RoadShadowMap {
   update(renderer: THREE.WebGLRenderer, x: number, y: number, span: number) {
     roadShadow.roadShadowEnabled.value = 0;
     if (!this.mesh) return;
-    const r = Math.max(128, 128 * 2 ** Math.ceil(Math.log2(span / 128)));
+    const r = Math.max(64, 64 * 2 ** (Math.ceil(2 * Math.log2(span / 64)) / 2));
     const step = r / 4;
     x = Math.round(x / step) * step;
     y = Math.round(y / step) * step;
@@ -65,6 +105,8 @@ export class RoadShadowMap {
       matrix.premultiply(new THREE.Matrix4().makeTranslation(
         Math.round(anchor.x / texel) * texel - anchor.x, Math.round(anchor.y / texel) * texel - anchor.y, 0,
       ));
+      const inverse = matrix.clone().invert().elements;
+      roadShadow.roadShadowWorldHeight.value.set(inverse[2], inverse[6], inverse[10]).multiplyScalar(2);
       const target = this.target ??= new THREE.WebGLRenderTarget(SIZE, SIZE, {
         depthTexture: new THREE.DepthTexture(SIZE, SIZE, THREE.UnsignedIntType),
         minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,

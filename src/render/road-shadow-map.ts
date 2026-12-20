@@ -7,6 +7,7 @@ const DEPTH_M = 1024;
 export const roadShadow = {
   roadShadowEnabled: { value: 0 },
   roadShadowDepth: { value: null as THREE.DepthTexture | null },
+  roadShadowOwners: { value: null as THREE.Texture | null },
   roadShadowMatrix: { value: new THREE.Matrix4() },
   roadShadowBias: { value: 0.04 / DEPTH_M },
   roadShadowWorldHeight: { value: new THREE.Vector3() },
@@ -14,6 +15,9 @@ export const roadShadow = {
 
 export const roadShadowVertex = `
 uniform mat4 roadShadowMatrix;
+attribute vec3 parapetReceiver;
+varying vec3 parapetReceiverData;
+varying vec3 parapetReceiverPosition;
 varying vec3 roadShadowPosition;
 varying vec2 roadShadowWallFacing;
 `;
@@ -21,6 +25,7 @@ varying vec2 roadShadowWallFacing;
 export const roadShadowFragment = `
 uniform float roadShadowEnabled;
 uniform sampler2D roadShadowDepth;
+uniform sampler2D roadShadowOwners;
 uniform float roadShadowBias;
 uniform vec3 roadShadowWorldHeight;
 varying vec3 roadShadowPosition;
@@ -31,6 +36,12 @@ float roadShadowSample(vec3 p, vec2 uv, vec2 slope) {
   float receiverDepth = p.z + min(0.0, dot(slope, uv - p.xy));
   float casterDepth = texture2D(roadShadowDepth, uv).r;
   float coverage = step(casterDepth + roadShadowBias, receiverDepth);
+  // Own parapet faces are evaluated from their geometry on the deck below.
+  if (coverage > 0.0 && parapetReceiverData.x > 0.0) {
+    vec3 id = floor(texture2D(roadShadowOwners, uv).rgb * 255.0 + 0.5);
+    float owner = dot(id, vec3(1.0, 256.0, 65536.0));
+    if (abs(owner - parapetReceiverData.x) < 0.5) return 0.0;
+  }
   // Filter taps outside the receiver can hit the deck below it.
   // That deck cannot block the upward ray toward the sun.
   float heightAboveReceiver = dot(roadShadowWorldHeight, vec3(uv - p.xy, casterDepth - p.z));
@@ -38,6 +49,7 @@ float roadShadowSample(vec3 p, vec2 uv, vec2 slope) {
 }
 float roadShade() {
   if (roadShadowEnabled < 0.5) return 0.0;
+  float exactParapet = ownParapetShade();
   vec3 p = roadShadowPosition;
   // Compare both depths at the same light-space position. At wide extents a
   // texel covers enough of an inclined face for its depth change to exceed
@@ -46,14 +58,14 @@ float roadShade() {
   // Some road faces are drawn double-sided. Classify the visible side using
   // rasterizer winding, including when a wall is viewed from behind.
   float facing = gl_FrontFacing ? roadShadowWallFacing.x : -roadShadowWallFacing.x;
-  float backFace = roadShadowWallFacing.y * smoothstep(0.0, 0.08, -facing);
+  // Lambert lighting already shades walls facing away from the sun.
   // Near grazing incidence the wall gets little direct light, while a light
   // texel can span a long strip of the wall. Attenuate the sampled shadow
   // there so that its quantized edge cannot produce high-contrast bands.
   float directLight = mix(1.0, smoothstep(0.04, 0.45, facing), roadShadowWallFacing.y);
-  if (any(lessThanEqual(p, vec3(0.0))) || any(greaterThanEqual(p, vec3(1.0)))) return 0.0;
+  if (any(lessThanEqual(p, vec3(0.0))) || any(greaterThanEqual(p, vec3(1.0)))) return exactParapet;
   // A face parallel to the light has no unique receiver depth at the texel center.
-  if (abs(plane.z) <= 0.00001 * length(plane)) return backFace;
+  if (abs(plane.z) <= 0.00001 * length(plane)) return exactParapet;
   // Filter the comparison results. Filtering raw depths mixes unrelated
   // surfaces at silhouettes, especially along thin parapets.
   const float texel = 1.0 / ${SIZE}.0;
@@ -65,7 +77,7 @@ float roadShade() {
     roadShadowSample(p, uv + vec2(texel, 0.0), slope), weight.x);
   float top = mix(roadShadowSample(p, uv + vec2(0.0, texel), slope),
     roadShadowSample(p, uv + vec2(texel), slope), weight.x);
-  return mix(mix(bottom, top, weight.y) * directLight, 1.0, backFace);
+  return max(exactParapet, mix(bottom, top, weight.y) * directLight);
 }
 `;
 
@@ -73,16 +85,27 @@ float roadShade() {
 export class RoadShadowMap {
   private target?: THREE.WebGLRenderTarget;
   private readonly camera = new THREE.Camera();
-  private readonly material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, colorWrite: false });
+  private readonly material = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    vertexShader: `
+      attribute vec3 shadowOwner;
+      varying vec3 owner;
+      void main() {
+        owner = shadowOwner;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `varying vec3 owner; void main() { gl_FragColor = vec4(owner, 1.0); }`,
+  });
   private mesh?: THREE.Mesh;
   private key = '';
 
-  setGeometry(positions?: Float32Array) {
+  setGeometry(positions?: Float32Array, owners?: Uint8Array) {
     this.mesh?.geometry.dispose();
     this.mesh = undefined;
     this.key = '';
-    if (!positions?.length) return;
+    if (!positions?.length || !owners) return;
     const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('shadowOwner', new THREE.BufferAttribute(owners, 3, true));
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.frustumCulled = false;
   }
@@ -116,7 +139,7 @@ export class RoadShadowMap {
       renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       renderer.setRenderTarget(target);
       gl.depthRange(0, 1);
-      renderer.clear(false, true, false);
+      renderer.clear(true, true, false);
       renderer.render(this.mesh, this.camera);
       renderer.setRenderTarget(null);
       gl.depthRange(range[0], range[1]);
@@ -124,6 +147,7 @@ export class RoadShadowMap {
     }
     roadShadow.roadShadowMatrix.value.copy(this.camera.projectionMatrix);
     roadShadow.roadShadowDepth.value = this.target!.depthTexture!;
+    roadShadow.roadShadowOwners.value = this.target!.texture;
     roadShadow.roadShadowEnabled.value = 1;
   }
 

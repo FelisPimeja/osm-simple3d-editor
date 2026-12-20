@@ -1051,6 +1051,15 @@ export function isRailFace(colors: Float32Array, triangle: number): boolean {
   const i = triangle * 9;
   return RAIL.every((channel, c) => Math.fround(channel) === colors[i + c]);
 }
+export function isParapetFace(colors: Float32Array, triangle: number): boolean {
+  const i = triangle * 9;
+  return PARAPET.every((channel, c) => Math.fround(channel) === colors[i + c]);
+}
+
+export function isDeckSurfaceFace(colors: Float32Array, triangle: number): boolean {
+  const i = triangle * 9;
+  return [ASPHALT, BALLAST, PATH_TOP, RAIL].some(rgb => rgb.every((channel, c) => Math.fround(channel) === colors[i + c]));
+}
 const TUNNEL = hex(0x3f73c4);
 
 /** Материалы покрытия: метки кусков разбивки и треугольников покрытия (выше номеров путей). */

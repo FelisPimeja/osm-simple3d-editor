@@ -7,10 +7,11 @@ import { perfMark, recordMs, timed } from '../perf';
 import { SUN, type ShadeCasters } from './ground-shade';
 import { RoadShadowMap, roadShadow, roadShadowVertex, roadShadowFragment } from './road-shadow-map';
 import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
-import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, isRailFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
+import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, isParapetFace, isRailFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
 import { indoorRoadLift, indoorRoadLiftShader, tramRailLift, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
+import { buildParapetShadows, parapetShadowFragment } from './parapet-shadows';
 import { EmbankmentSurface } from './embankment-surface';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
@@ -39,6 +40,7 @@ function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): Terrai
 }
 
 // Сдвиг глубины (как у оболочек зданий): рёбра на гранях не тонут в них
+const parapetShadowTriangles = { value: null as THREE.DataTexture | null };
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, ...ROAD_DEPTH_OFFSET });
 const ROAD_VOLUME_CAPS = VOLUME_MATERIALS.caps.map(material =>
   Object.assign(material.clone(), ROAD_DEPTH_OFFSET, { uniforms: material.uniforms }));
@@ -79,10 +81,12 @@ for (const material of [SOLID, DECK_SHADE]) {
   material.onBeforeCompile = shader => {
     shader.uniforms.indoorRoadLift = indoorRoadLift;
     shader.uniforms.tramRailLift = tramRailLift;
-    Object.assign(shader.uniforms, roadShadow);
+    Object.assign(shader.uniforms, roadShadow, { parapetShadowTriangles });
     shader.vertexShader = indoorRoadLiftShader + roadShadowVertex + shader.vertexShader.replace(
       '#include <project_vertex>',
       `transformed.z += pavementLift();
+      parapetReceiverData = parapetReceiver;
+      parapetReceiverPosition = transformed;
       vec3 sun = vec3(${SUN.toArray().map(n => n.toFixed(7)).join(',')});
       float facing = dot(normal, sun);
       vec3 bias = normal * (facing < 0.0 ? -0.08 : 0.08);
@@ -94,7 +98,7 @@ for (const material of [SOLID, DECK_SHADE]) {
       #include <project_vertex>`,
     );
     shader.uniforms.roadShadowOpacity = { value: CONTRAST.shadow };
-    shader.fragmentShader = roadShadowFragment + 'uniform float roadShadowOpacity;\n' + shader.fragmentShader.replace(
+    shader.fragmentShader = parapetShadowFragment + roadShadowFragment + 'uniform float roadShadowOpacity;\n' + shader.fragmentShader.replace(
       '#include <colorspace_fragment>',
       material === SOLID
         ? '#include <colorspace_fragment>\ngl_FragColor.rgb *= 1.0 - roadShade() * roadShadowOpacity;'
@@ -401,6 +405,7 @@ export class RoadsLayer implements CustomLayerInterface {
     indoorRoadLift.value = 0.088 * clearanceScale;
     tramRailLift.value = 0.19 * clearanceScale;
     roadShadow.roadShadowEnabled.value = 0;
+    parapetShadowTriangles.value = this.parapetShadows ?? null;
     if (model) {
       const center = MercatorCoordinate.fromLngLat(this.map!.getCenter(), 0);
       const canvas = this.renderer.domElement;
@@ -454,11 +459,12 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Теневые объёмы верха полотна (по сборке). */
   private volumes?: { caps: THREE.Mesh; sides: THREE.Mesh };
   private readonly roadShadows = new RoadShadowMap();
+  private parapetShadows?: THREE.DataTexture;
   /** Чужие теневые объёмы (здания): их тень тоже ложится на полотно. */
   otherVolumes?: () => { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 }[];
   /**
-   * Тени полотна на полотно: глубина уже записана отрисовкой; объёмы верха полотна — в трафарет (z-fail, как у
-   * зданий), затем полотно ещё раз — затемнение там, где трафарет ≠ 0. Трафарет общий с MapLibre — после очистить.
+   * Тени от зданий на полотно: объёмы зданий записываются в трафарет (z-fail), затем полотно затемняется
+   * там, где трафарет ≠ 0. Общий трафарет MapLibre очищается после прохода.
    */
   private deckShadows(gl: WebGL2RenderingContext) {
     const solid = this.meshes.find((m) => m.userData.part === 0), renderer = this.renderer!;
@@ -494,9 +500,9 @@ export class RoadsLayer implements CustomLayerInterface {
   }
 
   /** Use the same caster faces and height cutoff as the ground projection. */
-  private buildDeckVolumes({ positions: pos, colors }: RoadPart) {
+  private buildDeckVolumes({ positions: pos, colors, ways }: RoadPart) {
     const top: number[] = [];
-    const mapCasters: number[] = [];
+    const mapCasters: number[] = [], owners: number[] = [];
     for (let i = 0; i < pos.length; i += 9) {
       if (Math.max(pos[i + 2], pos[i + 5], pos[i + 8]) < BRIDGE_SHADE_LIFT) continue;
       const start = top.length;
@@ -517,10 +523,16 @@ export class RoadsLayer implements CustomLayerInterface {
         for (let k = 1; k + 1 < polygon.length; k++) top.push(...polygon[0], ...polygon[k], ...polygon[k + 1]);
       }
       // Narrow rails alias in the shared depth map, leaving repeated dark patches on the ballast.
-      if (!isRailFace(colors, i / 9)) for (let k = start; k < top.length; k++) mapCasters.push(top[k]);
+      if (!isRailFace(colors, i / 9)) {
+        const owner = isParapetFace(colors, i / 9) ? Math.max(0, ways[i / 9] + 1) : 0;
+        for (let k = start; k < top.length; k += 3) {
+          mapCasters.push(top[k], top[k + 1], top[k + 2]);
+          owners.push(owner & 255, (owner >> 8) & 255, (owner >> 16) & 255);
+        }
+      }
     }
     if (!top.length) return;
-    this.roadShadows.setGeometry(Float32Array.from(mapCasters));
+    this.roadShadows.setGeometry(Float32Array.from(mapCasters), Uint8Array.from(owners));
     const built = buildVolumes(top, [[0, top.length / 3]], 0);
     const mesh = (a: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g); m.frustumCulled = false; return m; };
     this.volumes = { caps: mesh(built.caps), sides: mesh(built.sides) };
@@ -864,6 +876,9 @@ export class RoadsLayer implements CustomLayerInterface {
       const g = new THREE.BufferGeometry();
       g.setAttribute('position', new THREE.BufferAttribute(part.positions, 3));
       if (order === 0) {
+        const parapets = !onTerrain ? buildParapetShadows(part, this.renderer?.capabilities.maxTextureSize ?? 0) : undefined;
+        this.parapetShadows = parapets?.texture;
+        g.setAttribute('parapetReceiver', new THREE.BufferAttribute(parapets?.receivers ?? new Float32Array(part.positions.length), 3));
         const classes = ways.map(({ tags }) => indoorPavementClass(tags));
         const bridges = ways.map(({ tags }) => isBridge(tags) ? 1 : 0);
         const trams = ways.map(({ tags }) => tags.railway === 'tram');
@@ -990,6 +1005,8 @@ export class RoadsLayer implements CustomLayerInterface {
   private clearMeshes() {
     this.debugHook?.clear();
     this.roadShadows.setGeometry();
+    this.parapetShadows?.dispose();
+    this.parapetShadows = undefined;
     for (const mesh of this.meshes) { mesh.geometry.dispose(); this.scene.remove(mesh); }
     for (const lines of this.edges) { lines.geometry.dispose(); this.scene.remove(lines); }
     this.edges = [];

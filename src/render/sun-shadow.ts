@@ -196,14 +196,17 @@ export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms
   const shade = (v: string) => `{ float w = clamp(4.0 * dot(reflectedLight.directDiffuse, vec3(1.0))
         / max(dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(1.0)), 1e-4), 0.0, 1.0);
       sunShadeMul = 1.0 - (${v}) * w * sunFade; }`;
-  shader.vertexShader = 'uniform mat4 sunMatrix;\nuniform mat4 sunFrame;\nvarying vec4 vSunPos;\nvarying float vSunZ;\nvarying vec2 vSunXY;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+  shader.vertexShader = 'uniform mat4 sunMatrix;\nuniform mat4 sunFrame;\nvarying vec4 vSunPos;\nvarying float vSunZ;\nvarying vec2 vSunXY;\nvarying vec2 vSunFacade;\n' + shader.vertexShader.replace('#include <begin_vertex>',
     `#include <begin_vertex>
-  { vec3 n = normalize(normal); n *= sign(dot(n, ${sun}) + 1e-6);
+  { vec3 n = normalize(normal);
+    vSunFacade = vec2(dot(n, ${sun}), 1.0 - smoothstep(0.05, 0.35, abs(n.z)));
+    n *= sign(vSunFacade.x + 1e-6);
     vSunPos = sunMatrix * vec4(position + n * ${NORMAL_BIAS.toFixed(2)}, 1.0); vSunZ = position.z; vSunXY = (sunFrame * vec4(position, 1.0)).xy; }`);
   shader.fragmentShader = `uniform float sunOn; uniform float sunTexel;
     ${Array.from({ length: SUN_LAYERS }, (_, i) => `uniform sampler2D sunMap${i}; uniform sampler2D sunInfo${i};`).join(' ')}
     uniform float shadeShadow; uniform float shadeGrad; uniform float shadeGradLen; uniform float sunFade;
     uniform sampler2D sunHulls; varying vec2 vSunXY;
+    varying vec2 vSunFacade;
     varying vec4 vSunPos; varying float vSunZ;
     // Расстояние в плане от точки до выпуклой оболочки части obj (внутри — 0), как distToHull у теней на земле
     float hullDist(float obj, vec2 q) {
@@ -260,7 +263,11 @@ export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms
       }
       if (f > 1e8) f = shadeGradLen;
       return shadeShadow * (1.0 - shadeGrad * clamp(f / shadeGradLen, 0.0, 1.0));
-    }\n` + shader.fragmentShader.replace('#include <colorspace_fragment>', '#include <colorspace_fragment>\n  gl_FragColor.rgb *= sunShadeMul;')
+    }\n` + shader.fragmentShader.replace('#include <colorspace_fragment>', `#include <colorspace_fragment>
+      // Darken the ambient-only side of the facade slightly; roof shading keeps its original balance.
+      float facadeFacing = gl_FrontFacing ? vSunFacade.x : -vSunFacade.x;
+      float facadeShade = vSunFacade.y * (1.0 - smoothstep(0.0, 0.15, facadeFacing));
+      gl_FragColor.rgb *= sunShadeMul * (1.0 - 0.10 * facadeShade);`)
     .replace('#include <aomap_fragment>', `
   float sunShadeMul = 1.0;
   {

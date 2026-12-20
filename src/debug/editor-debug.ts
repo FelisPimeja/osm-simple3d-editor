@@ -8,6 +8,7 @@ interface Hooks {
   tools: Record<string, object>;
   canvas: HTMLElement;
   section(el: HTMLElement): void;
+  status: HTMLElement;
 }
 export function installEditorDebug(hooks: Hooks) {
   const recorder = editorDebug;
@@ -27,20 +28,19 @@ export function installEditorDebug(hooks: Hooks) {
   label.append(toggle, tr('Запись действий (отладка)'));
   const download = document.createElement('button'); download.type = 'button'; download.textContent = tr('Скачать журнал');
   const clear = document.createElement('button'); clear.type = 'button'; clear.textContent = tr('Очистить журнал');
-  const status = document.createElement('small');
+  const status = hooks.status;
   const sync = () => { status.textContent = tr('Событий: {n}', { n: recorder.count }) + (recorder.persistenceError ? ` · ${recorder.persistenceError}` : ''); };
   recorder.onUpdate = sync;
   toggle.addEventListener('change', () => { recorder.enable(toggle.checked); if (toggle.checked) checkpoint('recording-enabled', true); sync(); });
   download.addEventListener('click', () => { checkpoint('export'); recorder.download(); sync(); });
   clear.addEventListener('click', () => { recorder.clear(); checkpoint('cleared', true); sync(); });
-  const note = document.createElement('small'); note.textContent = tr('Журнал хранится в этой вкладке и содержит геометрию и правки.');
   el.append(label, download, clear);
   const josm = document.getElementById('open-in-josm');
   if (josm && !josm.hidden) {
     const row = document.createElement('div'); row.className = 'editor-debug-row';
     row.append(josm); el.append(row);
   }
-  el.append(status, note); hooks.section(el); sync();
+  hooks.section(el); sync();
   const interaction = (type: string, data: unknown, after = false) => {
     if (!recorder.enabled) return;
     if (['input.pointerdown', 'input.click', 'input.keydown'].includes(type)) checkpoint(type);

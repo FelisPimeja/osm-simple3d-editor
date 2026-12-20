@@ -1143,6 +1143,7 @@ const GRADE_PASSES = 30;
 
 /** Дорога на земле чуть над ней, м: пешеходные ниже проезжих — на пересечении сверху проезжая часть. */
 const GROUND_ROAD_Z = 0.08;
+const TRAM_RAIL_CLEARANCE_M = 0.06;
 const GROUND_PATH_Z = 0.05;
 const INDOOR_ROAD_Z = 0.012;
 /** Сторон многоугольника заплатки на перекрёстке. */
@@ -4597,9 +4598,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const g = tags.railway === 'narrow_gauge' ? 0.375 : 0.76;
       const na = normAt(ei, e.a), nb = normAt(ei, e.b);
       const P = (v: number, nrm: [number, number], off: number, z: number) => [xs[v] + nrm[0] * off, ys[v] + nrm[1] * off, z];
-      // Трамвай — без призмы: рельсы заподлицо с покрытием улицы
+      // Трамвай без балласта: головка рельса чуть выше покрытия для устойчивой отрисовки под острым углом.
       const tram = tags.railway === 'tram';
-      const Z = tram ? GROUND_ROAD_Z + 0.02 - RAIL_H_M : RAIL_BALLAST_H_M;
+      const Z = tram ? GROUND_ROAD_Z + TRAM_RAIL_CLEARANCE_M - RAIL_H_M : RAIL_BALLAST_H_M;
       if (!tram) {
         // Верх призмы и откосы
         quad(solid, solidC, BALLAST, P(e.a, na, topHalf, Z), P(e.a, na, -topHalf, Z), P(e.b, nb, -topHalf, Z), P(e.b, nb, topHalf, Z));

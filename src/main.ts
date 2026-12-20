@@ -136,6 +136,8 @@ import { icon } from './view/icons';
 // Статичная разметка index.html — до того, как код ниже начнёт менять тексты
 localizeDom(document.body);
 
+const SCENE_3D_MIN_ZOOM = 14;
+const ROADS_3D_MIN_ZOOM = 16;
 const BUILDINGS_LAYER = 'simple3d-buildings';
 /** 2D-здания из тайлов (заливка и контур) — вместо выключенных 3D. */
 const BUILDINGS_2D_LAYER = 'buildings-2d';
@@ -151,7 +153,6 @@ const HIGHLIGHT_LAYER = 'simple3d-highlight';
 // Начиная с этого зума здания тайлов z14 подменяются данными OSM API
 const OVERPASS_MIN_ZOOM = 15;
 /** Ниже OVERPASS_MIN_ZOOM — только тайлы, уже лежащие в кеше (без запросов к Overpass). */
-const CACHED_MIN_ZOOM = 10;
 // Замена контуров с частями на «контур минус части» (src/tiles/outlines.ts). Временно выключено:
 // по тайлам контур не отличить от части, эвристика даёт артефакты.
 const OUTLINE_REMAINDERS = false;
@@ -756,14 +757,36 @@ function syncBasemapLayers() {
  */
 function syncBasemapRoads() {
   if (!mapLoaded) return;
+  const show3d = roads3dInZoomRange();
   for (const l of map.getStyle().layers) {
     if (l.type !== 'line' || (l as { 'source-layer'?: string })['source-layer'] !== 'transportation') continue;
     const kind = l.id.split('_')[0];
     const ours = kind === 'road' ? gfx.roads3d : kind === 'bridge' ? gfx.bridges3d : kind === 'tunnel' ? gfx.tunnels3d : false;
-    const want = ours ? 'none' : 'visible';
+    const want = show3d && ours ? 'none' : 'visible';
     if ((map.getLayoutProperty(l.id, 'visibility') ?? 'visible') !== want) map.setLayoutProperty(l.id, 'visibility', want);
   }
 }
+
+const scene3dInZoomRange = () => map.getZoom() >= SCENE_3D_MIN_ZOOM;
+const roads3dInZoomRange = () => map.getZoom() >= ROADS_3D_MIN_ZOOM;
+let scene3dInRange = scene3dInZoomRange();
+let roads3dInRange = roads3dInZoomRange();
+map.on('zoom', () => {
+  const sceneInRange = scene3dInZoomRange();
+  if (sceneInRange !== scene3dInRange) {
+    scene3dInRange = sceneInRange;
+    if (sceneInRange && mapLoaded) {
+      scheduleBarriers();
+      scheduleModels();
+    }
+  }
+  const roadsInRange = roads3dInZoomRange();
+  if (roadsInRange !== roads3dInRange) {
+    roads3dInRange = roadsInRange;
+    syncBasemapRoads();
+    if (roadsInRange && mapLoaded) scheduleRoads();
+  }
+});
 
 /** Слои стиля карты (без фона и экструзий) и их прозрачность в стиле — запоминаются при загрузке. */
 let styleLayers: { id: string; opacity: Record<string, unknown> }[] = [];
@@ -996,7 +1019,7 @@ session.afterEdit = autoNotchWalls;
 session.guard = guardBuildingMemberWays;
 session.extraParents = (key) => relationParentsOf(key);
 session.beforeStep = (keys) => autoRelation(keys);
-const overpassLayer = new BuildingsLayer('osm-overpass-buildings');
+const overpassLayer = new BuildingsLayer('osm-overpass-buildings', SCENE_3D_MIN_ZOOM);
 overpassLayer.visible = buildingsView.shown;
 overpassLayer.setOpacity(buildingsView.opacity);
 overpassLayer.setWireframe(buildingsView.wireframe);
@@ -1077,9 +1100,9 @@ roadsLayer.onCorridors = (c, tris) => {
   map.getSource<maplibregl.RasterDEMTileSource>(DEM_SOURCE)?.setTiles([roadDemUrl()]);
 };
 // В режиме здания карта вокруг убрана — мосты и тоннели тоже
-roadsLayer.hidden = () => focusScene();
+roadsLayer.hidden = () => !roads3dInZoomRange() || focusScene();
 // Ограждения — отдельные объекты карты: в режиме здания — как окружение (с ним видны, без него — нет)
-barriersLayer.hidden = () => focusScene() && !overpassLayer.contextShown;
+barriersLayer.hidden = () => !scene3dInZoomRange() || (focusScene() && !overpassLayer.contextShown);
 modelsLayer.hidden = () => focusScene() && !overpassLayer.contextShown;
 overpass.replaced = (key) => modelsLayer.shows(key);
 // Индикатор загрузки моделей: без него при подлёте к модели непонятно, почему её не видно (файлы до десятков МБ)
@@ -1104,11 +1127,11 @@ modelsLayer.onShown = (keys) => {
 overpassLayer.drawExtra = (renderer, main, plain) => barriersLayer.draw(renderer, main, plain);
 overpassLayer.drawLate = (renderer, main, plain) => modelsLayer.draw(renderer, main, plain);
 // Ограждения на рельефе поднимаются повершинно — плоскости их основания нет, тень от них там не рисуем
-overpassLayer.shadeExtra = () => [...(gfx.barriers && !terrainShown ? [barriersLayer.shadowCasters()] : []), ...(terrainShown ? [] : roadsLayer.shadowCasters()), ...modelsLayer.shadowCasters()];
+overpassLayer.shadeExtra = () => [...(gfx.barriers && !terrainShown && !barriersLayer.hidden() ? [barriersLayer.shadowCasters()] : []), ...(terrainShown ? [] : roadsLayer.shadowCasters()), ...modelsLayer.shadowCasters()];
 overpassLayer.shadeOccluders = () => roadsLayer.shadeOccluders();
 roadsLayer.otherVolumes = () => overpassLayer.volumesForOthers();
 overpassLayer.shadeVolumes = () => { const v = roadsLayer.shadowVolumes(); return v ? [v] : []; };
-overpassLayer.shadeDraped = () => { const m = gfx.barriers && terrainShown ? barriersLayer.shadeDraped() : undefined; return m ? [m] : []; };
+overpassLayer.shadeDraped = () => { const m = gfx.barriers && terrainShown && !barriersLayer.hidden() ? barriersLayer.shadeDraped() : undefined; return m ? [m] : []; };
 // Глубина MapLibre без сжатия: рядом мосты (их глубина — MapLibre) или рельеф (склон перед зданием должен его закрывать)
 overpassLayer.plainDepth = () => (roadsLayer.isEnabled && !roadsLayer.hidden()) || terrainShown;
 /**
@@ -1695,7 +1718,7 @@ map.on('load', () => {
     type: 'fill-extrusion',
     source: 'openmaptiles',
     'source-layer': 'building',
-    minzoom: 14,
+    minzoom: SCENE_3D_MIN_ZOOM,
     filter: BASE_FILTER,
     paint: {
       ...extrusion,
@@ -1719,7 +1742,7 @@ map.on('load', () => {
     id: REMAINDERS_LAYER,
     type: 'fill-extrusion',
     source: 'outline-remainders',
-    minzoom: 14,
+    minzoom: SCENE_3D_MIN_ZOOM,
     paint: { ...extrusion, 'fill-extrusion-color': TILE_FILL },
   }, labels);
 
@@ -1728,14 +1751,14 @@ map.on('load', () => {
     id: MERGED_LAYER,
     type: 'fill-extrusion',
     source: 'merged-exploded',
-    minzoom: 14,
+    minzoom: SCENE_3D_MIN_ZOOM,
     paint: { ...extrusion, 'fill-extrusion-color': TILE_FILL },
   }, labels);
   map.addLayer({
     id: MERGED_HIGHLIGHT_LAYER,
     type: 'fill-extrusion',
     source: 'merged-exploded',
-    minzoom: 14,
+    minzoom: SCENE_3D_MIN_ZOOM,
     filter: ['==', ['get', 'key'], ''],
     paint: { ...extrusion, 'fill-extrusion-color': '#ff7a00' },
   }, labels);
@@ -1745,7 +1768,7 @@ map.on('load', () => {
     type: 'fill-extrusion',
     source: 'openmaptiles',
     'source-layer': 'building',
-    minzoom: 14,
+    minzoom: SCENE_3D_MIN_ZOOM,
     filter: ['==', ['id'], -1],
     paint: { ...extrusion, 'fill-extrusion-color': '#ff7a00' },
   }, labels);
@@ -3042,10 +3065,11 @@ map.on('moveend', recheckUnlinked);
 modelPins.onList = recheckUnlinked;
 
 function scheduleModels() {
-  if (!modelsLayer.isEnabled) return;
+  if (!modelsLayer.isEnabled || !scene3dInZoomRange()) return;
   clearTimeout(modelsTimer);
   modelsTimer = setTimeout(() => {
     modelsTimer = undefined;
+    if (!scene3dInZoomRange()) return;
     const list: ModelPlacement[] = [];
     // Правка только тегов (у отношения) — в сессии без геометрии: контур берём из данных
     const raw = timed('модели: объекты', () => liveFeatures());
@@ -3102,8 +3126,13 @@ function scheduleModels() {
 }
 
 function scheduleBarriers() {
-  if (!barriersLayer.isEnabled || barriersTimer) return;
-  barriersTimer = setTimeout(() => afterGesture(() => { barriersTimer = undefined; barriersLayer.setBarriers(shownBarriers()); syncBarrierSelection(); }), 300);
+  if (!barriersLayer.isEnabled || barriersTimer || !scene3dInZoomRange()) return;
+  barriersTimer = setTimeout(() => afterGesture(() => {
+    barriersTimer = undefined;
+    if (!scene3dInZoomRange()) return;
+    barriersLayer.setBarriers(shownBarriers());
+    syncBarrierSelection();
+  }), 300);
 }
 
 /** Дороги показанных тайлов с правками сессии (теги, состав узлов; удалённые — без них). */
@@ -3122,10 +3151,11 @@ function liveRoads(): RoadWay[] {
 /** Мосты и развязки — по дорогам показанных тайлов; пересборка не чаще раза в 300 мс. */
 let roadsTimer: ReturnType<typeof setTimeout> | undefined;
 function scheduleRoads() {
-  if (!roadsLayer.isEnabled || roadsTimer) return;
+  if (!roadsLayer.isEnabled || roadsTimer || !roads3dInZoomRange()) return;
   perfMark('дороги: запрошена пересборка');
   roadsTimer = setTimeout(() => afterGesture(() => {
     roadsTimer = undefined;
+    if (!roads3dInZoomRange()) return;
     const roads = timed('дороги: сбор путей тайлов', () => liveRoads());
     const features = overpass.allFeatures().map(f => (session.get(f.key) as Feature3D | undefined) ?? f)
       .filter(f => !session.isDeleted(f.key));
@@ -3226,7 +3256,7 @@ function selectPanelTab(id: string) {
     t.setAttribute('aria-selected', String(on));
     document.getElementById(t.getAttribute('aria-controls')!)!.hidden = !on;
   }
-  if (id === 'advanced') void showCacheInfo();
+  if (id === 'advanced') { void showCacheInfo(); updatePerfZoom(); }
   if (id === 'map') renderPersonalSettings();
   try { localStorage.setItem('osm3d.panel-tab', id); } catch { /* нет хранилища */ }
 }
@@ -3234,13 +3264,22 @@ for (const t of panelTabs) t.addEventListener('click', () => selectPanelTab(t.da
 
 
 // FPS считаем по кадрам MapLibre (рисует по требованию — смотреть при движении карты)
-const perfEl = document.getElementById('perf')!;
+const perfFps = document.getElementById('perf-fps')!;
+const perfTriangles = document.getElementById('perf-triangles')!;
+const perfZoom = document.getElementById('perf-zoom')!;
+const zoomFormat = new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function updatePerfZoom() {
+  const label = tr('Зум: {z}', { z: zoomFormat.format(map.getZoom()) });
+  if (perfZoom.textContent !== label) perfZoom.textContent = label;
+}
+map.on('zoom', () => { if (!document.getElementById('pane-advanced')!.hidden) updatePerfZoom(); });
+updatePerfZoom();
 let frames = 0;
 map.on('render', () => frames++);
 function updatePerf() {
   const triangles = overpassLayer.lastTriangles;
-  const [fps, tris] = tr('FPS: {fps} · треугольников: {n}', { fps: frames, n: triangles.toLocaleString(locale) }).split(' · ');
-  perfEl.replaceChildren(...[fps, tris].map((t) => Object.assign(document.createElement('span'), { textContent: t })));
+  perfFps.textContent = tr('FPS: {fps}', { fps: frames });
+  perfTriangles.textContent = tr('Треугольников: {n}', { n: triangles.toLocaleString(locale) });
   frames = 0;
 }
 updatePerf();
@@ -3255,7 +3294,9 @@ function refreshOverpass() {
 
 function refreshOverpassImpl() {
   const z = map.getZoom();
-  overpass.mode = z >= OVERPASS_MIN_ZOOM ? 'full' : z >= CACHED_MIN_ZOOM ? 'cached' : 'off';
+  const mode = z >= OVERPASS_MIN_ZOOM ? 'full' : scene3dInZoomRange() ? 'cached' : 'off';
+  if (mode === 'off' && overpass.mode === 'off') return;
+  overpass.mode = mode;
   overpass.update();
 }
 
@@ -3267,7 +3308,7 @@ function showOverpassStatus() {
   updateOverpassIndicator();
   updateDraftStyle();
   if (uploading || Date.now() < messageUntil) return;
-  if (!focus && map.getZoom() < CACHED_MIN_ZOOM) return panelStatus(tr('Приблизьте карту для просмотра и редактирования.'));
+  if (!focus && !scene3dInZoomRange()) return panelStatus(tr('Приблизьте карту для просмотра и редактирования.'));
   const src = overpass.sourceLabel;
   if (!overpass.enabled) return panelStatus(tr('Здания из тайлов. С z ≥ {z} — из {src}.', { z: OVERPASS_MIN_ZOOM, src }));
   const { ready, total, loading, waiting } = overpass.status();
@@ -3291,7 +3332,7 @@ map.on('sourcedata', (e) => {
   if (e.sourceId === 'openmaptiles' && e.isSourceLoaded) tilesChanged = true;
 });
 map.on('idle', () => {
-  if (!tilesChanged || !map.getLayer(BUILDINGS_LAYER)) return;
+  if (!tilesChanged || !scene3dInZoomRange() || !map.getLayer(BUILDINGS_LAYER)) return;
   tilesChanged = false;
   timed('idle: склеенные фичи и фильтр', onTilesIdle);
 });
@@ -3505,7 +3546,7 @@ map.on('click', (e) => {
   // Клик мимо каркаса снимает его выбор (и идёт дальше — редактору)
   if (osmWire?.picked) { osmWire.select([]); showWireInfo(); }
   // Отладка дорог (dev) — тоже раньше зданий и дорог
-  if (roadsDebug && gfx.roadsDebug) {
+  if (roadsDebug && gfx.roadsDebug && !roadsLayer.hidden()) {
     const p = roadsDebug.pickAt(e.point.x, e.point.y);
     if (p) { select(undefined); clearTileHighlight(); roadsDebug.select(p, e.originalEvent.shiftKey); return; }
     if (e.originalEvent.shiftKey && roadsDebug.picks.length) return;
@@ -17776,6 +17817,7 @@ let mapIssuesSince = 0;
 function scheduleMapIssues() {
   if (focus) return;
   mapIssuesDirty = true;
+  if (!scene3dInZoomRange()) { issuesPanel.hidden = true; return; }
   const now = performance.now();
   if (!mapIssuesTimer || map.isMoving() || orbit.dragging) mapIssuesSince = now;
   clearTimeout(mapIssuesTimer);
@@ -17785,7 +17827,7 @@ function scheduleMapIssues() {
       mapIssuesTimer = undefined;
       // Идёт жест или анимация камеры — не дёргаем кадры: moveend поставит проверку заново (отсчёт ожидания — с него)
       if (map.isMoving() || orbit.dragging) return;
-      if (!focus) renderIssues();
+      if (!focus && scene3dInZoomRange()) renderIssues();
     };
     if ('requestIdleCallback' in window) requestIdleCallback(run, { timeout: 1000 });
     else run();
@@ -17822,6 +17864,7 @@ let issueAnchor: string | undefined;
 
 /** Панель «Проверка»: проблемы здания режима здания, клик — выделить объект (Shift — оба пересекающихся). */
 function renderIssues() {
+  if (!focus && !scene3dInZoomRange()) { issuesPanel.hidden = true; return; }
   // План этажа — только проблемы indoor, всё здание — только проблемы частей
   const plan = currentLevel !== undefined;
   const simpleIssues = focus && !plan ? [...buildingIssues(focus), ...focusEntranceIssues(focus), ...timed('проверка окон', () => focusWindowIssues(focus!)), ...entranceOffContourIssues(focus), ...(isSolo(focus) ? [...orphanPartIssues(groupFeatures(focus)), ...implicitIssues(groupFeatures(focus).filter((f) => f.kind === 'part').slice(0, 1))] : strayPartsOf(focus))] : [];
@@ -23045,7 +23088,8 @@ installEditorDebug({
   tools: { draw: drawTool, move: moveTool, shape: shapeTool, push: pushTool, split: splitTool, measure: measureTool,
     rotate: rotateTool, scale: scaleTool, paint: paintTool, offset: offsetTool },
   canvas: map.getCanvasContainer(),
-  section: el => document.querySelector('#pane-advanced .panel-tech')!.insertBefore(el, document.querySelector('#perf')),
+  section: el => document.querySelector('#pane-advanced .panel-tech')!.insertBefore(el, document.getElementById('tech-info')),
+  status: document.getElementById('perf-events')!,
   revision: () => `${focus?.key}|${shownLevel?.n}|${sessionRevision}|${indoorEditRev}|${shownIndoor.length}`,
   state: () => ({ focus: focus?.key, level: shownLevel?.n, floor: shownLevel?.floor, selected: [...selection],
     indoor: indoorSelection.map(f => f.key), roomWalls: selectedRoomWalls, underlays: underlaySelection,

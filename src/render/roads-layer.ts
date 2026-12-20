@@ -10,7 +10,7 @@ import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from 
 import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, isRailFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
-import { indoorRoadLift, indoorRoadLiftShader, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
+import { indoorRoadLift, indoorRoadLiftShader, tramRailLift, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
 import { EmbankmentSurface } from './embankment-surface';
 
 /** Шаг решётки отметок для профиля дорог, м (DEM z15 — ~3 м), и наибольшее число узлов по стороне. */
@@ -74,10 +74,11 @@ const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: t
   stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0,
   stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp });
 // Keep the centimetre-scale mesh separation at close range. At lower zoom,
-// give indoor pavement additional visual clearance without rebuilding the road mesh.
+// give indoor pavement and tram rails additional clearance without rebuilding the mesh.
 for (const material of [SOLID, DECK_SHADE]) {
   material.onBeforeCompile = shader => {
     shader.uniforms.indoorRoadLift = indoorRoadLift;
+    shader.uniforms.tramRailLift = tramRailLift;
     Object.assign(shader.uniforms, roadShadow);
     shader.vertexShader = indoorRoadLiftShader + roadShadowVertex + shader.vertexShader.replace(
       '#include <project_vertex>',
@@ -396,7 +397,9 @@ export class RoadsLayer implements CustomLayerInterface {
     this.renderer.resetState();
     toneMapping(this.renderer);
     const zoom = this.map!.getZoom();
-    indoorRoadLift.value = 0.088 * THREE.MathUtils.clamp((22 - zoom) / 4, 0, 1);
+    const clearanceScale = THREE.MathUtils.clamp((22 - zoom) / 4, 0, 1);
+    indoorRoadLift.value = 0.088 * clearanceScale;
+    tramRailLift.value = 0.19 * clearanceScale;
     roadShadow.roadShadowEnabled.value = 0;
     if (model) {
       const center = MercatorCoordinate.fromLngLat(this.map!.getCenter(), 0);
@@ -863,7 +866,8 @@ export class RoadsLayer implements CustomLayerInterface {
       if (order === 0) {
         const classes = ways.map(({ tags }) => indoorPavementClass(tags));
         const bridges = ways.map(({ tags }) => isBridge(tags) ? 1 : 0);
-        const indoor = new Uint8Array(part.positions.length / 3 * 2);
+        const trams = ways.map(({ tags }) => tags.railway === 'tram');
+        const pavement = new Uint8Array(part.positions.length);
         const embankment = new Uint8Array(part.positions.length / 3);
         part.ways.forEach((way, t) => {
           if (isEmbankmentFace(part.colors, t)) {
@@ -873,14 +877,16 @@ export class RoadsLayer implements CustomLayerInterface {
             ];
             surface.add([point(t * 9), point(t * 9 + 3), point(t * 9 + 6)]);
           }
-          if (!classes[way]) return;
-          for (let v = t * 6; v < t * 6 + 6; v += 2) {
-            indoor[v] = classes[way];
+          const tramRail = trams[way] && isRailFace(part.colors, t);
+          if (!classes[way] && !tramRail) return;
+          for (let v = t * 9; v < t * 9 + 9; v += 3) {
+            pavement[v] = classes[way] ?? 0;
             // Bridges get the base clearance here so the structural mesh keeps its original heights.
-            indoor[v + 1] = bridges[way];
+            pavement[v + 1] = classes[way] ? bridges[way] : 0;
+            pavement[v + 2] = tramRail ? 1 : 0;
           }
         });
-        g.setAttribute('indoorPavement', new THREE.BufferAttribute(indoor, 2));
+        g.setAttribute('indoorPavement', new THREE.BufferAttribute(pavement, 3));
         g.setAttribute('embankment', new THREE.BufferAttribute(embankment, 1));
       }
       // Своя копия цветов: исходные (part.colors) нужны, чтобы снимать монохром и подсветку

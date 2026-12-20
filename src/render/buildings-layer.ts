@@ -1,4 +1,4 @@
-import { indoorRoadLift, indoorRoadLiftShader, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
+import { indoorRoadLift, indoorRoadLiftShader, tramRailLift, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
 import { wallHighlightOffsets } from './wall-highlight';
 import { cutIndoorWindows, windowOnWall, windowReveals, windowRevealEdges, windowRearEdges, type IndoorWindow, type LocalWindow } from './indoor-windows';
 import { roofOnlyPart } from '../osm/inherit';
@@ -1039,7 +1039,15 @@ export class BuildingsLayer implements CustomLayerInterface {
   /** Подложки пользователя в режиме здания — под зданиями (рисуются первыми). */
   readonly underlays = new UnderlayMeshes(() => this.map?.triggerRepaint());
 
-  constructor(readonly id: string) {}
+  constructor(readonly id: string, private readonly minZoom: number) {}
+
+  private get inZoomRange(): boolean {
+    return (this.map?.getZoom() ?? Infinity) >= this.minZoom;
+  }
+
+  private get treesVisible(): boolean {
+    return this.inZoomRange && this.graphics.trees !== false;
+  }
 
   onAdd(map: MlMap, gl: WebGL2RenderingContext) {
     this.map = map;
@@ -1076,8 +1084,6 @@ export class BuildingsLayer implements CustomLayerInterface {
       this.renderer.setViewport(0, 0, w, h);
       this.renderer.setScissor(0, 0, w, h);
     }
-    startShadeBudget();
-    toneMapping(this.renderer);
     // Проекция кадра — и для инструментов, когда слой зданий скрыт (подгонка подложки на карте)
     this.lastMain = new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]);
     // Подложки: в режиме здания — его и общие, на карте (и в наброске на ней) — общие; список задаёт main.ts
@@ -1085,11 +1091,15 @@ export class BuildingsLayer implements CustomLayerInterface {
     // В режиме контуров грани невидимы, но пишут глубину (прячут задние рёбра) — стоящие подложки рисуем до зданий,
     // иначе грани вырезали бы в них дыры; подложки глубину не пишут, рёбра остаются поверх
     // Но заливки (полы помещений) — до подложек: поднятая над полом подложка иначе оказывалась под ним
-    const overFirst = this.visible && this.wireframe;
+    const renderScene = this.inZoomRange || this.sketching || this.focused;
+    if (!renderScene && !underlays) { this.lastTriangles = 0; return; }
+    startShadeBudget();
+    toneMapping(this.renderer);
+    const overFirst = renderScene && this.visible && this.wireframe;
     const split = overFirst && underlays && this.underlays.hasOver();
     if (underlays) this.underlays.render(this.drawMain(options), 'under');
-    if (this.visible && !this.wireframe && !this.focused && !this.sketching && this.graphics.shadows && this.opacity > 0) timed(`${this.id}: тени на земле (кадр)`, () => this.renderShade(options));
-    timed(`${this.id}: солнечная тень (кадр)`, () => this.updateSunShadow());
+    if (renderScene && this.visible && !this.wireframe && !this.focused && !this.sketching && this.graphics.shadows && this.opacity > 0) timed(`${this.id}: тени на земле (кадр)`, () => this.renderShade(options));
+    if (renderScene) timed(`${this.id}: солнечная тень (кадр)`, () => this.updateSunShadow());
     const programs = this.renderer.info.programs?.length ?? 0;
     if (split) {
       timed(`${this.id}: кадр (CPU)`, () => this.renderWire(options, 'wire-fills'), () => `${this.groups.size} групп`);
@@ -1097,8 +1107,9 @@ export class BuildingsLayer implements CustomLayerInterface {
       this.renderWire(options, 'wire-lines');
     } else {
       if (underlays && overFirst) this.underlays.render(this.drawMain(options), 'over');
-      if (this.visible) timed(`${this.id}: кадр (CPU)`, () => this.renderTranslucent(options), () => `${this.groups.size} групп`);
+      if (renderScene && this.visible) timed(`${this.id}: кадр (CPU)`, () => this.renderTranslucent(options), () => `${this.groups.size} групп`);
     }
+    if (!renderScene) this.lastTriangles = 0;
     if (underlays && !overFirst) this.underlays.render(this.drawMain(options), 'over');
     if (underlays) this.underlays.render(this.drawMain(options), 'outline');
     // Тени, отложенные бюджетом кадра, — в следующих кадрах
@@ -1130,7 +1141,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   })), { frustumCulled: false });
   /** Поднятое над землёй (полотно мостов) — в трафарет с проверкой глубины: тень с земли под ним не рисуется поверх него. */
   private readonly shadeOccluderMask = new THREE.ShaderMaterial({
-    uniforms: { indoorRoadLift },
+    uniforms: { indoorRoadLift, tramRailLift },
     vertexShader: `${indoorRoadLiftShader}
       attribute float embankment;
       varying float vHeightAboveMask;
@@ -1169,7 +1180,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (this.graphics.shadows && ground.on && this.shadeDraped) meshes.push(...timed('тени на земле: на рельефе (ограждения)', () => this.shadeDraped!()));
     const casters: ShadeCasters[] = [];
     if (this.graphics.shadows) {
-      if (this.graphics.trees !== false) {
+      if (this.treesVisible) {
         // Тени — до отрисовки деревьев: состояние тайла (в кадре, ближний/дальний план) — на этот кадр, а не прошлый.
         // Иначе пересобранный тайл (пришли данные соседей) кадр оставался без теней — тени мигали при загрузке
         const treeMain = this.drawMain(options), height = gl.drawingBufferHeight;
@@ -1461,7 +1472,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       try { renderer.render(g.mesh, g.camera); } finally { g.mesh.material = was; }
     }
     // Деревья — тоже приёмники теней: их глубина до объёмов
-    if (!this.focused && this.graphics.trees !== false) {
+    if (!this.focused && this.treesVisible) {
       const height = gl.drawingBufferHeight;
       for (const t of this.trees.values()) {
         t.camera.projectionMatrix = main.clone().multiply(t.model);
@@ -1677,7 +1688,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     // В сплошном стиле окружение — первым: его грани (только в глубину) закрывают здание за ним;
     // в режиме контуров — после здания, чтобы пунктир скрытых рёбер здания не терялся за соседями
     const order = this.wireframe ? [...this.activeGroups(), ...ghosts] : [...ghosts, ...this.activeGroups()];
-    if (!this.focused && this.mapIndoorObj?.built.size) order.push(this.mapIndoorObj.g);
+    if (this.inZoomRange && !this.focused && this.mapIndoorObj?.built.size) order.push(this.mapIndoorObj.g);
     const active = [...this.activeGroups()];
     const shaded = this.sunShadowMode() === 'volumes' && pass !== 'wire-lines' && this.sunShadowsWanted(active.length) ? this.stencilShadows(active.filter((g) => !g.partial), main) : undefined;
     for (const g of order) {
@@ -1707,7 +1718,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (pass !== 'wire-lines' && this.drawExtra) { this.resetState(); triangles += this.drawExtra(renderer, main, this.lastMain, () => this.resetState()); }
     // Деревья — один раз: во второй половине режима контуров они уже нарисованы
     // В сцене наброска на карте (инструменты карты) деревья остаются видны
-    if ((!this.focused || this.sketching) && this.graphics.trees !== false && pass !== 'wire-lines') {
+    if ((!this.focused || this.sketching) && this.treesVisible && pass !== 'wire-lines') {
       const height = renderer.getContext().drawingBufferHeight;
       for (const t of this.trees.values()) {
         t.camera.projectionMatrix = main.clone().multiply(t.model);
@@ -1726,6 +1737,10 @@ export class BuildingsLayer implements CustomLayerInterface {
 
   /** Группы, которые сейчас рисуются и выбираются. */
   private activeGroups(): MeshGroup[] {
+    return this.inZoomRange ? this.sceneGroups() : [];
+  }
+
+  private sceneGroups(): MeshGroup[] {
     // Набросок нового здания на карте: карта как есть плюс пустая сцена инструментов поверх
     if (this.sketching) return [...this.groups].map(([, g]) => g);
     if (!this.focused) return [...this.groups].filter(([k]) => k !== FOCUS_GROUP).map(([, g]) => g);
@@ -1740,7 +1755,7 @@ export class BuildingsLayer implements CustomLayerInterface {
 
   /** Группы карты, видимые как окружение. */
   private contextGroups(): MeshGroup[] {
-    if (!this.context || this.sketching) return [];
+    if (!this.inZoomRange || !this.context || this.sketching) return [];
     const gs = [...this.groups].filter(([k]) => k !== FOCUS_GROUP).map(([, g]) => g);
     if (!gs.length && this.contextIndoor.length && this.contextHost) gs.push(this.contextHost);
     return gs;
@@ -5525,7 +5540,7 @@ export class BuildingsLayer implements CustomLayerInterface {
    */
   private mapGroupSnap(point: [number, number], filter: (key: string) => boolean, radius: number, opts: SnapOpts = {}, frame?: MercatorCoordinate): SnapHit | undefined {
     const f = this.groups.get(FOCUS_GROUP);
-    if ((!f && !frame) || !this.map || !this.lastMain || !this.visible) return;
+    if ((!f && !frame) || !this.map || !this.lastMain || !this.visible || !this.inZoomRange) return;
     const toFocus = f?.model.clone().invert();
     const canvas = this.map.getCanvas();
     const v = new THREE.Vector4();
@@ -6561,7 +6576,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (key === this.hovered) return;
     const prev = this.hovered;
     this.hovered = key;
-    for (const g of this.activeGroups()) {
+    for (const g of this.sceneGroups()) {
       for (const k of [prev, key]) {
         const it = k ? g.byKey.get(k) : undefined;
         if (it) this.paintItem(g, it);
@@ -7546,6 +7561,7 @@ export class BuildingsLayer implements CustomLayerInterface {
 
   /** Вход под курсором: в режиме здания — в его сцене, на карте — в тайлах (только двери, не окна). id узла. */
   pickEntrance(point: [number, number], slopPx = 0): number | undefined {
+    if (!this.inZoomRange) return;
     const id = this.pickEntranceExact(point);
     return id ?? (slopPx > 0 && !this.focused ? this.pickEntranceNear(point, slopPx) : undefined);
   }
@@ -7966,7 +7982,7 @@ export class BuildingsLayer implements CustomLayerInterface {
 
   /** Дерево под точкой экрана: ключ (узла, ряда или леса) и глубина попадания (как у depthAt — для сравнения со зданием). */
   pickTreeHit(point: PointLike): { key: string; depth: number } | undefined {
-    if (!this.visible || this.focused || this.graphics.trees === false || !this.map || !this.lastMain) return undefined;
+    if (!this.visible || this.focused || !this.treesVisible || !this.map || !this.lastMain) return undefined;
     const [x, y] = Array.isArray(point) ? point : [point.x, point.y];
     const canvas = this.map.getCanvas();
     let best: { key: string; depth: number } | undefined;
@@ -8905,7 +8921,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.issueLevels = levels;
     this.issueAreas = areas;
     this.issuePosts = posts;
-    for (const g of this.activeGroups()) this.applyIssueEdges(g);
+    for (const g of this.sceneGroups()) this.applyIssueEdges(g);
     this.map?.triggerRepaint();
   }
 

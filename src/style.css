@@ -244,7 +244,8 @@ body.mobile:has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobi
 /* Подопция: под главной галкой, с отступом */
 .toggle.sub { margin-left: 22px; }
 .panel-tech .hint, #perf { font-size: 12px; margin: 0; }
-#perf { display: flex; gap: 12px; font-variant-numeric: tabular-nums; }
+#tech-info h3 { margin: 0 0 4px; font-size: 13px; }
+#perf { display: flex; flex-wrap: wrap; gap: 4px 12px; font-variant-numeric: tabular-nums; }
 .orbit-pivot {
   position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; pointer-events: none;
   border: 2px solid #fff; border-radius: 50%; background: #2563eb; box-shadow: 0 0 0 1px rgba(0,0,0,.4);
@@ -1107,9 +1108,8 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .basemap-menu .underlay-set-actions .underlay-export { flex-basis: 100%; }
 
 .editor-debug { padding: 8px 0; display: flex; flex-wrap: wrap; gap: 6px; }
-.editor-debug > label, .editor-debug > small, .editor-debug-row { flex-basis: 100%; }
+.editor-debug > label, .editor-debug-row { flex-basis: 100%; }
 .editor-debug > label { display: flex; align-items: center; gap: 6px; }
-.editor-debug > small { color: #6b7280; }
 .editor-debug button { width: auto; height: auto; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
 
 .room-ref-conflict { color: #b45309; margin: 2px 0 8px; }

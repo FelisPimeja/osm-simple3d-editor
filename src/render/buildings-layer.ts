@@ -423,12 +423,11 @@ export interface GraphicsOptions {
 
 /** Дальность теней на земле: радиус вокруг центра карты в половинах ширины кадра. */
 const SHADE_RADIUS = 1.3;
-/** Высота, на которой затемнение у земли сходит на нет, м (для зданий выше AO_HEIGHT). */
-const AO_HEIGHT = 6;
-/** Доля высоты здания, на которой затемнение сходит на нет, — для низких зданий. */
-const AO_FADE_SHARE = 0.5;
-/** Яркость у самой земли для зданий не ниже AO_HEIGHT; у низких затемнение слабее. */
+/** Высота здания, при которой затемнение основания достигает полной силы, м. */
+const AO_FULL_DEPTH_HEIGHT = 6;
+/** Яркость у основания высокого здания. */
 const AO_MIN = 0.55;
+const GROUND_AO_ENABLED = { value: false };
 /** Порог угла между гранями для контуров, градусы: швы триангуляции на плоских гранях не рисуем. */
 const EDGE_ANGLE = 25;
 /** Пунктир подземной части здания: виден только не закрытый зданием участок (земля карты глубину не пишет). */
@@ -686,6 +685,23 @@ function withLevelRoofCut<T extends THREE.Material>(material: T): T {
   return material;
 }
 for (const m of [MATERIAL, THIN_MATERIAL, DEPTH_ONLY_MATERIAL]) withLevelRoofCut(m);
+// Evaluate the fade from height above the building base. Extra
+// vertices around openings must not change the shading at the same height.
+for (const material of [MATERIAL, THIN_MATERIAL]) {
+  const base = material.onBeforeCompile;
+  material.onBeforeCompile = (shader, renderer) => {
+    base.call(material, shader, renderer);
+    shader.uniforms.groundAOEnabled = GROUND_AO_ENABLED;
+    shader.vertexShader = 'attribute vec2 groundAO; varying vec2 vGroundAO;\n' + shader.vertexShader.replace(
+      '#include <begin_vertex>', '#include <begin_vertex>\n  vGroundAO = groundAO;',
+    );
+    shader.fragmentShader = 'uniform bool groundAOEnabled; varying vec2 vGroundAO;\n' + shader.fragmentShader.replace(
+      '#include <color_fragment>',
+      '#include <color_fragment>\n  if (groundAOEnabled) diffuseColor.rgb *= 1.0 - vGroundAO.y * (1.0 - clamp(vGroundAO.x, 0.0, 1.0));',
+    );
+  };
+}
+
 /** Те же материалы для граней внутри теневых объёмов соседей: прямое солнце гасится на насыщенность тени. */
 const [UNLIT_MATERIAL, UNLIT_THIN_MATERIAL] = [MATERIAL, THIN_MATERIAL].map((m) => {
   const u = m.clone(), base = m.onBeforeCompile;
@@ -7315,6 +7331,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (g.focusScene || this.groups.get(key) !== g) return;
     const stale = g.items.filter((it) => Math.abs((it.lift ?? 0) - (groundFor(it.feature) || 0)) > 0.01).map((it) => it.feature);
     if (stale.length) this.replaceItems(g, stale, true);
+    else if (g.mesh) this.updateGroundAO(g, g.mesh.geometry);
   }
 
   async rebuildWhere(pred: (f: Feature3D) => boolean, onRebuilt: (r: RenderedFeature) => void = () => {}) {
@@ -8154,6 +8171,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     }
     this.userEdges = o.edges;
     this.graphics = { ...o, edges: o.edges || this.wireframe };
+    GROUND_AO_ENABLED.value = o.groundAO;
     setContrastLight(!!o.contrastLight);
     // Стекло — отдельный меш: при переключении пересобираем слитую геометрию
     if (glassChanged) for (const g of this.groups.values()) if (g.mesh) this.rebuildGeometry(g);
@@ -8426,6 +8444,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       fillPaneBox(paneBox, from, from + gen, it.box);
     }
     geom.setAttribute('paneBox', new THREE.BufferAttribute(paneBox, 4));
+    this.updateGroundAO(g, geom);
     geom.computeVertexNormals(); // без индексов — нормаль на треугольник
     // Плоские контуры — своей группой отрисовки (подряд идущие — одним диапазоном)
     let run: { start: number; thin: boolean } | undefined;
@@ -9087,6 +9106,34 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.issueEdges.set(g, out);
   }
 
+  private updateGroundAO(g: MeshGroup, geom: THREE.BufferGeometry) {
+    const positions = geom.getAttribute('position').array;
+    const attr = geom.getAttribute('groundAO');
+    const values = attr?.array ?? new Float32Array(positions.length / 3 * 2);
+    const focusHeight = g.focusScene ? g.items.reduce((height, it) =>
+      strokeOnly(g, it) ? height : Math.max(height, facadeWallHeight(it.feature)), 0) : undefined;
+    const terrain = ground.on && !g.focusScene;
+    for (const it of g.items) {
+      const foot = it.lift ?? 0;
+      const roofHeight = Math.max(0, it.top - foot);
+      const facadeHeight = (focusHeight ?? it.feature.renderFacadeHeight) || facadeWallHeight(it.feature) || roofHeight;
+      const roofFade = Math.max(0.5, roofHeight), facadeFade = Math.max(0.5, facadeHeight);
+      const roofDepth = (1 - AO_MIN) * Math.min(1, roofHeight / AO_FULL_DEPTH_HEIGHT);
+      const facadeDepth = (1 - AO_MIN) * Math.min(1, facadeHeight / AO_FULL_DEPTH_HEIGHT);
+      const end = it.start + it.positions.length / 3;
+      const wallEnd = it.start + it.wallVertices;
+      const paneStart = end - (it.paneVertices ?? 0);
+      for (let v = it.start; v < end; v++) {
+        const facade = v < wallEnd || v >= paneStart;
+        const base = facade && terrain ? g.groundAt(positions[v * 3], positions[v * 3 + 1]) : foot;
+        values[v * 2] = (positions[v * 3 + 2] - base) / (facade ? facadeFade : roofFade);
+        values[v * 2 + 1] = facade ? facadeDepth : roofDepth;
+      }
+    }
+    if (attr) attr.needsUpdate = true;
+    else geom.setAttribute('groundAO', new THREE.BufferAttribute(values, 2));
+  }
+
   private paintGroup(g: MeshGroup) {
     for (const it of g.items) this.writeColors(g, it);
     const attr = g.mesh?.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
@@ -9107,42 +9154,21 @@ export class BuildingsLayer implements CustomLayerInterface {
     attr.needsUpdate = true;
   }
 
-  /**
-   * Цвет вершин здания: стены/крыша из тегов (или белый/подсветка) × затемнение у земли:
-   * - сходит на нет на min(AO_HEIGHT, AO_FADE_SHARE · высота) — у низких зданий только самый низ;
-   * - глубина пропорциональна высоте до AO_HEIGHT — сарай в 2 м темнеет у земли лишь до ~85%.
-   */
+  /** Цвет стен, кровли, окон и выделения. */
   private writeColors(g: MeshGroup, it: Item) {
     const attr = g.mesh?.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
     if (!attr) return;
     const colors = attr.array as Float32Array;
     const selected = this.selected.has(it.feature.key) || this.hovered === it.feature.key;
-    const ao = this.graphics.groundAO;
-    // Рельеф: top и z — абсолютные отметки, высота здания — от его основания
-    const foot = it.lift ?? 0, tall = it.top - foot;
-    const fade = Math.max(0.5, Math.min(AO_HEIGHT, AO_FADE_SHARE * tall));
-    const depth = (1 - AO_MIN) * Math.min(1, tall / AO_HEIGHT);
     const n = it.positions.length / 3;
-    const aoAt = (z: number) => { const t = Math.min(1, Math.max(0, (z - foot) / fade)); return 1 - depth * (1 - t * t * (3 - 2 * t)); };
-    // Стёкла окон — с затемнением стены в своей точке: у стены оно тянется между нижними и верхними вершинами
-    // (линейно по высоте), и стекло со своим затемнением выделялось бы на ней пятном
-    const panesFrom = n - (it.paneVertices ?? 0);
-    let wz0 = Infinity, wz1 = -Infinity;
-    if (ao && panesFrom < n) for (let v = 0; v < it.wallVertices; v++) { const z = it.positions[v * 3 + 2]; wz0 = Math.min(wz0, z); wz1 = Math.max(wz1, z); }
-    const k0 = aoAt(wz0), k1 = aoAt(wz1);
     for (let v = 0; v < n; v++) {
       // Монохром — только цвета из тегов (monoWall/monoRoof); окна и плиты пола — свои цвета по умолчанию
       const wallC = this.monochrome ? it.monoWall : it.wall, roofC = this.monochrome ? it.monoRoof : it.roof;
       const base = selected ? HIGHLIGHT : v >= n - (it.paneVertices ?? 0) ? (this.graphics.windowFill === false ? wallC : WINDOW_PANE) : v < it.wallVertices ? wallC : v >= n - it.floorVertices ? FLOOR_SLAB : roofC;
-      let k = 1;
-      if (ao) {
-        const z = it.positions[v * 3 + 2];
-        k = v >= panesFrom && wz1 > wz0 ? k0 + (k1 - k0) * Math.min(1, Math.max(0, (z - wz0) / (wz1 - wz0))) : aoAt(z);
-      }
       const o = (it.start + v) * 3;
-      colors[o] = base.r * k;
-      colors[o + 1] = base.g * k;
-      colors[o + 2] = base.b * k;
+      colors[o] = base.r;
+      colors[o + 1] = base.g;
+      colors[o + 2] = base.b;
     }
     // Стекло: свой цвет в обоих режимах (и без цветов), без затемнения у земли
     const glassAttr = g.glass?.geometry.getAttribute('color') as THREE.BufferAttribute | undefined;
@@ -9908,7 +9934,7 @@ const pendingFeatures = new WeakMap<MeshGroup, Map<string, Feature3D>>();
 function shapeSig(f: Feature3D): string {
   // Входы тоже: по ним в стене режутся ниши (ширина — по типу входа)
   // И арки: правка оси пути (в том числе превью «Формы») меняет вырез в объёме
-  return JSON.stringify([f.kind, f.hasParts, f.tags, f.polygons, f.entrances, f.windows, passagesFor(f)]);
+  return JSON.stringify([f.kind, f.hasParts, f.renderFacadeHeight, f.tags, f.polygons, f.entrances, f.windows, passagesFor(f)]);
 }
 
 /** Оболочка группы для планов этажей: та же, пока не менялись треугольники, скрытые и висящие части. */
@@ -10866,12 +10892,22 @@ function passageWalls(walls: number[], polys: LocalPolygon[], passage: { ceiling
   return [...cut, ...inner, ...caps];
 }
 
+function renderTags(f: Feature3D): Record<string, string> {
+  const inherited = inheritFor(f);
+  const tags = inherited && Object.keys(inherited).length ? { ...inherited, ...f.tags } : f.tags;
+  return f.renderRoofHeight === undefined ? tags : { ...tags, height: String(f.renderRoofHeight) };
+}
+
+export function facadeWallHeight(f: Feature3D): number {
+  const tags = renderTags(f);
+  if (roofOnlyPart(tags)) return 0;
+  const h = computeHeights(tags);
+  return h.wallTop > h.min && !(h.source === 'default' && (!raiseDefault || f.kind === 'part')) ? h.wallTop : 0;
+}
+
 /** Теги для рисования, контур в локальных метрах и высоты объекта (с поправкой на плоский след). */
 function prepItem(g: MeshGroup, f: Feature3D) {
-  // Свои теги главнее унаследованных; в данных объекта ничего не меняется — только для рисования
-  const inherited = inheritFor(f);
-  let tags = inherited && Object.keys(inherited).length ? { ...inherited, ...f.tags } : f.tags;
-  if (f.renderRoofHeight !== undefined) tags = { ...tags, height: String(f.renderRoofHeight) };
+  const tags = renderTags(f);
   // Сантиметровая «гармошка» вершин на прямой стене (валидатор: «Зубцы на контуре») давала вертикальные рёбра на
   // плоском фасаде — объём строится по контуру без неё
   const polys = (g.renderFootprints.get(f.key) ?? f.polygons).map((p) => ({ outer: dropJitter(p.outer.map(g.toLocal)), inners: p.inners.map((r) => dropJitter(r.map(g.toLocal))) }));

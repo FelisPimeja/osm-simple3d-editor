@@ -3,9 +3,9 @@ import type { Map as MlMap } from 'maplibre-gl';
 import { server, SERVERS } from '../osm/servers';
 import { fetchOverpassTile, overpassFree } from '../osm/overpass';
 import { ApiError, completeRelations, fetchMapSplit, fetchRelationFull, type Bbox, type OsmElement } from '../osm/api';
-import { centroid, incompleteBuildingRelations, incompleteIndoorRelations, isWallWindow, isBareOutlineTags, kindOf, markOutlinesWithParts, parseBuildings, type BuildingGroup, type Entrance, type Feature3D, type IndoorFeature, type MemberWay, type Polygon } from '../osm/model';
+import { centroid, incompleteBuildingRelations, incompleteIndoorRelations, isWallWindow, isBareOutlineTags, isOutlinePart, kindOf, markOutlinesWithParts, parseBuildings, type BuildingGroup, type Entrance, type Feature3D, type IndoorFeature, type MemberWay, type Polygon } from '../osm/model';
 import { RequestPool } from '../osm/request-pool';
-import type { BuildingsLayer, RenderedFeature } from '../render/buildings-layer';
+import { facadeWallHeight, type BuildingsLayer, type RenderedFeature } from '../render/buildings-layer';
 import { GRID_ZOOM } from '../tiles/tile-features';
 import { TileStore, type TileVia } from './tile-store';
 import { timed, timedAsync } from '../perf';
@@ -429,12 +429,13 @@ export class OverpassTiles {
       const [tx, ty] = lngLatToTile(x, y, OVERPASS_TILE_ZOOM);
       tiles.add(`${OVERPASS_TILE_ZOOM}/${tx}/${ty}`);
     }
+    for (const tile of [...tiles]) for (const neighbor of neighbours(tile)) if (visible.has(neighbor)) tiles.add(neighbor);
     // Точечно: в каждом тайле — заменить или добавить свои (по центру) затронутые объекты и убрать ушедшие
     for (const t of tiles) {
       if (!visible.has(t) || this.cache.get(t)?.state !== 'ready') continue;
       const { features, hidden } = this.ownedFeatures(t);
       this.hiddenOutlines.set(t, hidden);
-      const upsert = features.filter((f) => want.has(f.key));
+      const upsert = features.filter((f) => want.has(f.key) || this.rendered.get(f.key)?.feature.renderFacadeHeight !== f.renderFacadeHeight);
       const mine = new Set(upsert.map((f) => f.key));
       for (const f of upsert) this.layer.setViewHidden(f.key, this.bareOutline(f));
       const remove = [...want].filter((k) => !mine.has(k));
@@ -1157,15 +1158,42 @@ export class OverpassTiles {
       const e = this.cache.get(n);
       if (e?.state === 'ready') for (const f of e.features) if (!union.has(f.key)) { const o = this.overlay(f); if (o.polygons.length && this.visible(o)) union.set(f.key, o); }
     }
-    // Пересчитываем только свои здания — части берём из всех девяти тайлов
-    const groups = [...new Set(ownFeatures.map((f) => this.groupOf(f.key)).filter((g): g is BuildingGroup => !!g))];
-    timed('overpass: части у контуров', () => markOutlinesWithParts([...union.values()], ownFeatures, groups), () => `${key}, ${union.size} объектов`);
+    const groups = [...new Set([...union.values()].map((f) => this.groupOf(f.key)).filter((g): g is BuildingGroup => !!g))];
+    const facade = new Map<string, { height: number; area: number }>();
+    const setFacade = (parts: Feature3D[], area: number) => {
+      const height = parts.reduce((max, part) => Math.max(max, facadeWallHeight(part)), 0);
+      if (height <= 0) return;
+      for (const part of parts) {
+        const previous = facade.get(part.key);
+        if (!previous || area < previous.area) facade.set(part.key, { height, area });
+      }
+    };
+    timed('overpass: части у контуров', () => markOutlinesWithParts([...union.values()], ownFeatures, groups, (outline, keys, area) => {
+      const parts = [...keys].flatMap(key => {
+        const part = union.get(key);
+        return part ? [part] : [];
+      });
+      if (isOutlinePart(outline.tags)) parts.push(outline);
+      setFacade(parts, area);
+    }), () => `${key}, ${union.size} объектов`);
+    for (const group of groups) {
+      const parts = group.members.flatMap((id, i) => {
+        const role = group.roles[i], f = union.get(id);
+        if (!f || (role !== 'part' && (role !== 'outline' || !isOutlinePart(f.tags)))) return [];
+        return [f];
+      });
+      setFacade(parts, -1);
+    }
     const [w, s, e, n] = tileBbox(key);
     const features = ownFeatures.filter((f) => {
       const [x, y] = centroid(f.polygons[0].outer);
       return x >= w && x < e && y > s && y <= n && !this.replaced(f.key);
+    }).map(f => {
+      const height = facade.get(f.key)?.height;
+      return height === undefined ? f : { ...f, renderFacadeHeight: height };
     });
-    const hidden = features.filter((f) => f.hasParts).map((f) => f.key).join(',');
+    const hidden = features.filter(f => f.hasParts || f.renderFacadeHeight !== undefined)
+      .map(f => `${f.key}:${+f.hasParts}:${f.renderFacadeHeight ?? ''}`).join(',');
     return { features, hidden };
   }
 

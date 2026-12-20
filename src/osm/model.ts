@@ -20,6 +20,8 @@ export interface Feature3D {
   hasParts: boolean;
   /** Только для рендера: верх кровли без высотных тегов над галереей. Не тег OSM. */
   renderRoofHeight?: number;
+  /** Общая высота затухания окклюзии фасадов, в метрах от земли. */
+  renderFacadeHeight?: number;
   /** У мультиполигона — его пути-члены (для правки топологии); в старом кеше нет. */
   ways?: MemberWay[];
   /** Узлы контура с entrance=* (вход на фасаде): id и теги узла. */
@@ -518,7 +520,8 @@ export function pointOnSurface(p: Polygon): LonLat {
  * описывают здание целиком. Части — члены его отношения type=building, а без отношения — части, чья точка
  * поверхности лежит в контуре. Контур с building:part (не no) — сам часть: рисуется всегда.
  */
-export function markOutlinesWithParts(features: Feature3D[], targets: Feature3D[] = features, groups: BuildingGroup[] = []) {
+export function markOutlinesWithParts(features: Feature3D[], targets: Feature3D[] = features, groups: BuildingGroup[] = [],
+  onParts?: (outline: Feature3D, parts: ReadonlySet<string>, bboxArea: number) => void) {
   const byKey = new Map(features.map((f) => [f.key, f]));
   const groupByOutline = new Map<string, BuildingGroup>();
   const assignedParts = new Set<string>();
@@ -540,10 +543,12 @@ export function markOutlinesWithParts(features: Feature3D[], targets: Feature3D[
       (grid.get(k) ?? grid.set(k, []).get(k)!).push({ key: f.key, c, min });
     }
   }
-  for (const b of targets) {
+  const targetKeys = onParts ? new Set(targets.map(f => f.key)) : undefined;
+  for (const b of onParts ? features : targets) {
     if (b.kind !== 'building') continue;
     // Контур с building:part — сам тоже часть: рисуется объёмом, хоть внутри и другие части
-    if (isOutlinePart(b.tags)) { b.hasParts = false; continue; }
+    const isPart = isOutlinePart(b.tags);
+    if (isPart && !onParts) { b.hasParts = false; continue; }
     let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
     for (const p of b.polygons) for (const [x, y] of p.outer) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
     const inside = (c: LonLat) => b.polygons.some((p) => pointInRing(c, p.outer) && !p.inners.some((h) => pointInRing(c, h)));
@@ -561,7 +566,8 @@ export function markOutlinesWithParts(features: Feature3D[], targets: Feature3D[
         }
       }
     }
-    b.hasParts = [...candidates].some((key) => byKey.get(key)?.kind === 'part');
+    if (!targetKeys || targetKeys.has(b.key)) b.hasParts = !isPart && [...candidates].some((key) => byKey.get(key)?.kind === 'part');
+    if (!explicit && candidates.size) onParts?.(b, candidates, (e - w) * (n - s));
   }
 }
 

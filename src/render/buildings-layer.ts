@@ -7048,7 +7048,7 @@ export class BuildingsLayer implements CustomLayerInterface {
    * Заслонённые геометрией (в том числе стенами самого объекта) — полые и бледные. undefined — убрать.
    */
   setHandles(points: THREE.Vector3[] | undefined, active?: number | number[], roof?: { points: THREE.Vector3[]; active?: number },
-    eave?: { points: THREE.Vector3[]; active?: number }, arc?: THREE.Vector3[]) {
+    eave?: { points: THREE.Vector3[]; active?: number }, arc?: THREE.Vector3[], dim?: number[]) {
     const g = this.groups.get(FOCUS_GROUP);
     if (this.handles) {
       this.handles.parent?.remove(this.handles);
@@ -7083,10 +7083,18 @@ export class BuildingsLayer implements CustomLayerInterface {
         layer(open, size + 3, 0xffffff, order);
         layer(open, size, color, order + 1);
       };
-      marks(points, 6, 0x2563eb, 1005);
+      const dimSet = new Set(dim ?? []);
+      if (dimSet.size) {
+        const dimPts = points.filter((_, i) => dimSet.has(i));
+        const { open, hidden } = split(dimPts);
+        // Промежуточные вершины дуг/филе: меньше и без белой обводки, чтобы не выглядели выбираемыми.
+        layer(hidden, 4, 0x2563eb, 1003, 0.22);
+        layer(open, 4, 0x2563eb, 1004, 0.35);
+      }
+      marks(dimSet.size ? points.filter((_, i) => !dimSet.has(i)) : points, 6, 0x2563eb, 1005);
       if (roof?.points.length) marks(roof.points, 8, 0x0d9488, 1005);
       if (eave?.points.length) marks(eave.points, 7, 0x7c3aed, 1005);
-      const hot = [...(typeof active === 'number' ? [active] : active ?? []).map((i) => points[i]),
+      const hot = [...(typeof active === 'number' ? [active] : active ?? []).filter((i) => !dimSet.has(i)).map((i) => points[i]),
         ...(roof?.active !== undefined ? [roof.points[roof.active]] : []),
         ...(eave?.active !== undefined ? [eave.points[eave.active]] : [])].filter(Boolean);
       if (hot.length) marks(hot, 9, 0xf97316, 1007);
@@ -11578,4 +11586,3 @@ export function corridorFreeEdges(items: IndoorItem[], toLocal: (p: LonLat) => P
   }
   return lines;
 }
-

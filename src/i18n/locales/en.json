@@ -1960,5 +1960,19 @@
   "Не удалось открыть область в JOSM. Запустите JOSM и включите Remote Control.": "Could not open the area in JOSM. Start JOSM and enable Remote Control.",
   "Состыковать скаты": "Join roof slopes",
   "Не удалось состыковать скаты на этом ребре.": "Could not join the roof slopes along this edge.",
-  "Скаты состыкованы по общему ребру.": "Roof slopes joined along the shared edge."
+  "Скаты состыкованы по общему ребру.": "Roof slopes joined along the shared edge.",
+  "Arc/Fillet": "Arc/Fillet",
+  "Arc/Fillet: вершина — филе, ребро — дуга или филе. Esc — выйти.": "Arc/Fillet: a vertex makes a fillet, an edge edits an arc or fillet. Esc — exit.",
+  "Arc/Fillet: наведите на вершину, ребро, дугу или филе любой части; клик выберет её. Esc — выйти.": "Arc/Fillet: hover a vertex, edge, arc or fillet of any part; clicking selects it. Esc — exit.",
+  "Скругление угла пока доступно только для зданий.": "Corner rounding is currently available only for buildings.",
+  "Конец линии: для скругления нужны два смежных ребра.": "End of line: two adjacent edges are needed for rounding.",
+  "Недостаточно места на сторонах для скругления.": "Not enough room on the sides for rounding.",
+  "Угол 180° — скруглять нечего.": "A 180° corner — nothing to round.",
+  "Скругление угла: введите радиус или ведите курсор; клик — применить, Esc — отменить.": "Round corner: type a radius or move the cursor; click to apply, Esc to cancel.",
+  "Скругление: правьте радиус и число вершин; клик — применить, Esc — закрыть.": "Corner rounding: edit the radius and number of vertices; click to apply, Esc to close.",
+  "Скругление: ведите курсор — радиус; клик — применить, Esc — закрыть.": "Corner rounding: move the cursor to set the radius; click to apply, Esc to close.",
+  "Угол используется в другом контуре.": "The corner is used in another outline.",
+  "Угол с тегами используется в другой геометрии — скругление невозможно.": "The tagged corner is used by other geometry — rounding is not possible.",
+  "Угол затрагивает путь-член с собственными тегами.": "The corner affects a member way with its own tags.",
+  "Угол скруглён. Отменить — Ctrl+Z.": "Corner rounded. Undo — Ctrl+Z."
 }

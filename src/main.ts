@@ -108,9 +108,10 @@ import type { Pt } from './render/building-geometry';
 import { MeasureTool } from './edit/measure-tool';
 import { OffsetTool, type OffsetTarget } from './edit/offset-tool';
 import { setToolCursor, type ToolCursor } from './view/cursors';
-import { ShapeTool, type ShapeArc, type ShapeTarget } from './edit/shape-tool';
+import { ShapeTool, type ShapeArc, type ShapeTarget, type ShapeVert } from './edit/shape-tool';
 import { arcRingsTouch, replaceArcChain } from './edit/shape-arc';
 import { sameCyclicRing } from './edit/shape-circle';
+import type { FilletOptions } from './edit/shape-fillet';
 import { PAINT_TAGS, PaintTool, type PaintFace, type PaintSample } from './edit/paint-tool';
 import { Eyedropper, glPixels, pickFieldHint } from './edit/eyedropper';
 import { openColourPopover } from './edit/colour-popover';
@@ -4759,7 +4760,7 @@ let currentSnap: SnapHit | undefined;
 
 function updateSnap(point: [number, number] | undefined) {
   // Пока «Форма» тянет вершину, откладывание выключено: цифры — сдвигу вершины, а не оси якоря
-  const tracking = !!focus && toolActive() && shapeTool.state !== 'drag' && !shapeTool.editingArc;
+  const tracking = !!focus && toolActive() && shapeTool.state !== 'drag' && !shapeTool.editingArc && !shapeTool.editingFillet;
   if (!tracking && (overpassLayer.tracking || trackTyped)) { overpassLayer.clearTracking(); trackTyped = ''; trackAxis = undefined; }
   overpassLayer.trackingEnabled = tracking;
   overpassLayer.trackVertical = splitTool.state === 'pick';
@@ -4867,7 +4868,7 @@ function updateSnapMarker(point: [number, number] | undefined) {
     // Рассечение: подсвечиваем вершины и середины рёбер объектов (концы разреза)
     currentSnap = pushTool.active ? (pushTool.state === 'push' ? pushTool.snap : undefined)
       // «Форма» до захвата: общие привязки — задержка на вершине взводит откладывание от неё
-      : shapeTool.active ? (point && !shapeTool.editingArc ? shapeTool.snap ?? (shapeTool.state === 'pick' ? overpassLayer.snapAt(point) : undefined) : undefined)
+      : shapeTool.active ? (point && !shapeTool.editingArc && !shapeTool.editingFillet ? shapeTool.snap ?? (shapeTool.state === 'pick' ? overpassLayer.snapAt(point) : undefined) : undefined)
       : drawTool.active ? (point ? drawTool.snap : undefined)
       : measureTool.active ? (point ? measureTool.snap : undefined)
       : rotateTool.active ? (point ? rotateTool.snap : undefined)
@@ -5561,6 +5562,7 @@ function startPush() {
 
 // Инструмент «Форма» (V): вершины контура выделенной части — только в плане
 const shapeBtn = focusToolbar.querySelector<HTMLButtonElement>('[data-tool="shape"]')!;
+const filletBtn = focusToolbar.querySelector<HTMLButtonElement>('[data-tool="fillet"]')!;
 /** Части, которые правит «Форма»: выделенные видимые члены здания. */
 const shapeSelected = () => floraEditable(indoorSelection).some(editableIndoorGeometry) ? floraEditable(indoorSelection).filter(editableIndoorGeometry).map(f => f.key) : selection.filter((k) => focus?.members.includes(k) && !hiddenInFocus(k));
 /** Низ и верх стен части и высота крыши, м сцены (для «Формы»). */
@@ -5582,7 +5584,8 @@ const shapeTool = new ShapeTool(overpassLayer, map.getContainer(), shapeSelected
   () => new Set([...shapePreviewed, ...selection]),
   previewShape, commitShape, removeShapeVertex,
   (hint, error) => {
-    shapeBtn.classList.toggle('active', shapeTool.active);
+    shapeBtn.classList.toggle('active', shapeTool.active && !shapeTool.filleting);
+    filletBtn.classList.toggle('active', shapeTool.filleting);
     shapeOn = shapeTool.active;
     queueMicrotask(() => { if (!shapeTool.active) endBarrierSketch(); else syncMapTools(); syncBarrierSelection(); });
     syncCursor();
@@ -5593,8 +5596,19 @@ shapeTool.groundZ = (x, y) => { if (focus || !ground.on) return 0; const ll = ov
 shapeTool.multiObject = () => floraEditable(indoorSelection).some(editableIndoorGeometry);
 shapeTool.noInsert = key => !!buildingIndoorFor(key)?.escalator;
 shapeTool.arcEnabled = key => !!focus && !shownLevel && focus.members.includes(key) && !buildingIndoorFor(key);
+shapeTool.focusMembers = () => (focus?.members ?? []).filter((key) => !hiddenInFocus(key));
+shapeTool.selectPart = (key) => { if (!selection.includes(key)) select(key); };
+shapeTool.vertexTagged = (v: ShapeVert) => {
+  const r = shapeRing({ ...v, from: new THREE.Vector3() });
+  if (!r) return false;
+  const id = r.ids[v.i];
+  return Object.keys(session.get(`node/${id}`)?.tags ?? sessionNodeTags.get(id)
+    ?? dataEntrances.get(id) ?? entranceTags(id) ?? {}).length > 0;
+};
 shapeTool.commitArc = commitShapeArc;
 shapeTool.previewArc = previewShapeArc;
+shapeTool.commitFillet = commitShapeFillet;
+shapeTool.previewFillet = previewShapeFillet;
 shapeTool.moveInnerRing = startInnerRingMove;
 // Ширина марша с полигоном пары: ручки на серединах боковых сторон (на полу этажа)
 shapeTool.widthHandles = (key) => {
@@ -5650,7 +5664,8 @@ moveTool.objectAnchor = (point, keys) => {
   if (!f || !keys.has(f.key) || !editableIndoorGeometry(f) || !shownLevel) return;
   return overpassLayer.focusRay(point)?.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -shownLevel.floor), new THREE.Vector3()) ?? undefined;
 };
-shapeBtn.addEventListener('click', () => (shapeTool.active ? shapeTool.stop() : startShape()));
+shapeBtn.addEventListener('click', () => (shapeTool.active && !shapeTool.filleting ? shapeTool.stop() : startShape()));
+filletBtn.addEventListener('click', () => (shapeTool.filleting ? shapeTool.stop() : startFillet()));
 // Что меняет сдвиг ручки: «тег: было → станет» для панели инструмента
 shapeTool.tagChanges = (t, dz) => {
   const f = entity(t.key) as Feature3D | undefined;
@@ -5672,6 +5687,15 @@ function startShape() {
     for (const key of new Set(sides.map(w => w.key))) { const f = buildingIndoorFor(key); if (f) selectIndoor(f, true); }
   }
   shapeTool.start();
+}
+
+/** Arc/Fillet: отдельный режим «Формы» для контуров зданий. */
+function startFillet() {
+  if (!focus || shownLevel) return;
+  moveTool.stop(); pushTool.stop();
+  splitTool.stop(); measureTool.stop(); rotateTool.stop(); scaleTool.stop(); paintTool.stop(); offsetTool.stop();
+  drawTool.stop();
+  shapeTool.startFillet();
 }
 
 // Инструмент «Рассечь»: прямой разрез верхней грани делит путь на два (больший сохраняет историю)
@@ -6270,7 +6294,7 @@ window.addEventListener('blur', () => { pickModifier = false; syncCursor(); });
  * (перемещение в режиме здания включено всегда) — можно: иначе в режиме здания не доходили бы правки из JOSM.
  */
 function toolBusy(): boolean {
-  return moveTool.state === 'move' || pushTool.state === 'push' || shapeTool.state === 'drag' || shapeTool.arcDraft || rotateTool.state === 'ref' || rotateTool.state === 'rotate' || scaleTool.busy
+  return moveTool.state === 'move' || pushTool.state === 'push' || shapeTool.state === 'drag' || shapeTool.arcDraft || shapeTool.editingFillet || rotateTool.state === 'ref' || rotateTool.state === 'rotate' || scaleTool.busy
     || offsetTool.state === 'offset' || splitTool.state === 'cut' || drawTool.active || measureTool.state === 'second' || !!copyPick;
 }
 
@@ -10728,7 +10752,7 @@ function shapeGlued(rings: ShapeRings): boolean {
   return rings.some((r) => r.ks.some((k) => entrances.has(r.ids[k])));
 }
 
-function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean) {
+function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean, fillet?: FilletOptions) {
   const source = shapeRing({ ...edge, from: new THREE.Vector3() });
   if (!source) return tr('В кеше нет id узлов или путей этого объекта — нажмите «Обновить данные» в настройках.');
   const chain = edge.chain.map((p, i) => {
@@ -10738,6 +10762,10 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean) {
   });
   if (!chain.every((id): id is number => id !== undefined) || new Set(chain).size !== chain.length ||
     (edge.circle && chain.length !== source.ids.length)) {
+    return tr('Контур изменился. Выберите ребро заново.');
+  }
+  const tagIndex = fillet?.tagIndex;
+  if (tagIndex !== undefined && (!Number.isInteger(tagIndex) || tagIndex < 0 || tagIndex >= points.length - 4)) {
     return tr('Контур изменился. Выберите ребро заново.');
   }
   const segments = edge.circle ? [...points, points[0]] : points;
@@ -10753,17 +10781,26 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean) {
       if (interior.has(opening.id)) openingTags.set(opening.id, opening.tags);
     }
   }
-  if ([...interior].some((id) => Object.keys(session.get(`node/${id}`)?.tags
-    ?? sessionNodeTags.get(id) ?? dataEntrances.get(id) ?? openingTags.get(id) ?? {}).length)) {
+  const taggedInterior = [...interior].filter((id) => Object.keys(session.get(`node/${id}`)?.tags
+    ?? sessionNodeTags.get(id) ?? dataEntrances.get(id) ?? openingTags.get(id) ?? {}).length);
+  if (taggedInterior.length > 1 || (taggedInterior.length && tagIndex === undefined)) {
     return edge.circle ? tr('На окружности есть узел с тегами.') : tr('В цепочке есть промежуточный узел с тегами.');
   }
+  const tagNode = tagIndex !== undefined ? taggedInterior[0] : undefined;
 
   const fresh = new Map<number, LonLat>();
+  let nextId = nextNewId;
   const newIds = (edge.circle ? points : points.slice(1, -1)).map(([x, y], i) => {
-    const id = nextNewId - i;
-    fresh.set(id, overpassLayer.focusToLngLat(x, y)!);
+    const at = overpassLayer.focusToLngLat(x, y)!;
+    if (tagNode !== undefined && i === tagIndex! + 1) {
+      fresh.set(tagNode, at);
+      return tagNode;
+    }
+    const id = nextId--;
+    fresh.set(id, at);
     return id;
   });
+  const newCount = nextNewId - nextId;
   const forward = { chain, ids: newIds };
   const backward = { chain: [...chain].reverse(), ids: [...newIds].reverse() };
   const touchesInterior = (ids: number[]) => ids.some((id) => interior.has(id));
@@ -10785,7 +10822,9 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean) {
           ? sameCyclicRing(ids, forward.chain) ? forward.ids : sameCyclicRing(ids, backward.chain) ? backward.ids : undefined
           : replaceArcChain(ids, forward.chain, forward.ids) ?? replaceArcChain(ids, backward.chain, backward.ids);
         if (!updated) {
-          if (touchesInterior(ids)) return edge.circle ? tr('Часть окружности используется в другом контуре.') : tr('Промежуточный узел дуги используется в другом контуре.');
+          if (touchesInterior(ids)) return edge.circle ? tr('Часть окружности используется в другом контуре.')
+            : fillet ? tr('Угол используется в другом контуре.')
+            : tr('Промежуточный узел дуги используется в другом контуре.');
           continue;
         }
         const original = new Map(ids.map((id, i) => [id, coords[ring][i]]));
@@ -10820,25 +10859,71 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean) {
     return tr('Контур изменился. Выберите ребро заново.');
   }
 
+  // Узел угла с тегами перемещается на середину дуги. Нельзя, если он остаётся в геометрии,
+  // которую этот шаг не переписывает: она бы тоже поехала.
+  if (tagNode !== undefined) {
+    const rewritten = new Set<string>();
+    for (const { f, rewrites } of items) for (const r of rewrites) rewritten.add(`${f.key}\u0000${r.poly}\u0000${r.ring}`);
+    const mine = new Set(items.map(({ f }) => f.key));
+    const ownedWays = new Set<number>();
+    for (const f of live) if (mine.has(f.key)) {
+      for (const w of f.ways ?? []) ownedWays.add(w.id);
+      for (const w of relWays(f) ?? []) ownedWays.add(w.id);
+    }
+    let used = false;
+    for (const f of live) {
+      f.polygons.forEach((p, poly) => [p.outerIds, ...(p.innerIds ?? [])].forEach((ids, ring) => {
+        if (ids?.includes(tagNode) && !rewritten.has(`${f.key}\u0000${poly}\u0000${ring}`)) used = true;
+      }));
+      if (!mine.has(f.key)) for (const w of f.ways ?? []) if (w.nodes.includes(tagNode)) used = true;
+    }
+    for (const t of session.lineEntities()) {
+      const wid = Number(t.key.split('/')[1]);
+      if (t.line?.ids.includes(tagNode) && !ownedWays.has(wid)) used = true;
+    }
+    if (used) return tr('Угол с тегами используется в другой геометрии — скругление невозможно.');
+  }
+
   // With glue on, straight edges can be updated in place in all loaded member ways.
   // An existing arc may span several member ways, so rebuild its rings as a single transaction.
-  const inserts: Insert[] = chain.length === 2
-    ? newIds.map((id, i) => ({ id, u: chain[0], v: chain[1], t: (i + 1) / (newIds.length + 1) })) : [];
-  if (inserts.length && !glue && sideShared(source, inserts[0])) inserts.length = 0;
-  if (!inserts.length && items.some(({ f }) => f.ways?.some((w) => {
-    const current = session.get(`way/${w.id}`);
-    const ids = current?.line?.ids ?? w.nodes;
-    return Object.keys(current?.tags ?? w.tags ?? {}).length && (touchesInterior(ids) ||
-      ids.some((id, i) => i > 0 && ((id === chain[0] && ids[i - 1] === chain[1]) || (id === chain[1] && ids[i - 1] === chain[0]))));
-  }))) return tr('Дуга затрагивает путь-член с собственными тегами.');
+  let inserts: Insert[];
+  if (fillet) {
+    inserts = [];
+    if (chain.length === 3) {
+      const addInsert = (id: number, u: number, v: number, t: number) => {
+        const ins: Insert = { id, u, v, t };
+        if (glue || !sideShared(source, ins)) inserts.push(ins);
+      };
+      const prevEdge = Math.hypot(edge.chain[0][0] - edge.chain[1][0], edge.chain[0][1] - edge.chain[1][1]);
+      const nextEdge = Math.hypot(edge.chain[1][0] - edge.chain[2][0], edge.chain[1][1] - edge.chain[2][1]);
+      if (prevEdge > 1e-9) addInsert(newIds[0], chain[0], chain[1],
+        Math.hypot(points[1][0] - edge.chain[0][0], points[1][1] - edge.chain[0][1]) / prevEdge);
+      if (nextEdge > 1e-9) addInsert(newIds[newIds.length - 1], chain[1], chain[2],
+        Math.hypot(points[points.length - 2][0] - edge.chain[1][0], points[points.length - 2][1] - edge.chain[1][1]) / nextEdge);
+    }
+    if (items.some(({ f }) => f.ways?.some((w) => {
+      const current = session.get(`way/${w.id}`);
+      const ids = current?.line?.ids ?? w.nodes;
+      return Object.keys(current?.tags ?? w.tags ?? {}).length && touchesInterior(ids);
+    }))) return tr('Угол затрагивает путь-член с собственными тегами.');
+  } else {
+    inserts = chain.length === 2
+      ? newIds.map((id, i) => ({ id, u: chain[0], v: chain[1], t: (i + 1) / (newIds.length + 1) })) : [];
+    if (inserts.length && !glue && sideShared(source, inserts[0])) inserts.length = 0;
+    if (!inserts.length && items.some(({ f }) => f.ways?.some((w) => {
+      const current = session.get(`way/${w.id}`);
+      const ids = current?.line?.ids ?? w.nodes;
+      return Object.keys(current?.tags ?? w.tags ?? {}).length && (touchesInterior(ids) ||
+        ids.some((id, i) => i > 0 && ((id === chain[0] && ids[i - 1] === chain[1]) || (id === chain[1] && ids[i - 1] === chain[0]))));
+    }))) return tr('Дуга затрагивает путь-член с собственными тегами.');
+  }
   const rewritten = items.find(({ f }) => f.key === edge.key)!.rewrites.find((r) => r.poly === edge.poly && r.ring === edge.ring)!;
   // A rewrite crossing the ring seam can rotate the stored ring.
   const i = (rewritten.ids.indexOf(newIds[0]) - (edge.circle ? 0 : 1) + rewritten.ids.length) % rewritten.ids.length;
-  return { items, inserts, fresh, edge: { ...edge, i, chain: points } };
+  return { items, inserts, fresh, newCount, edge: { ...edge, i, chain: points } };
 }
 
-function previewShapeArc(edge: ShapeArc, points?: Pt[], glue = shapeTool.glue): string | undefined {
-  const plan = points && shapeArcPlan(edge, points, glue);
+function previewShapeArcPlan(edge: ShapeArc, plan: ReturnType<typeof shapeArcPlan> | undefined): string | undefined {
   const patches = typeof plan === 'object' ? plan.items.filter(({ f }) => focus?.members.includes(f.key)) : [];
   const keep = new Set(patches.map(({ f }) => f.key));
   const models = shapePreviewed.filter((key) => !keep.has(key)).flatMap((key) => {
@@ -10865,15 +10950,32 @@ function previewShapeArc(edge: ShapeArc, points?: Pt[], glue = shapeTool.glue): 
   if (typeof plan === 'string') return plan;
 }
 
-function commitShapeArc(edge: ShapeArc, points: Pt[], glue = shapeTool.glue): ShapeArc | false {
-  const plan = shapeArcPlan(edge, points, glue);
+function previewShapeArc(edge: ShapeArc, points?: Pt[], glue = shapeTool.glue): string | undefined {
+  return previewShapeArcPlan(edge, points && shapeArcPlan(edge, points, glue));
+}
+
+function previewShapeFillet(edge: ShapeArc, points?: Pt[], options?: FilletOptions): string | undefined {
+  return previewShapeArcPlan(edge, points && shapeArcPlan(edge, points, shapeTool.glue, options ?? {}));
+}
+
+function commitShapePlan(edge: ShapeArc, plan: ReturnType<typeof shapeArcPlan>, message: string): ShapeArc | false {
   if (typeof plan === 'string') { setStatus(plan, true); return false; }
-  nextNewId -= plan.fresh.size;
+  nextNewId -= plan.newCount;
   const edits = topologyEdits(plan.items, plan.inserts, plan.fresh);
   if (typeof edits === 'string') { setStatus(edits, true); return false; }
   session.editMany(edits);
-  setStatus(edge.circle ? tr('Окружность применена. Отменить — Ctrl+Z.') : tr('Дуга применена. Отменить — Ctrl+Z.'));
+  setStatus(message);
   return plan.edge;
+}
+
+function commitShapeArc(edge: ShapeArc, points: Pt[], glue = shapeTool.glue): ShapeArc | false {
+  return commitShapePlan(edge, shapeArcPlan(edge, points, glue),
+    edge.circle ? tr('Окружность применена. Отменить — Ctrl+Z.') : tr('Дуга применена. Отменить — Ctrl+Z.'));
+}
+
+function commitShapeFillet(edge: ShapeArc, points: Pt[], options?: FilletOptions): ShapeArc | false {
+  return commitShapePlan(edge, shapeArcPlan(edge, points, shapeTool.glue, options ?? {}),
+    tr('Угол скруглён. Отменить — Ctrl+Z.'));
 }
 
 function startInnerRingMove(edge: ShapeArc, from: THREE.Vector3) {
@@ -15154,6 +15256,8 @@ wallBtn.addEventListener('click', () => (drawTool.active && drawTool.shape === '
 
 /** Стена — только на плане этажа; Точка в режиме объёмов ставит вход на фасад (уровень пола нулевого этажа). */
 function syncPlanTools() {
+  if (shownLevel && shapeTool.filleting) shapeTool.stop();
+  filletBtn.hidden = !focus || !!shownLevel;
   wallBtn.hidden = !focus;
   wallBtn.title = `${LINEAR_TITLES[linearKind()]} (F)`;
   pointBtn.hidden = !focus;

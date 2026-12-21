@@ -33,6 +33,18 @@ export function arcVertexCount(length: number, sagitta: number): number {
   return Math.min(MAX_ARC_VERTICES, Math.max(1, Math.ceil(2 * halfAngle / step) - 1));
 }
 
+/** Central angle of an arc in radians (0…2π) from its sagitta and chord length. */
+export function arcAngle(sagitta: number, length: number): number {
+  return length > 0 ? 4 * Math.atan2(Math.abs(sagitta), length / 2) : 0;
+}
+
+/** Signed sagitta for a central angle magnitude; sign chooses the side of the chord. */
+export function arcSagittaFromAngle(angle: number, length: number, sign = 1): number | undefined {
+  if (!(length > 0) || !Number.isFinite(angle) || angle < 0 || angle >= 2 * Math.PI) return undefined;
+  const sagitta = (sign < 0 ? -1 : 1) * (length / 2) * Math.tan(angle / 4);
+  return Number.isFinite(sagitta) ? sagitta || 0 : undefined;
+}
+
 /** Fit a circle through both endpoints, with its centre constrained to the perpendicular bisector. */
 export function detectArc(points: Point[]): number | undefined {
   if (points.length < 3 || points.length > MAX_ARC_VERTICES + 2) return;
@@ -101,10 +113,34 @@ export function arcRingsTouch(a: Point[], b: Point[]): boolean {
 }
 
 /** Find contiguous circular runs in a closed outline without requiring a vertex selection. */
-export function detectRingArcs(ring: Point[]): { start: number; chain: Point[]; sagitta: number }[] {
+export function detectRingArcs(ring: Point[]): { start: number; chain: Point[]; sagitta: number; fillet: boolean }[] {
   const size = ring.length;
   const max = Math.min(size - 1, MAX_ARC_VERTICES + 2);
-  const candidates: { start: number; chain: Point[]; sagitta: number }[] = [];
+  const candidates: { start: number; chain: Point[]; sagitta: number; tangent: boolean }[] = [];
+  /** Дуга касательна к соседним сторонам с обоих концов — так выглядит скруглённый угол. */
+  const tangentEnds = (start: number, chain: Point[], sagitta: number): boolean => {
+    if (Math.abs(sagitta) < 1e-9) return false;
+    const { length, x, y, mid } = arcFrame(chain[0], chain[chain.length - 1]);
+    const half = length / 2;
+    const radius = (half * half + sagitta * sagitta) / (2 * Math.abs(sagitta));
+    if (Math.abs(sagitta) > radius + 1e-9) return false;
+    const sign = sagitta > 0 ? -1 : 1;
+    const d = (radius - Math.abs(sagitta)) * sign;
+    const cx = mid[0] - y * d, cy = mid[1] + x * d;
+    const tolerance = Math.max(0.03, Math.min(0.12, radius * 0.005));
+    const fitLimit = Math.max(0.008, Math.min(0.05, length * 0.004, Math.abs(sagitta) * 0.08));
+    const tangent = (neighbor: Point, endpoint: Point) => {
+      const dx = endpoint[0] - neighbor[0], dy = endpoint[1] - neighbor[1];
+      const len = Math.hypot(dx, dy);
+      if (len < 1e-6) return false;
+      const distance = Math.abs((cx - neighbor[0]) * dy - (cy - neighbor[1]) * dx) / len;
+      // Сосед по стороне не лежит на окружности: иначе это продолжение той же дуги, а не прямой участок.
+      const offCircle = Math.abs(Math.hypot(neighbor[0] - cx, neighbor[1] - cy) - radius);
+      return Math.abs(distance - radius) <= tolerance && offCircle > fitLimit;
+    };
+    return tangent(ring[(start - 1 + size) % size], chain[0])
+      && tangent(ring[(start + chain.length) % size], chain[chain.length - 1]);
+  };
   const smoothTurn = ([ax, ay]: Point, [bx, by]: Point, [cx, cy]: Point) => {
     const ux = bx - ax, uy = by - ay, vx = cx - bx, vy = cy - by;
     return ux * vx + uy * vy >= Math.SQRT1_2 * Math.hypot(ux, uy) * Math.hypot(vx, vy);
@@ -114,6 +150,7 @@ export function detectRingArcs(ring: Point[]): { start: number; chain: Point[]; 
     if (!smoothTurn(chain[0], chain[1], chain[2]) || !smoothTurn(chain[1], chain[2], chain[3])) continue;
     let sagitta = detectArc(chain);
     if (sagitta === undefined) continue;
+    if (tangentEnds(start, chain, sagitta)) candidates.push({ start, chain: [...chain], sagitta, tangent: true });
     while (chain.length < max) {
       const nextPoint = ring[(start + chain.length) % size];
       if (!smoothTurn(chain[chain.length - 2], chain[chain.length - 1], nextPoint)) break;
@@ -121,14 +158,15 @@ export function detectRingArcs(ring: Point[]): { start: number; chain: Point[]; 
       const next = detectArc(chain);
       if (next === undefined) { chain.pop(); break; }
       sagitta = next;
+      if (tangentEnds(start, chain, sagitta)) candidates.push({ start, chain: [...chain], sagitta, tangent: true });
     }
-    candidates.push({ start, chain, sagitta });
+    candidates.push({ start, chain, sagitta, tangent: false });
   }
   const occupied = new Set<number>();
-  return candidates.sort((a, b) => b.chain.length - a.chain.length).filter(({ start, chain }) => {
+  return candidates.sort((a, b) => a.tangent !== b.tangent ? (a.tangent ? -1 : 1) : b.chain.length - a.chain.length).filter(({ start, chain }) => {
     const edges = chain.slice(1).map((_, i) => (start + i) % size);
     if (edges.some((i) => occupied.has(i))) return false;
     edges.forEach((i) => occupied.add(i));
     return true;
-  });
+  }).map(({ start, chain, sagitta, tangent }) => ({ start, chain, sagitta, fillet: tangent }));
 }

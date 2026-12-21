@@ -47,6 +47,24 @@ test('automatic count bounds sagitta error to two centimetres', () => {
   }
 });
 
+test('central angle and sagitta convert both ways and keep the side', () => {
+  const chord = 10;
+  for (const deg of [0, 15, 90, 180, 270, 350]) {
+    for (const sign of [1, -1]) {
+      const sagitta = arc.arcSagittaFromAngle(deg * Math.PI / 180, chord, sign);
+      assert.notEqual(sagitta, undefined);
+      if (deg === 0) assert.equal(sagitta, 0);
+      else assert.equal(Math.sign(sagitta), sign);
+      assert.ok(Math.abs(arc.arcAngle(sagitta, chord) * 180 / Math.PI - deg) < 1e-9);
+    }
+  }
+  // 90° on a 10 m chord is h·tan(22.5°).
+  assert.ok(Math.abs(arc.arcSagittaFromAngle(Math.PI / 2, chord, 1) - 5 * Math.tan(Math.PI / 8)) < 1e-12);
+  assert.equal(arc.arcSagittaFromAngle(Math.PI * 2, chord, 1), undefined);
+  assert.equal(arc.arcSagittaFromAngle(-Math.PI / 2, chord, 1), undefined);
+  assert.equal(arc.arcSagittaFromAngle(Math.PI / 2, 0, 1), undefined);
+});
+
 test('a shared chain can be replaced in either direction and across a ring seam', () => {
   assert.equal(arc.arcChainStart(new Set([4, 0, 1]), 5), 4);
   assert.equal(arc.arcChainStart(new Set([0, 1, 3]), 5), undefined);

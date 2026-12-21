@@ -1113,3 +1113,15 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .editor-debug button { width: auto; height: auto; padding: 4px 8px; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
 
 .room-ref-conflict { color: #b45309; margin: 2px 0 8px; }
+
+.shape-arc-overlay { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.shape-arc-handle {
+  position: absolute; transform: translate(-50%, -50%); pointer-events: auto; touch-action: none;
+  width: 23px; height: 23px; display: grid; place-items: center; padding: 0;
+  border: 0; background: transparent; color: #7c3aed; cursor: grab;
+}
+.shape-arc-handle:hover, .shape-arc-handle:focus-visible { color: #5b21b6; }
+.shape-arc-handle svg { width: 23px; height: 23px; fill: none; stroke-linecap: round; pointer-events: none; }
+.shape-arc-outline { stroke: #fff; stroke-width: 5.5; }
+.shape-arc-stroke { stroke: currentColor; stroke-width: 3; }
+.shape-arc-handle[hidden] { display: none; }

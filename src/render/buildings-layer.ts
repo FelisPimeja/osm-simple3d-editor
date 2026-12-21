@@ -7047,7 +7047,7 @@ export class BuildingsLayer implements CustomLayerInterface {
    * Заслонённые геометрией (в том числе стенами самого объекта) — полые и бледные. undefined — убрать.
    */
   setHandles(points: THREE.Vector3[] | undefined, active?: number | number[], roof?: { points: THREE.Vector3[]; active?: number },
-    eave?: { points: THREE.Vector3[]; active?: number }) {
+    eave?: { points: THREE.Vector3[]; active?: number }, arc?: THREE.Vector3[]) {
     const g = this.groups.get(FOCUS_GROUP);
     if (this.handles) {
       this.handles.parent?.remove(this.handles);
@@ -7089,6 +7089,10 @@ export class BuildingsLayer implements CustomLayerInterface {
         ...(roof?.active !== undefined ? [roof.points[roof.active]] : []),
         ...(eave?.active !== undefined ? [eave.points[eave.active]] : [])].filter(Boolean);
       if (hot.length) marks(hot, 9, 0xf97316, 1007);
+      if (arc) {
+        layer(arc, 5, 0x7c3aed, 1007, 0.55);
+        layer(arc, 2, 0xffffff, 1008, 0.75);
+      }
       g.scene.add(root);
       this.handles = root;
     }

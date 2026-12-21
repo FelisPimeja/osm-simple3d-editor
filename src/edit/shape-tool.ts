@@ -5,9 +5,25 @@ import { linkedNote, glueClick, glueSwitch, isGlueKey, loadGlue, saveGlue } from
 import { tr, trn } from '../i18n';
 import { MIN_ROOF_HEIGHT } from './push-height';
 import { LEVEL_HEIGHT } from '../osm/heights';
+import { arcChainStart, arcFrame, arcPolyline, arcVertexCount, detectArc, detectRingArcs, MAX_ARC_VERTICES } from './shape-arc';
 import { ToolOptions } from './tool-options';
 
 type Pt = [number, number];
+export type ShapeArc = ShapeVert & { chain: Pt[] };
+
+type ArcEdit = {
+  edge: ShapeArc;
+  sagitta: number;
+  count?: number;
+  grab?: number;
+  locked?: boolean;
+  semicircle?: boolean;
+  saved?: { sagitta: number; count: number };
+};
+const ARC_HANDLE_MIN_PX = 44;
+const ARC_HANDLE_OFFSET_PX = 16;
+const ARC_HANDLE_HOVER_PX = 50;
+
 
 /** Угол между движением курсора и направлением на экране, при котором движение «прилипает» к нему. */
 const AXIS_SNAP_DEG = 15;
@@ -113,10 +129,25 @@ export class ShapeTool {
   tagChanges?: (t: ShapeTarget, dz: number) => string;
   private lastPoint?: [number, number];
   private readonly vcb: HTMLDivElement;
+  private readonly options: ToolOptions;
+  private arcField?: HTMLLabelElement;
+  private arcApply?: HTMLSpanElement;
+  private activeArcHandle?: HTMLButtonElement;
+  private arcInput?: HTMLInputElement;
+  private arcFrameRequest?: number;
+  private arc?: ArcEdit;
+  private arcOverlay?: HTMLDivElement;
+  private arcPointer?: HTMLButtonElement;
+  private arcHover?: Pt;
+  private ringArcs = new Map<string, { signature: string; arcs: ReturnType<typeof detectRingArcs> }>();
+  private arcButtons: { button: HTMLButtonElement; outline: Pt[] }[] = [];
+  arcEnabled?: (key: string) => boolean;
+  previewArc?: (edge: ShapeArc, points?: Pt[]) => string | undefined;
+  commitArc?: (edge: ShapeArc, points: Pt[]) => ShapeArc | false;
 
   constructor(
     private readonly layer: BuildingsLayer,
-    container: HTMLElement,
+    private readonly container: HTMLElement,
     /** Выделенные части, вершины которых правим (члены здания). */
     private readonly selected: () => string[],
     /** Низ и верх стен объекта и высота крыши, м сцены. */
@@ -134,15 +165,36 @@ export class ShapeTool {
     this.vcb = document.createElement('div');
     this.vcb.className = 'vcb';
     this.vcb.hidden = true;
-    new ToolOptions(container, this.vcb); // общая плашка инструмента по центру внизу
+    this.options = new ToolOptions(container, this.vcb);
     for (const ev of ['mousedown', 'click', 'dblclick'] as const) this.vcb.addEventListener(ev, (e) => e.stopPropagation());
     this.vcb.addEventListener('click', (e) => {
       const g = glueClick(e);
       if (g !== undefined) this.setGlue(g);
     });
+    container.addEventListener?.('pointermove', (event) => {
+      if (this.state !== 'pick' || this.arc || !this.arcEnabled) return;
+      const bounds = this.container.getBoundingClientRect();
+      this.arcHover = [event.clientX - bounds.left, event.clientY - bounds.top];
+      this.updateArcVisibility();
+    });
+    container.addEventListener?.('pointerleave', () => {
+      this.arcHover = undefined;
+      this.updateArcVisibility();
+    });
   }
 
   get active() { return this.state !== 'off'; }
+  get editingArc() { return !!this.arc; }
+  get arcDraft() {
+    const arc = this.arc;
+    return !!arc && (!arc.saved || arc.saved.sagitta !== this.arcSagitta(arc) || arc.saved.count !== this.arcCount(arc));
+  }
+
+  cancelArc() {
+    if (!this.arc) return;
+    this.clearArc();
+    this.refresh();
+  }
 
   /** Последняя подсказка: повторно не выдаём — иначе она затёрла бы сообщение о только что применённой правке. */
   private hint?: string;
@@ -159,8 +211,10 @@ export class ShapeTool {
   }
 
   stop() {
+    this.clearArc();
     this.cancelDrag();
     this.state = 'off';
+    this.ringArcs.clear();
     this.hover = undefined;
     this.layer.setHandles(undefined);
     this.vcb.hidden = true;
@@ -176,24 +230,33 @@ export class ShapeTool {
       this.problem = this.preview(this.target, this.offset);
     }
     this.updateVcb();
+    if (this.arc) this.queueArcPreview();
   }
 
   /** Выделение или геометрия поменялись снаружи — перерисовать маркеры и подсказку. */
   refresh() {
+    if (this.arc) {
+      if (!this.selected().includes(this.arc.edge.key) || !this.arcEnabled?.(this.arc.edge.key)) this.clearArc();
+      else { this.redraw(); return; }
+    }
     if (this.state === 'drag') { if (this.lastPoint) this.move(this.lastPoint); return; }
     if (this.state !== 'pick') return;
     const keys = new Set(this.selected());
+    this.ringArcs.clear();
     for (const [k, v] of this.picked) if (!keys.has(v.key)) this.picked.delete(k);
     if (this.lastPoint) this.hover = this.hoverAt(this.lastPoint);
-    this.showHandles();
+    this.redraw();
     this.updateVcb();
-    this.say(this.selected().length
+    const keysSelected = this.selected();
+    this.say(keysSelected.some((key) => this.arcEnabled?.(key))
+      ? tr('Форма: потяните фиолетовую ручку для дуги. Shift+клик по соседним вершинам — выбрать цепочку. Esc — выйти.')
+      : keysSelected.length
       ? tr('Форма: кликните по вершине выделенной части (на любой высоте ребра стены), по стороне — новая вершина, по ручке крыши — её высота. Клик по другому объекту — выбрать его. Esc — выйти.')
       : tr('Форма: выберите часть здания кликом, затем кликните по её вершине. Esc — выйти.'));
   }
 
   /** Рамку можно тянуть: инструмент ждёт захвата, часть выделена. */
-  get canBox() { return this.state === 'pick' && this.selected().length > 0; }
+  get canBox() { return !this.arc && this.state === 'pick' && this.selected().length > 0; }
 
   /**
    * Shift+рамка (px экрана): вершины основания внутри — к выбранным. В плане этажа — у всех выделенных объектов,
@@ -217,7 +280,8 @@ export class ShapeTool {
     if (!key) return;
     if (key !== pickedKey) this.picked.clear();
     inside.filter((v) => v.key === key).forEach(add);
-    this.showHandles();
+    this.redraw();
+    this.updateVcb();
   }
 
   /** Отметка земли под точкой плана, м сцены (сцена наброска на карте с рельефом); нет — 0. */
@@ -240,6 +304,14 @@ export class ShapeTool {
 
   /** true — клик ушёл в инструмент; false — не по вершине (main выбирает объект под курсором). */
   click(point: [number, number], shift = false): boolean {
+    if (this.arc) {
+      if (!this.arc.locked || this.arcDraft) {
+        this.moveArc(point, shift);
+        this.applyArc();
+        return true;
+      }
+      this.cancelArc();
+    }
     if (this.state === 'drag') {
       if (this.merge && this.target) {
         const t = this.target;
@@ -268,12 +340,13 @@ export class ShapeTool {
       // Вне плана этажа выбор — в пределах одной части: вершина другой начинает выбор заново
       if (!this.multiObject?.() && v.target.key !== this.pickedKey) this.picked.clear();
       if (this.picked.has(k)) this.picked.delete(k); else this.picked.set(k, { key: v.target.key, poly: v.target.poly, ring: v.target.ring, i: v.target.i });
-      this.showHandles();
+      this.redraw();
+      this.updateVcb();
       return true;
     }
     const edge = eave || v || roof ? undefined : this.edgeAt(point);
     const hit = eave ?? v ?? roof ?? edge;
-    if (!hit) { this.picked.clear(); return false; }
+    if (!hit) { this.picked.clear(); this.updateVcb(); return false; }
     const t = hit.target;
     // Захват одной из выбранных — едут все выбранные; иначе выбор сбрасывается
     if (v && this.picked.size > 1 && this.picked.has(vertKey(t))) t.also = [...this.picked.values()].filter((p) => vertKey(p) !== vertKey(t));
@@ -333,6 +406,7 @@ export class ShapeTool {
     this.typed = '';
     this.problem = undefined;
     this.state = 'drag';
+    this.showArcButtons();
     // Оси, по которым ручка не ходит, — серые: у вершин основания — вертикаль, у верха стен и крыши — горизонтали
     this.layer.setMoveGuide({ from: hit.target.from, gizmoScale: 0.375, free: base !== undefined || t.width ? PLAN : VERTICAL });
     this.updateVcb();
@@ -349,6 +423,7 @@ export class ShapeTool {
 
   move(point: [number, number]) {
     this.lastPoint = point;
+    if (this.arc) { this.moveArc(point); return; }
     if (this.state === 'pick') {
       const h = this.hoverAt(point);
       if (h?.index !== this.hover?.index || h?.roof !== this.hover?.roof || h?.eave !== this.hover?.eave || h?.width !== this.hover?.width || !samePoint(h?.point, this.hover?.point)) { this.hover = h; this.showHandles(); }
@@ -399,6 +474,14 @@ export class ShapeTool {
   /** true — клавиша обработана инструментом. */
   key(e: KeyboardEvent): boolean {
     if (!this.active) return false;
+    if (this.arc) {
+      if (e.key === 'Shift') { this.setArcSemicircle(e.type !== 'keyup'); return true; }
+      if (e.type === 'keyup') return false;
+      if (e.key === 'Enter') { this.applyArc(); return true; }
+      if (isGlueKey(e)) { this.setGlue(!this.glue); return true; }
+      if (e.key === 'Escape') { this.cancelArc(); return true; }
+      return e.key === 'Delete' || e.key === 'Backspace';
+    }
     if (e.type === 'keyup') {
       if (e.key === 'Shift' && this.state === 'drag') { this.shiftLock = false; this.locked = undefined; this.refresh(); return true; }
       if (e.key === 'Alt' && this.state === 'drag' && this.target?.width) { this.target.oneSide = false; if (this.lastPoint) this.move(this.lastPoint); return true; }
@@ -406,7 +489,7 @@ export class ShapeTool {
     }
     if (e.key === 'Escape') {
       if (this.state === 'drag') { this.cancelDrag(); this.state = 'pick'; this.refresh(); }
-      else if (this.picked.size) { this.picked.clear(); this.showHandles(); }
+      else if (this.picked.size) { this.picked.clear(); this.redraw(); this.updateVcb(); }
       else this.stop();
       return true;
     }
@@ -493,7 +576,10 @@ export class ShapeTool {
 
   /** Перерисовать маркеры (камера повернулась — заслонённость поменялась). */
   redraw() {
-    if (this.active) this.showHandles();
+    if (!this.active) return;
+    this.showHandles();
+    this.showArcButtons();
+    if (this.arcDraft && this.arc) this.showArcMarkers(this.arcPoints(this.arc));
   }
 
   /**
@@ -659,6 +745,7 @@ export class ShapeTool {
   /** Вершины выделенной части — у основания (верх стен у здания с крышей проходит посреди граней), захваченная — на новом месте. */
   private showHandles() {
     const keys = this.selected();
+    if (this.arc) return;
     if (!keys.length) { this.layer.setHandles(undefined); return; }
     const pts: THREE.Vector3[] = [];
     const active: number[] = [];
@@ -844,11 +931,401 @@ export class ShapeTool {
     this.layer.setMoveGuide({ from: t.from, to, axis, locked: this.locked ? axis : undefined, axes, gizmoScale: 0.375, free: PLAN });
   }
 
+  private arcRing({ key, poly, ring }: ShapeVert): Pt[] | undefined {
+    const p = this.layer.focusPolygons(key)?.[poly];
+    return ring ? p?.inners[ring - 1] : p?.outer;
+  }
+
+  private selectedArc(): { edge: ShapeArc; sagitta: number } | undefined {
+    const first = this.picked.values().next().value;
+    if (!first || !this.arcEnabled?.(first.key)) return;
+    const ring = this.arcRing(first);
+    if (!ring || [...this.picked.values()].some((v) => v.key !== first.key || v.poly !== first.poly || v.ring !== first.ring || v.i >= ring.length)) return;
+    const indices = new Set([...this.picked.values()].map((v) => v.i));
+    const i = arcChainStart(indices, ring.length);
+    if (i === undefined) return;
+    const chain = Array.from({ length: indices.size }, (_, k) => ring[(i + k) % ring.length]);
+    const sagitta = detectArc(chain);
+    if (sagitta !== undefined) return { edge: { ...first, i, chain }, sagitta };
+  }
+
+  private arcPoint(key: string, [x, y]: Pt): THREE.Vector3 {
+    return new THREE.Vector3(x, y, (this.walls(key)?.min ?? 0) + (this.groundZ?.(x, y) ?? 0));
+  }
+
+  private updateArcVisibility() {
+    if (this.arcPointer) return;
+    const pointer = this.arcHover;
+    for (const { button, outline } of this.arcButtons) {
+      button.hidden = !pointer || !outline.some((p, i) => i > 0 && segDist(pointer, outline[i - 1], p).d <= ARC_HANDLE_HOVER_PX);
+    }
+  }
+
+  private showArcButtons() {
+    if (this.arcPointer) {
+      if (this.arc && this.arcPointer !== this.activeArcHandle) {
+        for (const { button } of this.arcButtons) button.hidden = button !== this.arcPointer;
+        this.arcPointer.style.opacity = '0';
+      }
+      return;
+    }
+    for (const { button } of this.arcButtons) button.remove();
+    this.arcButtons = [];
+    if (this.arc) { this.positionArcHandle(); return; }
+    if (this.state !== 'pick' || !this.arcEnabled) return;
+    const keys = this.selected().filter(this.arcEnabled);
+    if (!keys.length) return;
+    const canvas = this.container.getBoundingClientRect();
+    const add = (edge: ShapeArc, mid: Pt, outline: Pt[], sagitta = 0) => {
+      const [x, y] = [mid[0], mid[1] + ARC_HANDLE_OFFSET_PX];
+      if (x < 12 || y < 12 || x > canvas.width - 12 || y > canvas.height - 12) return;
+      const button = this.createArcHandle(edge, sagitta);
+      button.style.left = `${x}px`;
+      button.style.top = `${y}px`;
+      this.arcButtons.push({ button, outline });
+    };
+    const match = this.selectedArc();
+    if (match) {
+      const mid = this.arcHandleLocation(match.edge, match.sagitta);
+      const outline = match.edge.chain.map((p) => this.layer.focusProject(this.arcPoint(match.edge.key, p)));
+      if (mid && outline.every((p): p is Pt => !!p)) add(match.edge, mid, outline, match.sagitta);
+      this.updateArcVisibility();
+      return;
+    }
+    for (const key of keys) {
+      const polys = this.layer.focusPolygons(key) ?? [];
+      polys.forEach((p, poly) => [p.outer, ...p.inners].forEach((r, ring) => {
+        const projected = r.map((point) => this.layer.focusProject(this.arcPoint(key, point)));
+        const curved = new Set<number>();
+        const ringKey = `${key}:${poly}:${ring}`;
+        const signature = r.join(';');
+        let cached = this.ringArcs.get(ringKey);
+        if (!cached || cached.signature !== signature) {
+          cached = { signature, arcs: detectRingArcs(r) };
+          this.ringArcs.set(ringKey, cached);
+        }
+        for (const { start, chain, sagitta } of cached.arcs) {
+          const edge = { key, poly, ring, i: start, chain };
+          const mid = this.arcHandleLocation(edge, sagitta);
+          const outline = chain.map((_, i) => projected[(start + i) % r.length]);
+          if (!mid || !outline.every((p): p is Pt => !!p)) continue;
+          if (outline.reduce((sum, p, i) => i ? sum + Math.hypot(p[0] - outline[i - 1][0], p[1] - outline[i - 1][1]) : 0, 0) < ARC_HANDLE_MIN_PX) continue;
+          add(edge, mid, outline, sagitta);
+          chain.slice(1).forEach((_, i) => curved.add((start + i) % r.length));
+        }
+        r.forEach((a, i) => {
+          if (curved.has(i)) return;
+          const j = (i + 1) % r.length;
+          const b = r[j], from = projected[i], to = projected[j];
+          if (!from || !to || Math.hypot(to[0] - from[0], to[1] - from[1]) < ARC_HANDLE_MIN_PX) return;
+          const frame = arcFrame(a, b);
+          if (frame.length < 0.1) return;
+          const mid = this.layer.focusProject(this.arcPoint(key, frame.mid));
+          if (mid) add({ key, poly, ring, i, chain: [a, b] }, mid, [from, to]);
+        });
+      }));
+    }
+    this.updateArcVisibility();
+  }
+
+  private createArcHandle(edge?: ShapeArc, sagitta = 0): HTMLButtonElement {
+    if (!this.arcOverlay) {
+      this.arcOverlay = document.createElement('div');
+      this.arcOverlay.className = 'shape-arc-overlay';
+      this.container.appendChild(this.arcOverlay);
+    }
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'shape-arc-handle';
+    button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">
+      <path class="shape-arc-outline" d="M5 15 Q12 6 19 15"/>
+      <path class="shape-arc-stroke" d="M5 15 Q12 6 19 15"/>
+    </svg>`;
+    button.title = edge?.chain.length === 2 ? tr('Вытянуть дугу') : tr('Изменить изгиб дуги');
+    button.setAttribute('aria-label', button.title);
+
+    const position = (event: MouseEvent): Pt => {
+      const ref = this.container.getBoundingClientRect();
+      return [event.clientX - ref.left, event.clientY - ref.top];
+    };
+    const resume = (point: Pt) => {
+      if (!this.arc) return;
+      if (document.activeElement instanceof HTMLElement && this.options.bar.contains(document.activeElement)) {
+        document.activeElement.blur();
+      }
+      const offset = this.arcCursorOffset(this.arc.edge, point);
+      this.arc.grab = offset === undefined ? undefined : offset - this.arc.sagitta;
+      this.arc.locked = false;
+    };
+    let start: Pt | undefined;
+    let dragged = false;
+    button.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      event.stopPropagation();
+      start = position(event);
+      dragged = false;
+      this.arcPointer = button;
+      button.setPointerCapture(event.pointerId);
+    });
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    button.addEventListener('pointermove', (event) => {
+      if (!start) return;
+      const point = position(event);
+      if (!dragged) {
+        if (Math.hypot(point[0] - start[0], point[1] - start[1]) < MIN_DRAG_PX) return;
+        dragged = true;
+        if (edge) this.beginArc(edge, sagitta, start);
+        else resume(start);
+      }
+      this.moveArc(point, event.shiftKey);
+    });
+    const finishPointer = () => {
+      start = undefined;
+      if (this.arcPointer !== button) return;
+      this.arcPointer = undefined;
+      if (dragged) this.lockArc();
+      // Keep the pointer target through the click following pointerup.
+      setTimeout(() => this.showArcButtons(), 0);
+    };
+    button.addEventListener('pointerup', finishPointer);
+    button.addEventListener('pointercancel', finishPointer);
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      if (dragged) return;
+      const point = event.detail ? position(event) : undefined;
+      if (edge && !this.arc) this.beginArc(edge, sagitta, point);
+      else if (!edge && this.arc) {
+        if (!this.arc.locked || this.arcDraft) {
+          this.setArcSemicircle(event.shiftKey);
+          this.applyArc();
+          return;
+        }
+        if (point) resume(point);
+        else { this.arc.grab = undefined; this.arc.locked = false; }
+      }
+      this.setArcSemicircle(event.shiftKey);
+    });
+    this.arcOverlay.appendChild(button);
+    return button;
+  }
+
+  private arcHandleLocation({ chain, key }: ShapeArc, sagitta: number): Pt | undefined {
+    const frame = arcFrame(chain[0], chain[chain.length - 1]);
+    return this.layer.focusProject(this.arcPoint(key, [frame.mid[0] - frame.y * sagitta, frame.mid[1] + frame.x * sagitta]));
+  }
+
+  private positionArcHandle() {
+    const arc = this.arc;
+    if (!arc) return;
+    const p = this.arcHandleLocation(arc.edge, this.arcSagitta(arc));
+    if (!p) {
+      if (this.activeArcHandle) this.activeArcHandle.hidden = true;
+      return;
+    }
+    const button = this.activeArcHandle ??= this.createArcHandle();
+    button.hidden = false;
+    button.style.left = `${p[0]}px`;
+    button.style.top = `${p[1] + ARC_HANDLE_OFFSET_PX}px`;
+  }
+
+  private arcCursorOffset(edge: ShapeArc, point: Pt): number | undefined {
+    const frame = arcFrame(edge.chain[0], edge.chain[edge.chain.length - 1]);
+    const mid = this.arcPoint(edge.key, frame.mid);
+    const ray = this.layer.focusRay(point);
+    const hit = ray?.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -mid.z), new THREE.Vector3());
+    if (hit) return -(hit.x - mid.x) * frame.y + (hit.y - mid.y) * frame.x;
+  }
+
+  private beginArc(edge: ShapeArc, sagitta: number, point?: Pt) {
+    const offset = point && this.arcCursorOffset(edge, point);
+    this.arc = { edge, sagitta, count: edge.chain.length > 2 ? edge.chain.length - 2 : undefined,
+      grab: offset === undefined ? undefined : offset - sagitta, locked: !point };
+    this.snap = undefined;
+    this.showArcButtons();
+    if (!this.arcField) this.createArcField();
+    this.arcField!.hidden = false;
+    this.arcApply!.hidden = false;
+    this.arcInput!.defaultValue = this.arcInput!.value = String(this.arcCount(this.arc));
+    this.options.sync();
+    this.updateVcb();
+    this.queueArcPreview();
+  }
+
+  private createArcField() {
+    const label = this.arcField = this.options.add(document.createElement('label'));
+    label.classList.add('tool-field');
+    label.textContent = tr('Промежуточные вершины');
+    const input = this.arcInput = document.createElement('input');
+    input.type = 'number';
+    input.required = true;
+    input.min = '1';
+    input.max = String(MAX_ARC_VERTICES);
+    input.step = '1';
+    label.appendChild(input);
+    input.addEventListener('focus', () => this.lockArc());
+    input.addEventListener('input', () => {
+      if (!this.arc || !input.validity.valid) return;
+      this.arc.count = input.valueAsNumber;
+      this.queueArcPreview();
+    });
+    input.addEventListener('change', () => {
+      if (this.arc?.saved && input.validity.valid) this.applyArc();
+    });
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); this.applyArc(); }
+      if (event.key === 'Escape') { event.preventDefault(); this.cancelArc(); }
+    });
+    const action = this.arcApply = this.options.add(document.createElement('span'));
+    action.classList.add('vcb-units');
+    const apply = document.createElement('button');
+    apply.type = 'button';
+    apply.textContent = tr('Применить');
+    apply.addEventListener('click', () => this.applyArc());
+    action.appendChild(apply);
+  }
+
+  private moveArc(point: Pt, semicircle?: boolean) {
+    const arc = this.arc;
+    if (!arc || arc.locked || this.options.bar.contains(document.activeElement)) return;
+    const offset = this.arcCursorOffset(arc.edge, point);
+    if (offset === undefined) return;
+    arc.grab ??= offset - arc.sagitta;
+    arc.sagitta = offset - arc.grab;
+    if (semicircle !== undefined) arc.semicircle = semicircle;
+    this.queueArcPreview();
+  }
+
+  private setArcSemicircle(on: boolean) {
+    if (!this.arc || !!this.arc.semicircle === on) return;
+    this.arc.semicircle = on;
+    this.queueArcPreview();
+  }
+
+  private lockArc() {
+    if (!this.arc) return;
+    this.arc.sagitta = this.arcSagitta(this.arc);
+    this.arc.semicircle = false;
+    this.arc.locked = true;
+  }
+
+  private arcChordLength(arc: ArcEdit): number {
+    const { chain } = arc.edge;
+    return arcFrame(chain[0], chain[chain.length - 1]).length;
+  }
+
+  private arcSagitta(arc: ArcEdit): number {
+    if (!arc.semicircle) return arc.sagitta;
+    return (arc.sagitta < 0 ? -1 : 1) * this.arcChordLength(arc) / 2;
+  }
+
+  private arcCount(arc: ArcEdit): number {
+    return arc.count ?? arcVertexCount(this.arcChordLength(arc), this.arcSagitta(arc));
+  }
+
+  private arcPoints(arc: ArcEdit): Pt[] {
+    const { chain } = arc.edge;
+    return arcPolyline(chain[0], chain[chain.length - 1], this.arcSagitta(arc), this.arcCount(arc));
+  }
+
+  private queueArcPreview() {
+    if (this.arcFrameRequest !== undefined) return;
+    this.arcFrameRequest = requestAnimationFrame(() => {
+      this.arcFrameRequest = undefined;
+      const arc = this.arc;
+      if (!arc) return;
+      if (!this.arcDraft) {
+        this.previewArc?.(arc.edge);
+        this.clearArcMarkers();
+        this.positionArcHandle();
+        return;
+      }
+      const points = this.arcPoints(arc);
+      const error = this.previewArc?.(arc.edge, points);
+      this.showArcMarkers(points);
+      if (this.arcInput && arc.count === undefined && document.activeElement !== this.arcInput) {
+        this.arcInput.defaultValue = this.arcInput.value = String(this.arcCount(arc));
+      }
+      if (error) this.say(error, true);
+      else this.say(tr('Дуга: Shift — полукруг, клик или Enter — сохранить, Esc — выйти.'));
+    });
+  }
+
+  private showArcMarkers(outline: Pt[]) {
+    const arc = this.arc;
+    if (!arc) return;
+    const points = outline.map((p) => this.arcPoint(arc.edge.key, p));
+    this.positionArcHandle();
+    this.layer.setDrawPreview(points, false, true);
+    this.layer.setHandles([points[0], points[points.length - 1]], undefined, undefined, undefined,
+      points.slice(1, -1));
+  }
+
+  private applyArc() {
+    const arc = this.arc;
+    if (!arc || !this.arcInput?.reportValidity()) return;
+    this.lockArc();
+    if (!this.arcDraft) {
+      this.queueArcPreview();
+      return;
+    }
+    const edge = this.commitArc?.(arc.edge, this.arcPoints(arc));
+    if (!edge || this.arc !== arc) return;
+    const count = edge.chain.length - 2;
+    arc.edge = edge;
+    arc.saved = { sagitta: arc.sagitta, count };
+    arc.count = count;
+    this.arcInput.defaultValue = this.arcInput.value = String(count);
+    this.picked.clear();
+    this.previewArc?.(edge);
+    this.clearArcMarkers();
+    this.positionArcHandle();
+  }
+
+  private clearArcMarkers() {
+    this.layer.setDrawPreview(undefined);
+    this.layer.setHandles(undefined);
+  }
+
+  private clearArc() {
+    this.arcOverlay?.replaceChildren();
+    this.arcButtons = [];
+    this.activeArcHandle = undefined;
+    if (!this.arc) return;
+    const { edge } = this.arc;
+    this.arc = undefined;
+    this.arcPointer = undefined;
+    if (this.arcFrameRequest !== undefined) cancelAnimationFrame(this.arcFrameRequest);
+    this.arcFrameRequest = undefined;
+    if (this.arcField) this.arcField.hidden = true;
+    if (this.arcApply) this.arcApply.hidden = true;
+    this.options.sync();
+    this.previewArc?.(edge);
+    this.clearArcMarkers();
+  }
+
   private updateVcb() {
     if (!this.active) { this.vcb.hidden = true; return; }
     this.vcb.hidden = false;
     const glue = glueSwitch(this.glue, tr('Общие с соседями узлы: «с соседями» — соседи тянутся следом, «отдельно» — часть отделяется от них (D)'));
-    if (this.state !== 'drag') { this.vcb.innerHTML = `<span class="vcb-label">${tr('Вершина')}</span>${glue}`; return; }
+    if (this.arc) { this.vcb.innerHTML = glue; return; }
+    if (this.state !== 'drag') {
+      this.vcb.innerHTML = `<span class="vcb-label">${tr('Вершина')}</span>${glue}`;
+      const match = this.selectedArc();
+      if (match) {
+        const control = document.createElement('span');
+        control.className = 'vcb-units';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = tr('Редактировать как дугу');
+        button.addEventListener('click', () => this.beginArc(match.edge, match.sagitta));
+        control.appendChild(button);
+        this.vcb.appendChild(control);
+      }
+      return;
+    }
     if (this.target?.width) {
       const h = this.widthHandles?.(this.target.key);
       const value = this.typed || (h ? showLength(this.widthAfter(this.target, h)) : '');

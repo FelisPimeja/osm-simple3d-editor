@@ -110,6 +110,7 @@ import { OffsetTool, type OffsetTarget } from './edit/offset-tool';
 import { setToolCursor, type ToolCursor } from './view/cursors';
 import { ShapeTool, type ShapeArc, type ShapeTarget } from './edit/shape-tool';
 import { arcRingsTouch, replaceArcChain } from './edit/shape-arc';
+import { sameCyclicRing } from './edit/shape-circle';
 import { PAINT_TAGS, PaintTool, type PaintFace, type PaintSample } from './edit/paint-tool';
 import { Eyedropper, glPixels, pickFieldHint } from './edit/eyedropper';
 import { openColourPopover } from './edit/colour-popover';
@@ -1269,6 +1270,7 @@ function withEntranceEdits(f: Feature3D): Feature3D {
   return result;
 }
 overpass.setExtras(createdShapes);
+overpass.renderGroupOf = groupOf;
 setNodeExists((id) => !!session.get(`node/${id}`));
 let selectedKey: string | undefined;
 /** Все выделенные объекты (Shift+клик добавляет); selectedKey — последний из них. */
@@ -5593,6 +5595,7 @@ shapeTool.noInsert = key => !!buildingIndoorFor(key)?.escalator;
 shapeTool.arcEnabled = key => !!focus && !shownLevel && focus.members.includes(key) && !buildingIndoorFor(key);
 shapeTool.commitArc = commitShapeArc;
 shapeTool.previewArc = previewShapeArc;
+shapeTool.moveInnerRing = startInnerRingMove;
 // Ширина марша с полигоном пары: ручки на серединах боковых сторон (на полу этажа)
 shapeTool.widthHandles = (key) => {
   // Арка: ручки ширины проёма — на середине самого длинного отрезка оси, на земле
@@ -10725,7 +10728,7 @@ function shapeGlued(rings: ShapeRings): boolean {
   return rings.some((r) => r.ks.some((k) => entrances.has(r.ids[k])));
 }
 
-function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
+function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean) {
   const source = shapeRing({ ...edge, from: new THREE.Vector3() });
   if (!source) return tr('В кеше нет id узлов или путей этого объекта — нажмите «Обновить данные» в настройках.');
   const chain = edge.chain.map((p, i) => {
@@ -10733,14 +10736,17 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
     const at = overpassLayer.focusToLocal(source.ring[k]);
     return at && Math.hypot(at[0] - p[0], at[1] - p[1]) < 0.001 ? source.ids[k] : undefined;
   });
-  if (!chain.every((id): id is number => id !== undefined) || new Set(chain).size !== chain.length) {
+  if (!chain.every((id): id is number => id !== undefined) || new Set(chain).size !== chain.length ||
+    (edge.circle && chain.length !== source.ids.length)) {
     return tr('Контур изменился. Выберите ребро заново.');
   }
-  if (points.slice(1).some((p, i) => Math.hypot(p[0] - points[i][0], p[1] - points[i][1]) < 0.02)) {
-    return tr('Вершины дуги слишком близко. Уменьшите их количество.');
+  const segments = edge.circle ? [...points, points[0]] : points;
+  if (segments.slice(1).some((p, i) => Math.hypot(p[0] - segments[i][0], p[1] - segments[i][1]) < 0.02)) {
+    return edge.circle ? tr('Вершины окружности слишком близко. Уменьшите их количество или увеличьте радиус.')
+      : tr('Вершины дуги слишком близко. Уменьшите их количество.');
   }
   const live = liveFeatures();
-  const interior = new Set(chain.slice(1, -1));
+  const interior = new Set(edge.circle ? chain : chain.slice(1, -1));
   const openingTags = new Map<number, Record<string, string>>();
   if (interior.size) for (const f of live) {
     for (const opening of [...f.entrances ?? [], ...f.windows ?? []]) {
@@ -10749,11 +10755,11 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
   }
   if ([...interior].some((id) => Object.keys(session.get(`node/${id}`)?.tags
     ?? sessionNodeTags.get(id) ?? dataEntrances.get(id) ?? openingTags.get(id) ?? {}).length)) {
-    return tr('В цепочке есть промежуточный узел с тегами.');
+    return edge.circle ? tr('На окружности есть узел с тегами.') : tr('В цепочке есть промежуточный узел с тегами.');
   }
 
   const fresh = new Map<number, LonLat>();
-  const newIds = points.slice(1, -1).map(([x, y], i) => {
+  const newIds = (edge.circle ? points : points.slice(1, -1)).map(([x, y], i) => {
     const id = nextNewId - i;
     fresh.set(id, overpassLayer.focusToLngLat(x, y)!);
     return id;
@@ -10761,7 +10767,10 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
   const forward = { chain, ids: newIds };
   const backward = { chain: [...chain].reverse(), ids: [...newIds].reverse() };
   const touchesInterior = (ids: number[]) => ids.some((id) => interior.has(id));
-  const candidates = shapeTool.glue ? [source.f, ...live.filter((f) => f.key !== source.f.key)] : [source.f];
+  const ringBoundary = () => edge.circle && edge.ring
+    ? tr('Кольцо должно оставаться внутри внешнего контура и не пересекать другие кольца.')
+    : tr('Дуга пересекает границу внутреннего кольца.');
+  const candidates = glue ? [source.f, ...live.filter((f) => f.key !== source.f.key)] : [source.f];
   const items: { f: Feature3D; rewrites: RingRewrite[] }[] = [];
   for (const f of candidates) {
     const rewrites: RingRewrite[] = [];
@@ -10771,10 +10780,12 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
       for (const [ring, ids] of rings.entries()) {
         if (!ids || ids.length !== coords[ring].length) continue;
         const own = f.key === edge.key && poly === edge.poly && ring === edge.ring;
-        if (!own && !shapeTool.glue) continue;
-        const updated = replaceArcChain(ids, forward.chain, forward.ids) ?? replaceArcChain(ids, backward.chain, backward.ids);
+        if (!own && !glue) continue;
+        const updated = edge.circle
+          ? sameCyclicRing(ids, forward.chain) ? forward.ids : sameCyclicRing(ids, backward.chain) ? backward.ids : undefined
+          : replaceArcChain(ids, forward.chain, forward.ids) ?? replaceArcChain(ids, backward.chain, backward.ids);
         if (!updated) {
-          if (touchesInterior(ids)) return tr('Промежуточный узел дуги используется в другом контуре.');
+          if (touchesInterior(ids)) return edge.circle ? tr('Часть окружности используется в другом контуре.') : tr('Промежуточный узел дуги используется в другом контуре.');
           continue;
         }
         const original = new Map(ids.map((id, i) => [id, coords[ring][i]]));
@@ -10793,12 +10804,12 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
       for (let hole = 1; hole < local.length; hole++) {
         if (r.ring && r.ring !== hole) continue;
         if (!pointInRing(local[hole][0], local[0]) || arcRingsTouch(local[0], local[hole])) {
-          return tr('Дуга пересекает границу внутреннего кольца.');
+          return ringBoundary();
         }
         for (let other = 1; r.ring && other < local.length; other++) {
           if (hole !== other && (arcRingsTouch(local[hole], local[other]) ||
             pointInRing(local[hole][0], local[other]) || pointInRing(local[other][0], local[hole]))) {
-            return tr('Дуга пересекает границу внутреннего кольца.');
+            return ringBoundary();
           }
         }
       }
@@ -10813,7 +10824,7 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
   // An existing arc may span several member ways, so rebuild its rings as a single transaction.
   const inserts: Insert[] = chain.length === 2
     ? newIds.map((id, i) => ({ id, u: chain[0], v: chain[1], t: (i + 1) / (newIds.length + 1) })) : [];
-  if (inserts.length && !shapeTool.glue && sideShared(source, inserts[0])) inserts.length = 0;
+  if (inserts.length && !glue && sideShared(source, inserts[0])) inserts.length = 0;
   if (!inserts.length && items.some(({ f }) => f.ways?.some((w) => {
     const current = session.get(`way/${w.id}`);
     const ids = current?.line?.ids ?? w.nodes;
@@ -10822,12 +10833,12 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[]) {
   }))) return tr('Дуга затрагивает путь-член с собственными тегами.');
   const rewritten = items.find(({ f }) => f.key === edge.key)!.rewrites.find((r) => r.poly === edge.poly && r.ring === edge.ring)!;
   // A rewrite crossing the ring seam can rotate the stored ring.
-  const i = (rewritten.ids.indexOf(newIds[0]) - 1 + rewritten.ids.length) % rewritten.ids.length;
+  const i = (rewritten.ids.indexOf(newIds[0]) - (edge.circle ? 0 : 1) + rewritten.ids.length) % rewritten.ids.length;
   return { items, inserts, fresh, edge: { ...edge, i, chain: points } };
 }
 
-function previewShapeArc(edge: ShapeArc, points?: Pt[]): string | undefined {
-  const plan = points && shapeArcPlan(edge, points);
+function previewShapeArc(edge: ShapeArc, points?: Pt[], glue = shapeTool.glue): string | undefined {
+  const plan = points && shapeArcPlan(edge, points, glue);
   const patches = typeof plan === 'object' ? plan.items.filter(({ f }) => focus?.members.includes(f.key)) : [];
   const keep = new Set(patches.map(({ f }) => f.key));
   const models = shapePreviewed.filter((key) => !keep.has(key)).flatMap((key) => {
@@ -10854,15 +10865,36 @@ function previewShapeArc(edge: ShapeArc, points?: Pt[]): string | undefined {
   if (typeof plan === 'string') return plan;
 }
 
-function commitShapeArc(edge: ShapeArc, points: Pt[]): ShapeArc | false {
-  const plan = shapeArcPlan(edge, points);
+function commitShapeArc(edge: ShapeArc, points: Pt[], glue = shapeTool.glue): ShapeArc | false {
+  const plan = shapeArcPlan(edge, points, glue);
   if (typeof plan === 'string') { setStatus(plan, true); return false; }
   nextNewId -= plan.fresh.size;
   const edits = topologyEdits(plan.items, plan.inserts, plan.fresh);
   if (typeof edits === 'string') { setStatus(edits, true); return false; }
   session.editMany(edits);
-  setStatus(tr('Дуга применена. Отменить — Ctrl+Z.'));
+  setStatus(edge.circle ? tr('Окружность применена. Отменить — Ctrl+Z.') : tr('Дуга применена. Отменить — Ctrl+Z.'));
   return plan.edge;
+}
+
+function startInnerRingMove(edge: ShapeArc, from: THREE.Vector3) {
+  if (!edge.circle || !edge.ring || !focus) return;
+  moveSelectedByClick = false;
+  shapeTool.stop();
+  const translated = (offset: THREE.Vector3): Pt[] => edge.chain.map(([x, y]) => [x + offset.x, y + offset.y]);
+  const highlight = (points?: Pt[]) => overpassLayer.setShapeHighlight(points?.map(([x, y]) => new THREE.Vector3(x, y, from.z)), true);
+  moveTool.drag([edge.key], from,
+    tr('Перемещение кольца: стрелки или Shift — зафиксировать ось, клик — применить, число + Enter — расстояние, Esc — отменить.'),
+    () => { if (focus?.members.includes(edge.key)) shapeTool.start(); },
+    () => {}, true, {
+      preview(offset, glue) {
+        const points = offset && translated(offset);
+        previewShapeArc(edge, points, glue);
+        highlight(points);
+        return shapePreviewed.filter((key) => key !== edge.key).length;
+      },
+      commit(offset, glue) { return !!commitShapeArc(edge, translated(offset), glue); },
+    });
+  highlight(edge.chain);
 }
 
 function commitShape(t: ShapeTarget, offset: THREE.Vector3): boolean {
@@ -21025,16 +21057,22 @@ function onSessionChange(keys: string[]) {
   }
   // Правка контура или отношения меняет унаследованное частями — перерисовать и их
   const affected = new Set(keys);
+  let groupGeometry = false;
   for (const k of keys) {
     const g = editGroups.get(k) ?? groupOf(k);
-    const outline = g?.members.find((_, i) => g.roles[i] === 'outline');
-    if (g && (g.key === k || outline === k)) for (const m of g.members) affected.add(m);
+    if (!g) continue;
+    const outline = g.members.find((_, i) => g.roles[i] === 'outline');
+    // A changed part can make the old building outline visible or redundant.
+    if (outline) affected.add(outline);
+    groupGeometry = true;
+    if (g.key === k || outline === k) for (const m of g.members) affected.add(m);
   }
   // Теги входа (тип, ширина, высота) — у здания, в контуре или на стене которого его узел
   const nodeIds = new Set(keys.filter((k) => k.startsWith('node/')).map((k) => Number(k.slice(5))));
   if (nodeIds.size && !focus) for (const k of overpassLayer.featuresWithNodes(nodeIds)) affected.add(k);
   // В режиме здания тайлы карты не видны — пересоберём их разом при выходе
-  if (focus) { tilesStale = true; for (const k of affected) staleKeys.add(k); } else overpass.refreshFeatures([...affected]);
+  if (focus) { tilesStale = true; for (const k of affected) staleKeys.add(k); }
+  else if (!groupGeometry) overpass.refreshFeatures([...affected]);
   // Сцену режима здания обновляем напрямую: refreshFeatures доходит до неё только через тайлы, где объект
   // нарисован, а части здания могут лежать в тайле, который сейчас не показан (тогда правка «не применялась»)
   if (focus && !keys.includes(focus.key)) {
@@ -21056,7 +21094,7 @@ function onSessionChange(keys: string[]) {
   // Удаление и его отмена — тоже: объект пропадает из тайла или возвращается
   const deletedFlip = keys.some((k) => session.isDeleted(k) !== deletedKeys.has(k));
   for (const k of keys) if (session.isDeleted(k)) deletedKeys.add(k); else deletedKeys.delete(k);
-  if (keys.some((k) => k.startsWith('way/-')) || deletedFlip) {
+  if (groupGeometry || keys.some((k) => k.startsWith('way/-')) || deletedFlip) {
     if (!focus) overpass.rerenderFeatures(affected);
   }
   // Состав здания в режиме одного здания поменялся (исключение, undo/redo) — пересобрать сцену
@@ -21736,6 +21774,7 @@ editsHistory.addEventListener('click', (e) => {
   const redo = !!t.closest('[data-redo]');
   if (!redo && !t.closest('[data-undo]')) return;
   shapeTool.cancelArc();
+  if (moveTool.movingSubGeometry) moveTool.stop();
   if (josmPlugin() && !session.hasDataHistory()) return void josmUndo(redo).catch((err) => setStatus((err as Error).message, true));
   if (redo) return void selectAfterHistory(session.redo() ?? selectedKey);
   selectAfterHistory(session.undo() ?? selectedKey);
@@ -22439,6 +22478,7 @@ document.addEventListener('keydown', (e) => {
   if (field && field.type !== 'color' && field.value !== field.defaultValue) return;
   e.preventDefault();
   shapeTool.cancelArc();
+  if (moveTool.movingSubGeometry) moveTool.stop();
   // Правки уже в JOSM (история редактора после передачи пуста) — отмена и повтор там
   if (josmPlugin() && !session.hasDataHistory()) return void josmUndo(e.shiftKey).catch((err) => setStatus((err as Error).message, true));
   const key = e.shiftKey ? session.redo() : session.undo();

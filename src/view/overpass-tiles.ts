@@ -389,6 +389,9 @@ export class OverpassTiles {
   private extras: () => Feature3D[] = () => [];
   setExtras(fn: () => Feature3D[]) { this.extras = fn; }
 
+  /** Membership used by rendering, including unsaved edits over the loaded OSM relations. */
+  renderGroupOf: (key: string) => BuildingGroup | undefined = (key) => this.groupOf(key);
+
   /** Какие объекты рисовать (фильтр по дате OHM); смена — перерисовка показанных тайлов. */
   private visible: (f: { tags: Record<string, string> }) => boolean = () => true;
   visibilityRevision = 0;
@@ -1158,7 +1161,7 @@ export class OverpassTiles {
       const e = this.cache.get(n);
       if (e?.state === 'ready') for (const f of e.features) if (!union.has(f.key)) { const o = this.overlay(f); if (o.polygons.length && this.visible(o)) union.set(f.key, o); }
     }
-    const groups = [...new Set([...union.values()].map((f) => this.groupOf(f.key)).filter((g): g is BuildingGroup => !!g))];
+    const groups = [...new Set([...union.values()].map((f) => this.renderGroupOf(f.key)).filter((g): g is BuildingGroup => !!g))];
     const facade = new Map<string, { height: number; area: number }>();
     const setFacade = (parts: Feature3D[], area: number) => {
       const height = parts.reduce((max, part) => Math.max(max, facadeWallHeight(part)), 0);
@@ -1203,7 +1206,7 @@ export class OverpassTiles {
    */
   private bareOutline(f: Feature3D): boolean {
     if (!isBareOutlineTags(f.tags)) return false;
-    const g = this.groups.get(this.memberGroup.get(f.key) ?? '');
+    const g = this.renderGroupOf(f.key);
     return !!g && g.roles[g.members.indexOf(f.key)] === 'outline';
   }
 

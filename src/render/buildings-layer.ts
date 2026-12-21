@@ -6881,6 +6881,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   }
 
   private drawPreview?: THREE.Group;
+  private shapeHighlight?: Line2;
   /** Сцена накладок инструментов (метры сцены режима здания): рисуется после всего, в том числе подложек. */
   private readonly toolOverlay = new THREE.Scene();
   private readonly toolCamera = new THREE.Camera();
@@ -7099,15 +7100,39 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
+  setShapeHighlight(points?: THREE.Vector3[], closed = false) {
+    if (!this.shapeHighlight && !points?.length) return;
+    if (this.shapeHighlight) {
+      this.toolOverlay.remove(this.shapeHighlight);
+      this.shapeHighlight.geometry.dispose();
+      this.shapeHighlight.material.dispose();
+      this.shapeHighlight = undefined;
+    }
+    if (points && points.length >= 2 && this.map) {
+      const canvas = this.map.getCanvas();
+      const dpr = canvas.width / Math.max(1, canvas.clientWidth);
+      const geometry = new LineGeometry();
+      geometry.setPositions((closed ? [...points, points[0]] : points).flatMap(({ x, y, z }) => [x, y, z]));
+      const material = new LineMaterial({ color: 0x7c3aed, linewidth: 3 * dpr, depthTest: false, depthWrite: false, transparent: true });
+      material.resolution.set(canvas.width, canvas.height);
+      const line = new Line2(geometry, material);
+      line.renderOrder = 1004;
+      line.frustumCulled = false;
+      this.toolOverlay.add(line);
+      this.shapeHighlight = line;
+    }
+    this.map?.triggerRepaint();
+  }
+
   /**
    * Набросок контура; open — просто ломаная (без замыкания и заливки: стороны угла поворота). gain — участки, которые
    * добавятся (метры сцены, кольца: внешнее и дыры), — ярче заливки.
    */
-  setDrawPreview(points: THREE.Vector3[] | undefined, closed = false, open = false, gain: [number, number][][][] = [], wall = false) {
+  setDrawPreview(points: THREE.Vector3[] | undefined, closed = false, open = false, gain: [number, number][][][] = [], wall = false, vertices = false) {
     const g = this.groups.get(FOCUS_GROUP);
     if (this.drawPreview) {
       this.drawPreview.parent?.remove(this.drawPreview);
-      this.drawPreview.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.Line) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
+      this.drawPreview.traverse((o) => { if (o instanceof THREE.Mesh || o instanceof THREE.Line || o instanceof THREE.Points) { o.geometry.dispose(); (o.material as THREE.Material).dispose(); } });
       this.drawPreview = undefined;
     }
     if (wall && points && points.length >= 3 && g && this.map) {
@@ -7136,6 +7161,14 @@ export class BuildingsLayer implements CustomLayerInterface {
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points), new THREE.LineBasicMaterial({ color: 0x1d4ed8, ...overlay }));
       line.renderOrder = 1003;
       root.add(line);
+      if (vertices && this.map) {
+        const canvas = this.map.getCanvas();
+        const dpr = canvas.width / Math.max(1, canvas.clientWidth);
+        const marks = new THREE.Points(new THREE.BufferGeometry().setFromPoints(points),
+          new THREE.PointsMaterial({ ...overlay, color: 0x7c3aed, opacity: 0.6, size: 5 * dpr, sizeAttenuation: false }));
+        marks.renderOrder = 1004;
+        root.add(marks);
+      }
       if (points.length >= 3 && !open) {
         const close = new THREE.Line(new THREE.BufferGeometry().setFromPoints([points[points.length - 1], points[0]]),
           closed ? new THREE.LineBasicMaterial({ color: 0x1d4ed8, ...overlay })

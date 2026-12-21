@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import type { BuildingsLayer, SnapEdge, SnapHit, SnapKind } from '../render/buildings-layer';
 import { tracePath } from './trace';
 import { tr } from '../i18n';
+import { circleRing, MIN_CIRCLE_VERTICES, MAX_CIRCLE_VERTICES } from './shape-circle';
 
 type Pt = [number, number];
 
@@ -40,8 +41,6 @@ const CLOSE_PX = 10;
 /** Минимальная площадь контура, м². */
 /** Порог вырожденного контура, м² (точки на одной линии); колонну в 0,1 м² нарисовать можно. */
 const MIN_AREA = 1e-3;
-/** Круг при показе — гладкий (столько сторон), в данных — по допуску хорды. */
-const CIRCLE_PREVIEW = 72;
 /** Наибольшее отклонение сторон круга от окружности, м. */
 const CIRCLE_TOLERANCE = 0.1;
 /** Число вершин круга в данных: по допуску, в разумных пределах. */
@@ -99,6 +98,9 @@ export class DrawTool {
   private readonly vcb: HTMLDivElement;
   /** Форма числа углов (у правильного многоугольника). */
   private readonly opts: HTMLLabelElement;
+  private readonly circleOption: HTMLLabelElement;
+  private readonly circleInput: HTMLInputElement;
+  private circleCount?: number;
   /** Переключатель трассировки (у полигона и стены). */
   /** Одна панель опций инструмента: число углов, трассировка, внутреннее кольцо — что доступно сейчас. */
   private readonly options: ToolOptions;
@@ -144,6 +146,23 @@ export class DrawTool {
     input.addEventListener('change', () => { input.value = String(this.sides); });
     // Enter / Esc в поле — назад к рисованию
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); input.blur(); } });
+    this.circleOption = this.options.add(document.createElement('label'));
+    this.circleOption.classList.add('tool-field');
+    this.circleOption.textContent = tr('Число вершин');
+    this.circleInput = document.createElement('input');
+    this.circleInput.type = 'number';
+    this.circleInput.min = String(MIN_CIRCLE_VERTICES);
+    this.circleInput.max = String(MAX_CIRCLE_VERTICES);
+    this.circleInput.placeholder = tr('Авто');
+    this.circleOption.appendChild(this.circleInput);
+    this.circleInput.addEventListener('input', () => {
+      if (!this.circleInput.validity.valid) return;
+      this.circleCount = this.circleInput.value ? this.circleInput.valueAsNumber : undefined;
+      this.preview();
+    });
+    this.circleInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === 'Escape') { event.preventDefault(); this.circleInput.blur(); }
+    });
     this.traceSeg = this.options.segment([{ value: true, label: `${tr('Трассировка')} (T)` }],
       tr('Путь от последней точки до курсора — по сторонам контуров, помещений и стен'), (on) => this.setTracing(on));
     this.traceOpt = this.traceSeg.el;
@@ -170,6 +189,10 @@ export class DrawTool {
     this.lineLabel = lineLabel;
     this.state = 'draw';
     this.opts.hidden = shape !== 'ngon';
+    this.circleOption.hidden = shape !== 'circle';
+    this.circleCount = undefined;
+    this.circleInput.value = '';
+    this.circleInput.placeholder = tr('Авто');
     this.opts.querySelector('input')!.value = String(this.sides);
     this.traceOpt.hidden = !TRACED.includes(shape) || !!maxPoints || noTrace;
     this.ringMode.reset();
@@ -207,6 +230,7 @@ export class DrawTool {
   stop() {
     this.reset();
     this.opts.hidden = true;
+    this.circleOption.hidden = true;
     this.traceOpt.hidden = true;
     this.ringMode.show(false);
     this.state = 'off';
@@ -405,13 +429,14 @@ export class DrawTool {
       if (this.pts.length < 3) { this.hint(); this.preview(); return; }
       const c = this.circleOf(this.pts);
       if (!c) { this.pts.pop(); this.onState(tr('Три точки на одной прямой — окружность через них не проходит.'), true); this.preview(); return; }
-      this.finish(circleRing(c.c, c.r, circleSegments(c.r)));
+      this.finish(circleRing(c.c, c.r, this.circleCount ?? circleSegments(c.r)));
       return;
     }
     if (isOpen(this.shape) && this.maxPoints && this.pts.length >= this.maxPoints) { this.finishLine(); return; }
     if (ROUND.includes(this.shape) && this.pts.length === 2) {
       const c = this.shape === 'circle' ? this.circleOf(this.pts) : undefined;
-      this.finish((c ? circleRing(c.c, c.r, circleSegments(c.r)) : this.roundRing(this.pts[0], this.pts[1], true)) ?? []);
+      this.finish(this.shape === 'circle' ? (c ? circleRing(c.c, c.r, this.circleCount ?? circleSegments(c.r)) : [])
+        : this.roundRing(this.pts[0], this.pts[1]) ?? []);
       return;
     }
     // Разрез, доведённый до другой линии (стены, стороны помещения), завершается сам, если уже что-то рассекает;
@@ -433,19 +458,11 @@ export class DrawTool {
     this.preview();
   }
 
-  /**
-   * Круг или правильный многоугольник: центр c, точка e на окружности (у многоугольника — вершина).
-   * Круг при показе гладкий, в данных (final) — с числом вершин по допуску хорды.
-   */
-  private roundRing(c: Pt, e: Pt, final = false): Pt[] | undefined {
+  /** Правильный многоугольник: центр c и вершина e. */
+  private roundRing(c: Pt, e: Pt): Pt[] | undefined {
     const r = Math.hypot(e[0] - c[0], e[1] - c[1]);
     if (r < 1e-3) return;
-    const n = this.shape === 'ngon' ? this.sides : final ? circleSegments(r) : CIRCLE_PREVIEW;
-    const a0 = Math.atan2(e[1] - c[1], e[0] - c[0]);
-    return Array.from({ length: n }, (_, i) => {
-      const a = a0 + (2 * Math.PI * i) / n;
-      return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)] as Pt;
-    });
+    return circleRing(c, r, this.sides, Math.atan2(e[1] - c[1], e[0] - c[0]));
   }
 
   /** Круг по двум точкам: центр и точка окружности, или вершина прямого угла и курсор (круг вписан в угол). */
@@ -539,7 +556,11 @@ export class DrawTool {
   }
 
   private finish(ring: Pt[]) {
-    const err = validRing(ring);
+    const shortCircle = this.shape === 'circle' && ring.some((p, i) => {
+      const q = ring[(i + 1) % ring.length];
+      return Math.hypot(p[0] - q[0], p[1] - q[1]) < 0.02;
+    });
+    const err = shortCircle ? tr('Вершины окружности слишком близко. Уменьшите их количество или увеличьте радиус.') : validRing(ring);
     if (err) { this.onState(err, true); if (this.shape === 'rect' || ROUND.includes(this.shape)) { this.pts.pop(); this.preview(); } return; }
     const fail = this.commit(ring, this.z);
     if (fail) { this.onState(fail, true); return; }
@@ -610,10 +631,11 @@ export class DrawTool {
     const pts = this.cursor ? [...this.pts, ...(this.pts.length ? this.traceTo(this.cursor) : []), this.cursor] : this.pts;
     const round = ROUND.includes(this.shape);
     const circ = this.shape === 'circle' ? this.circleOf(pts) : undefined;
-    const ring = this.shape === 'rect' ? this.rectRing(pts) : circ ? circleRing(circ.c, circ.r, CIRCLE_PREVIEW)
-      : this.shape === 'circle' && this.circleMode === 'three' ? pts // до трёх точек — ломаная через них
+    if (this.shape === 'circle') this.circleInput.placeholder = circ ? String(circleSegments(circ.r)) : tr('Авто');
+    const ring = this.shape === 'rect' ? this.rectRing(pts) : circ ? circleRing(circ.c, circ.r, this.circleCount ?? circleSegments(circ.r))
+      : this.shape === 'circle' ? (this.circleMode === 'three' ? pts : undefined)
       : round ? (pts.length === 2 ? this.roundRing(pts[0], pts[1]) : undefined) : pts;
-    this.layer.setDrawPreview(ring?.map(v), this.shape === 'rect' || round);
+    this.layer.setDrawPreview(ring?.map(v), this.shape === 'rect' || round, false, [], false, !!circ);
     // Размеры: у прямоугольника — ширина и глубина (две соседние стороны), у полигона — все стороны и тянущаяся
     this.dimRing = circ ? { pts: [circ.c, [circ.c[0] + circ.r * (this.axes?.x[0] ?? 1), circ.c[1] + circ.r * (this.axes?.x[1] ?? 0)]], closed: false }
       : round ? (pts.length === 2 ? { pts: [pts[0], pts[1]], closed: false } : undefined)
@@ -708,15 +730,6 @@ export class DrawTool {
 
 /** Привязки на существующей линии: разрез, закончившийся на них, пробует рассечь сразу. */
 const ON_LINE: SnapKind[] = ['vertex', 'midpoint', 'edge', 'perpendicular'];
-
-/** Круг: n точек окружности (центр c, радиус r). */
-function circleRing(c: Pt, r: number, n: number): Pt[] {
-  return Array.from({ length: n }, (_, i) => {
-    const a = (2 * Math.PI * i) / n;
-    return [c[0] + r * Math.cos(a), c[1] + r * Math.sin(a)] as Pt;
-  });
-}
-
 
 /** Окружность через три точки (undefined — точки на одной прямой). */
 export function circumcircle(a: Pt, b: Pt, c: Pt): { c: Pt; r: number } | undefined {

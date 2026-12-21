@@ -1125,3 +1125,4 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .shape-arc-outline { stroke: #fff; stroke-width: 5.5; }
 .shape-arc-stroke { stroke: currentColor; stroke-width: 3; }
 .shape-arc-handle[hidden] { display: none; }
+.shape-ring-handle { cursor: pointer; }

@@ -15,6 +15,11 @@ const AXIS_NAMES = ['x', 'y', 'z'] as const;
 type Axis = 0 | 1 | 2;
 type Pt = [number, number];
 
+interface MoveGeometry {
+  preview: (offset: THREE.Vector3 | undefined, glue: boolean) => number;
+  commit: (offset: THREE.Vector3, glue: boolean) => boolean;
+}
+
 /**
  * Инструмент «Переместить» (как Move в SketchUp), работает в режиме одного здания:
  * 0. если ничего не выделено — первый клик выбирает объект (состояние 'select', выбор делает main.ts);
@@ -52,7 +57,7 @@ export class MoveTool {
   linkPreview?: LinkPreview;
   private linked = 0;
   /** Разовое перемещение (вставка): сразу тянем от заданной точки, после клика — выход; Esc — отмена всего. */
-  private oneShot?: { done: () => void; cancel: () => void };
+  private oneShot?: { done: () => void; cancel: () => void; geometry?: MoveGeometry };
 
   constructor(
     private readonly layer: BuildingsLayer,
@@ -76,6 +81,7 @@ export class MoveTool {
   }
 
   get active() { return this.state !== 'off'; }
+  get movingSubGeometry() { return !!this.oneShot?.geometry; }
 
   private horizontalOnly = false;
 
@@ -94,7 +100,7 @@ export class MoveTool {
 
   /** Сразу тянуть keys от точки from (без выбора точки захвата); done — после применения, cancel — Esc/выход. */
   /** horizontalOnly — только в плане (indoor-объекты на этаже); части здания — и по высоте. */
-  drag(keys: string[], from: THREE.Vector3, hint: string, done: () => void, cancel: () => void, horizontalOnly = false) {
+  drag(keys: string[], from: THREE.Vector3, hint: string, done: () => void, cancel: () => void, horizontalOnly = false, geometry?: MoveGeometry) {
     this.stop();
     this.keys = new Set(keys);
     this.underlayIds = new Set();
@@ -105,8 +111,10 @@ export class MoveTool {
     this.typed = '';
     this.state = 'move';
     this.glue = loadGlue();
-    this.oneShot = { done, cancel };
-    this.layer.setMoveGuide({ from: this.from, gizmoScale: this.horizontalOnly ? 0.375 : 1 });
+    this.oneShot = { done, cancel, geometry };
+    if (geometry) this.lastPoint = undefined;
+    this.layer.setMoveGuide({ from: this.from, gizmoScale: this.horizontalOnly ? 0.375 : 1,
+      free: geometry && this.horizontalOnly ? [0, 1] : undefined });
     this.updateVcb();
     this.onState(hint);
     this.refresh();
@@ -115,8 +123,8 @@ export class MoveTool {
   stop() {
     // Выход посреди разового перемещения (другой инструмент, пробел) — как отмена
     const once = this.oneShot;
-    this.oneShot = undefined;
     this.cancelMove();
+    this.oneShot = undefined;
     if (once) { this.state = 'off'; this.keys = new Set(); this.onState(''); once.cancel(); return; }
     this.state = 'off';
     this.keys = new Set();
@@ -163,7 +171,10 @@ export class MoveTool {
       this.beginAt(p);
       return;
     }
-    if (this.state === 'move') this.apply(this.offset);
+    if (this.state === 'move') {
+      if (this.movingSubGeometry) this.move(point);
+      this.apply(this.offset);
+    }
   }
 
   move(point: [number, number]) {
@@ -194,10 +205,15 @@ export class MoveTool {
     this.axis = axis;
     if (this.shiftLock && this.locked === undefined && axis !== undefined) this.locked = axis;
     this.offset.copy(offset);
-    this.linked = this.linkPreview?.([...this.keys], new THREE.Matrix4().makeTranslation(offset.x, offset.y, 0), this.glue) ?? 0;
-    this.layer.setMovePreview([...this.keys], offset);
+    const geometry = this.oneShot?.geometry;
+    if (geometry) this.linked = geometry.preview(offset, this.glue);
+    else {
+      this.linked = this.linkPreview?.([...this.keys], new THREE.Matrix4().makeTranslation(offset.x, offset.y, 0), this.glue) ?? 0;
+      this.layer.setMovePreview([...this.keys], offset);
+    }
     if (this.underlayIds.size) this.underlays?.preview(this.underlayIds, new THREE.Matrix4().makeTranslation(offset.x, offset.y, offset.z));
-    this.layer.setMoveGuide({ from: this.from, to: this.from.clone().add(offset), axis, locked: this.locked, gizmoScale: this.horizontalOnly ? 0.375 : 1 });
+    this.layer.setMoveGuide({ from: this.from, to: this.from.clone().add(offset), axis, locked: this.locked, gizmoScale: this.horizontalOnly ? 0.375 : 1,
+      free: geometry && this.horizontalOnly ? [0, 1] : undefined });
     this.updateVcb();
   }
 
@@ -240,7 +256,8 @@ export class MoveTool {
       const axes = this.axes()!;
       // Направление — ось (в сторону курсора) или текущее направление движения
       let dir: THREE.Vector3;
-      if (this.axis !== undefined) dir = axes[this.axis].clone().multiplyScalar(this.offset.dot(axes[this.axis]) < 0 ? -1 : 1);
+      const axis = this.locked ?? this.axis;
+      if (axis !== undefined) dir = axes[axis].clone().multiplyScalar(this.offset.dot(axes[axis]) < 0 ? -1 : 1);
       else if (this.offset.lengthSq() > 1e-6) dir = this.offset.clone().normalize();
       else return true;
       this.apply(dir.multiplyScalar(dist));
@@ -255,15 +272,20 @@ export class MoveTool {
 
   private apply(offset: THREE.Vector3) {
     const keys = [...this.keys], underlays = [...this.underlayIds];
-    const problem = this.validate?.(keys, offset, this.glue);
-    if (problem) { this.onState(problem); return; }
+    const geometry = this.oneShot?.geometry;
+    if (geometry) {
+      if (offset.lengthSq() > 1e-8 && !geometry.commit(offset.clone(), this.glue)) return;
+    } else {
+      const problem = this.validate?.(keys, offset, this.glue);
+      if (problem) { this.onState(problem); return; }
+    }
     this.cancelMove();
     if (this.oneShot) {
       const once = this.oneShot;
       this.oneShot = undefined;
       this.state = 'off';
       this.keys = new Set();
-      if (offset.lengthSq() > 1e-8) this.commit(keys, offset.clone(), this.glue, []);
+      if (!geometry && offset.lengthSq() > 1e-8) this.commit(keys, offset.clone(), this.glue, []);
       this.onState('');
       once.done();
       return;
@@ -275,8 +297,12 @@ export class MoveTool {
 
   private cancelMove() {
     if (this.state === 'move') {
-      this.linked = this.linkPreview?.([...this.keys], undefined, false) ?? 0;
-      this.layer.setMovePreview([...this.keys], undefined);
+      const geometry = this.oneShot?.geometry;
+      if (geometry) this.linked = geometry.preview(undefined, this.glue);
+      else {
+        this.linked = this.linkPreview?.([...this.keys], undefined, false) ?? 0;
+        this.layer.setMovePreview([...this.keys], undefined);
+      }
       if (this.underlayIds.size) this.underlays?.preview(this.underlayIds, undefined);
     }
     this.layer.setMoveGuide(undefined);

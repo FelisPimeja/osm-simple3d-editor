@@ -6,10 +6,11 @@ import { tr, trn } from '../i18n';
 import { MIN_ROOF_HEIGHT } from './push-height';
 import { LEVEL_HEIGHT } from '../osm/heights';
 import { arcChainStart, arcFrame, arcPolyline, arcVertexCount, detectArc, detectRingArcs, MAX_ARC_VERTICES } from './shape-arc';
+import { circleRing, detectCircle, MIN_CIRCLE_VERTICES, MAX_CIRCLE_VERTICES, type CircleProfile } from './shape-circle';
 import { ToolOptions } from './tool-options';
 
 type Pt = [number, number];
-export type ShapeArc = ShapeVert & { chain: Pt[] };
+export type ShapeArc = ShapeVert & { chain: Pt[]; circle?: CircleProfile };
 
 type ArcEdit = {
   edge: ShapeArc;
@@ -134,15 +135,21 @@ export class ShapeTool {
   private arcApply?: HTMLSpanElement;
   private activeArcHandle?: HTMLButtonElement;
   private arcInput?: HTMLInputElement;
+  private arcCountLabel?: HTMLSpanElement;
+  private radiusField?: HTMLLabelElement;
+  private radiusInput?: HTMLInputElement;
+  private circleTarget?: ShapeArc & { circle: CircleProfile };
   private arcFrameRequest?: number;
   private arc?: ArcEdit;
   private arcOverlay?: HTMLDivElement;
   private arcPointer?: HTMLButtonElement;
   private arcHover?: Pt;
-  private ringArcs = new Map<string, { signature: string; arcs: ReturnType<typeof detectRingArcs> }>();
-  private arcButtons: { button: HTMLButtonElement; outline: Pt[] }[] = [];
+  private hoveredRoundEdge?: ShapeArc;
+  private ringArcs = new Map<string, { signature: string; arcs: ReturnType<typeof detectRingArcs>; circle?: CircleProfile }>();
+  private arcButtons: { button: HTMLButtonElement; outline?: Pt[] }[] = [];
   arcEnabled?: (key: string) => boolean;
   previewArc?: (edge: ShapeArc, points?: Pt[]) => string | undefined;
+  moveInnerRing?: (edge: ShapeArc, from: THREE.Vector3) => void;
   commitArc?: (edge: ShapeArc, points: Pt[]) => ShapeArc | false;
 
   constructor(
@@ -179,6 +186,8 @@ export class ShapeTool {
     });
     container.addEventListener?.('pointerleave', () => {
       this.arcHover = undefined;
+      this.hoveredRoundEdge = undefined;
+      this.updateRoundHighlight();
       this.updateArcVisibility();
     });
   }
@@ -305,6 +314,7 @@ export class ShapeTool {
   /** true — клик ушёл в инструмент; false — не по вершине (main выбирает объект под курсором). */
   click(point: [number, number], shift = false): boolean {
     if (this.arc) {
+      if (this.arc.edge.circle && this.arcDraft) return true;
       if (!this.arc.locked || this.arcDraft) {
         this.moveArc(point, shift);
         this.applyArc();
@@ -580,6 +590,7 @@ export class ShapeTool {
     this.showHandles();
     this.showArcButtons();
     if (this.arcDraft && this.arc) this.showArcMarkers(this.arcPoints(this.arc));
+    this.updateRoundHighlight();
   }
 
   /**
@@ -957,7 +968,7 @@ export class ShapeTool {
     if (this.arcPointer) return;
     const pointer = this.arcHover;
     for (const { button, outline } of this.arcButtons) {
-      button.hidden = !pointer || !outline.some((p, i) => i > 0 && segDist(pointer, outline[i - 1], p).d <= ARC_HANDLE_HOVER_PX);
+      button.hidden = !!outline && (!pointer || !outline.some((p, i) => i > 0 && segDist(pointer, outline[i - 1], p).d <= ARC_HANDLE_HOVER_PX));
     }
   }
 
@@ -970,14 +981,15 @@ export class ShapeTool {
       return;
     }
     for (const { button } of this.arcButtons) button.remove();
+    this.hoveredRoundEdge = undefined;
     this.arcButtons = [];
     if (this.arc) { this.positionArcHandle(); return; }
     if (this.state !== 'pick' || !this.arcEnabled) return;
     const keys = this.selected().filter(this.arcEnabled);
     if (!keys.length) return;
     const canvas = this.container.getBoundingClientRect();
-    const add = (edge: ShapeArc, mid: Pt, outline: Pt[], sagitta = 0) => {
-      const [x, y] = [mid[0], mid[1] + ARC_HANDLE_OFFSET_PX];
+    const add = (edge: ShapeArc, mid: Pt, outline?: Pt[], sagitta = 0) => {
+      const [x, y] = [mid[0], mid[1] + (edge.circle ? 0 : ARC_HANDLE_OFFSET_PX)];
       if (x < 12 || y < 12 || x > canvas.width - 12 || y > canvas.height - 12) return;
       const button = this.createArcHandle(edge, sagitta);
       button.style.left = `${x}px`;
@@ -1001,8 +1013,16 @@ export class ShapeTool {
         const signature = r.join(';');
         let cached = this.ringArcs.get(ringKey);
         if (!cached || cached.signature !== signature) {
-          cached = { signature, arcs: detectRingArcs(r) };
+          const circle = detectCircle(r);
+          cached = { signature, circle, arcs: circle ? [] : detectRingArcs(r) };
           this.ringArcs.set(ringKey, cached);
+        }
+        if (cached.circle) {
+          if (ring) {
+            const center = this.ringHandleLocation(key, cached.circle.center);
+            if (center) add({ key, poly, ring, i: 0, chain: r, circle: cached.circle }, center, undefined, cached.circle.radius);
+          }
+          return;
         }
         for (const { start, chain, sagitta } of cached.arcs) {
           const edge = { key, poly, ring, i: start, chain };
@@ -1037,12 +1057,36 @@ export class ShapeTool {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'shape-arc-handle';
+    const ring = edge?.circle;
+    const icon = ring ? 'M6 12a6 6 0 1 0 12 0a6 6 0 1 0-12 0' : 'M5 15 Q12 6 19 15';
     button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">
-      <path class="shape-arc-outline" d="M5 15 Q12 6 19 15"/>
-      <path class="shape-arc-stroke" d="M5 15 Q12 6 19 15"/>
+      <path class="shape-arc-outline" d="${icon}"/>
+      <path class="shape-arc-stroke" d="${icon}"/>
     </svg>`;
-    button.title = edge?.chain.length === 2 ? tr('Вытянуть дугу') : tr('Изменить изгиб дуги');
+    button.title = ring ? tr('Переместить внутреннее кольцо')
+      : edge?.chain.length === 2 ? tr('Вытянуть дугу') : tr('Изменить изгиб дуги');
     button.setAttribute('aria-label', button.title);
+    if (edge) {
+      button.addEventListener('pointerenter', () => {
+        this.hoveredRoundEdge = edge;
+        this.updateRoundHighlight();
+      });
+      button.addEventListener('pointerleave', () => {
+        if (this.hoveredRoundEdge === edge) this.hoveredRoundEdge = undefined;
+        this.updateRoundHighlight();
+      });
+    }
+    if (ring) {
+      button.classList.add('shape-ring-handle');
+      for (const type of ['pointerdown', 'mousedown', 'dblclick']) button.addEventListener(type, (e) => e.stopPropagation());
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        const target = this.arc?.edge ?? edge;
+        this.moveInnerRing?.(target, this.arcPoint(target.key, ring.center));
+      });
+      this.arcOverlay.appendChild(button);
+      return button;
+    }
 
     const position = (event: MouseEvent): Pt => {
       const ref = this.container.getBoundingClientRect();
@@ -1117,18 +1161,32 @@ export class ShapeTool {
     return this.layer.focusProject(this.arcPoint(key, [frame.mid[0] - frame.y * sagitta, frame.mid[1] + frame.x * sagitta]));
   }
 
+  private ringHandleLocation(key: string, center: Pt): Pt | undefined {
+    return this.layer.focusProject(this.arcPoint(key, center));
+  }
+
   private positionArcHandle() {
     const arc = this.arc;
-    if (!arc) return;
-    const p = this.arcHandleLocation(arc.edge, this.arcSagitta(arc));
+    if (!arc || (arc.edge.circle && arc.edge.ring === 0)) return;
+    const circle = arc.edge.circle;
+    const p = circle ? this.ringHandleLocation(arc.edge.key, circle.center)
+      : this.arcHandleLocation(arc.edge, this.arcSagitta(arc));
     if (!p) {
       if (this.activeArcHandle) this.activeArcHandle.hidden = true;
       return;
     }
-    const button = this.activeArcHandle ??= this.createArcHandle();
+    const button = this.activeArcHandle ??= this.createArcHandle(circle ? arc.edge : undefined);
     button.hidden = false;
     button.style.left = `${p[0]}px`;
-    button.style.top = `${p[1] + ARC_HANDLE_OFFSET_PX}px`;
+    button.style.top = `${p[1] + (circle ? 0 : ARC_HANDLE_OFFSET_PX)}px`;
+  }
+
+  private updateRoundHighlight() {
+    const arc = this.arc;
+    const edge = arc?.edge ?? this.hoveredRoundEdge;
+    if (!edge) { this.layer.setShapeHighlight?.(undefined); return; }
+    const points = arc && this.arcDraft ? this.arcPoints(arc) : edge.chain;
+    this.layer.setShapeHighlight?.(points.map((p) => this.arcPoint(edge.key, p)), !!edge.circle);
   }
 
   private arcCursorOffset(edge: ShapeArc, point: Pt): number | undefined {
@@ -1141,23 +1199,52 @@ export class ShapeTool {
 
   private beginArc(edge: ShapeArc, sagitta: number, point?: Pt) {
     const offset = point && this.arcCursorOffset(edge, point);
-    this.arc = { edge, sagitta, count: edge.chain.length > 2 ? edge.chain.length - 2 : undefined,
-      grab: offset === undefined ? undefined : offset - sagitta, locked: !point };
+    const count = edge.circle ? edge.chain.length : edge.chain.length > 2 ? edge.chain.length - 2 : undefined;
+    this.arc = { edge, sagitta, count, grab: offset === undefined ? undefined : offset - sagitta, locked: !point,
+      saved: edge.circle ? { sagitta, count: edge.chain.length } : undefined };
     this.snap = undefined;
     this.showArcButtons();
-    if (!this.arcField) this.createArcField();
-    this.arcField!.hidden = false;
-    this.arcApply!.hidden = false;
-    this.arcInput!.defaultValue = this.arcInput!.value = String(this.arcCount(this.arc));
-    this.options.sync();
+    this.showRoundFields(this.arcCount(this.arc), edge.circle ? sagitta : undefined);
+    this.updateRoundHighlight();
     this.updateVcb();
+    if (edge.circle) this.say(tr('Окружность: задайте радиус и число вершин. Применить или Enter — сохранить, Esc — выйти.'));
     this.queueArcPreview();
+  }
+
+  private showRoundFields(count: number, radius?: number) {
+    if (!this.arcField) this.createArcField();
+    const circle = radius !== undefined;
+    this.arcField!.hidden = false;
+    this.arcCountLabel!.textContent = circle ? tr('Число вершин') : tr('Промежуточные вершины');
+    this.arcInput!.min = String(circle ? MIN_CIRCLE_VERTICES : 1);
+    this.arcInput!.max = String(circle ? MAX_CIRCLE_VERTICES : MAX_ARC_VERTICES);
+    this.arcInput!.defaultValue = this.arcInput!.value = String(count);
+    this.radiusField!.hidden = !circle;
+    if (circle) this.radiusInput!.defaultValue = this.radiusInput!.value = showLength(radius);
+    this.arcApply!.hidden = false;
+    this.options.sync();
+  }
+
+  private beginCircleInput(input: HTMLInputElement) {
+    if (this.arc || !this.circleTarget) return;
+    const value = input.value;
+    this.beginArc(this.circleTarget, this.circleTarget.circle.radius);
+    input.value = value;
+  }
+
+  private hideRoundFields() {
+    this.circleTarget = undefined;
+    if (this.arcField) this.arcField.hidden = true;
+    if (this.arcApply) this.arcApply.hidden = true;
+    if (this.radiusField) this.radiusField.hidden = true;
+    if (this.arcField) this.options.sync();
   }
 
   private createArcField() {
     const label = this.arcField = this.options.add(document.createElement('label'));
     label.classList.add('tool-field');
-    label.textContent = tr('Промежуточные вершины');
+    this.arcCountLabel = document.createElement('span');
+    label.appendChild(this.arcCountLabel);
     const input = this.arcInput = document.createElement('input');
     input.type = 'number';
     input.required = true;
@@ -1167,14 +1254,37 @@ export class ShapeTool {
     label.appendChild(input);
     input.addEventListener('focus', () => this.lockArc());
     input.addEventListener('input', () => {
-      if (!this.arc || !input.validity.valid) return;
+      if (!input.validity.valid) return;
+      this.beginCircleInput(input);
+      if (!this.arc) return;
       this.arc.count = input.valueAsNumber;
       this.queueArcPreview();
     });
     input.addEventListener('change', () => {
-      if (this.arc?.saved && input.validity.valid) this.applyArc();
+      if (this.arc?.saved && !this.arc.edge.circle && input.validity.valid) this.applyArc();
     });
     input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') { event.preventDefault(); this.applyArc(); }
+      if (event.key === 'Escape') { event.preventDefault(); this.cancelArc(); }
+    });
+    const radius = this.radiusField = this.options.add(document.createElement('label'));
+    radius.classList.add('tool-field');
+    radius.textContent = `${tr('Радиус')}, ${unitLabel()}`;
+    const radiusInput = this.radiusInput = document.createElement('input');
+    radiusInput.type = 'number';
+    radiusInput.step = 'any';
+    radiusInput.min = '0.01';
+    radiusInput.required = true;
+    radius.appendChild(radiusInput);
+    radiusInput.addEventListener('focus', () => this.lockArc());
+    radiusInput.addEventListener('input', () => {
+      if (!radiusInput.validity.valid) return;
+      this.beginCircleInput(radiusInput);
+      if (!this.arc?.edge.circle) return;
+      this.arc.sagitta = fromInputUnit(radiusInput.valueAsNumber);
+      this.queueArcPreview();
+    });
+    radiusInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') { event.preventDefault(); this.applyArc(); }
       if (event.key === 'Escape') { event.preventDefault(); this.cancelArc(); }
     });
@@ -1189,7 +1299,7 @@ export class ShapeTool {
 
   private moveArc(point: Pt, semicircle?: boolean) {
     const arc = this.arc;
-    if (!arc || arc.locked || this.options.bar.contains(document.activeElement)) return;
+    if (!arc || arc.edge.circle || arc.locked || this.options.bar.contains(document.activeElement)) return;
     const offset = this.arcCursorOffset(arc.edge, point);
     if (offset === undefined) return;
     arc.grab ??= offset - arc.sagitta;
@@ -1199,7 +1309,7 @@ export class ShapeTool {
   }
 
   private setArcSemicircle(on: boolean) {
-    if (!this.arc || !!this.arc.semicircle === on) return;
+    if (!this.arc || this.arc.edge.circle || !!this.arc.semicircle === on) return;
     this.arc.semicircle = on;
     this.queueArcPreview();
   }
@@ -1226,7 +1336,8 @@ export class ShapeTool {
   }
 
   private arcPoints(arc: ArcEdit): Pt[] {
-    const { chain } = arc.edge;
+    const { chain, circle } = arc.edge;
+    if (circle) return circleRing(circle.center, arc.sagitta, this.arcCount(arc), circle.phase, circle.direction);
     return arcPolyline(chain[0], chain[chain.length - 1], this.arcSagitta(arc), this.arcCount(arc));
   }
 
@@ -1240,16 +1351,22 @@ export class ShapeTool {
         this.previewArc?.(arc.edge);
         this.clearArcMarkers();
         this.positionArcHandle();
+        this.updateRoundHighlight();
         return;
       }
       const points = this.arcPoints(arc);
       const error = this.previewArc?.(arc.edge, points);
       this.showArcMarkers(points);
+      this.updateRoundHighlight();
       if (this.arcInput && arc.count === undefined && document.activeElement !== this.arcInput) {
         this.arcInput.defaultValue = this.arcInput.value = String(this.arcCount(arc));
       }
+      if (arc.edge.circle && this.radiusInput && document.activeElement !== this.radiusInput) {
+        this.radiusInput.value = showLength(arc.sagitta);
+      }
       if (error) this.say(error, true);
-      else this.say(tr('Дуга: Shift — полукруг, клик или Enter — сохранить, Esc — выйти.'));
+      else this.say(arc.edge.circle ? tr('Окружность: задайте радиус и число вершин. Применить или Enter — сохранить, Esc — выйти.')
+        : tr('Дуга: Shift — полукруг, клик или Enter — сохранить, Esc — выйти.'));
     });
   }
 
@@ -1258,14 +1375,18 @@ export class ShapeTool {
     if (!arc) return;
     const points = outline.map((p) => this.arcPoint(arc.edge.key, p));
     this.positionArcHandle();
-    this.layer.setDrawPreview(points, false, true);
-    this.layer.setHandles([points[0], points[points.length - 1]], undefined, undefined, undefined,
-      points.slice(1, -1));
+    if (arc.edge.circle) {
+      this.layer.setDrawPreview(points, true, false, [], false, true);
+      this.layer.setHandles(undefined);
+    } else {
+      this.layer.setDrawPreview(points, false, true);
+      this.layer.setHandles([points[0], points[points.length - 1]], undefined, undefined, undefined, points.slice(1, -1));
+    }
   }
 
   private applyArc() {
     const arc = this.arc;
-    if (!arc || !this.arcInput?.reportValidity()) return;
+    if (!arc || !this.arcInput?.reportValidity() || (arc.edge.circle && !this.radiusInput?.reportValidity())) return;
     this.lockArc();
     if (!this.arcDraft) {
       this.queueArcPreview();
@@ -1273,15 +1394,17 @@ export class ShapeTool {
     }
     const edge = this.commitArc?.(arc.edge, this.arcPoints(arc));
     if (!edge || this.arc !== arc) return;
-    const count = edge.chain.length - 2;
+    const count = edge.circle ? edge.chain.length : edge.chain.length - 2;
     arc.edge = edge;
     arc.saved = { sagitta: arc.sagitta, count };
     arc.count = count;
     this.arcInput.defaultValue = this.arcInput.value = String(count);
+    if (edge.circle && this.radiusInput) this.radiusInput.defaultValue = this.radiusInput.value = showLength(arc.sagitta);
     this.picked.clear();
     this.previewArc?.(edge);
     this.clearArcMarkers();
     this.positionArcHandle();
+    this.updateRoundHighlight();
   }
 
   private clearArcMarkers() {
@@ -1293,15 +1416,15 @@ export class ShapeTool {
     this.arcOverlay?.replaceChildren();
     this.arcButtons = [];
     this.activeArcHandle = undefined;
+    this.hoveredRoundEdge = undefined;
+    this.layer.setShapeHighlight?.(undefined);
+    this.hideRoundFields();
     if (!this.arc) return;
     const { edge } = this.arc;
     this.arc = undefined;
     this.arcPointer = undefined;
     if (this.arcFrameRequest !== undefined) cancelAnimationFrame(this.arcFrameRequest);
     this.arcFrameRequest = undefined;
-    if (this.arcField) this.arcField.hidden = true;
-    if (this.arcApply) this.arcApply.hidden = true;
-    this.options.sync();
     this.previewArc?.(edge);
     this.clearArcMarkers();
   }
@@ -1314,18 +1437,35 @@ export class ShapeTool {
     if (this.state !== 'drag') {
       this.vcb.innerHTML = `<span class="vcb-label">${tr('Вершина')}</span>${glue}`;
       const match = this.selectedArc();
-      if (match) {
-        const control = document.createElement('span');
-        control.className = 'vcb-units';
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.textContent = tr('Редактировать как дугу');
-        button.addEventListener('click', () => this.beginArc(match.edge, match.sagitta));
-        control.appendChild(button);
-        this.vcb.appendChild(control);
+      const circles = this.selected().filter((key) => this.arcEnabled?.(key)).flatMap((key) =>
+        (this.layer.focusPolygons(key) ?? []).flatMap((p, poly) => [p.outer, ...p.inners].flatMap((chain, ring) => {
+          const circle = this.ringArcs.get(`${key}:${poly}:${ring}`)?.circle;
+          return circle ? [{ key, poly, ring, i: 0, chain, circle }] : [];
+        })));
+      const picked = this.picked.values().next().value;
+      const selectedCircle = picked && circles.find(({ key, poly, ring }) =>
+        picked.key === key && picked.poly === poly && picked.ring === ring);
+      const outers = circles.filter(({ ring }) => ring === 0);
+      const circle = selectedCircle ?? (circles.length === 1 ? circles[0] : outers.length === 1 ? outers[0] : undefined);
+      if (circle) {
+        this.circleTarget = circle;
+        this.showRoundFields(circle.chain.length, circle.circle.radius);
+      } else {
+        this.hideRoundFields();
+        if (match) {
+          const control = document.createElement('span');
+          control.className = 'vcb-units';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = tr('Редактировать как дугу');
+          button.addEventListener('click', () => this.beginArc(match.edge, match.sagitta));
+          control.appendChild(button);
+          this.vcb.appendChild(control);
+        }
       }
       return;
     }
+    this.hideRoundFields();
     if (this.target?.width) {
       const h = this.widthHandles?.(this.target.key);
       const value = this.typed || (h ? showLength(this.widthAfter(this.target, h)) : '');

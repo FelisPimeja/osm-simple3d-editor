@@ -18,6 +18,7 @@ import { modelObjectKey, parseModelNodes, type ModelNode } from '../osm/model-no
 import { toWire, type Wire } from '../osm/wire';
 import { parsePassages, parseRoadAreas, parseRoads, type PassageWay, type RoadArea, type RoadWay } from '../osm/roads';
 import { frameDeadline } from '../render/frame-budget';
+import { visibleOpenings } from '../edit/entrance-edits';
 
 export const OVERPASS_TILE_ZOOM = GRID_ZOOM;
 /** Сколько тайлов держать в кеше данных. */
@@ -225,11 +226,11 @@ export class OverpassTiles {
         const cur = this.overlay(f);
         // Без геометрии (удалён или сняли building / building:part) — тайл перерисуется целиком, без него;
         // вернулся (отмена) — тоже целиком: updateFeatures обновляет только нарисованные
-        if (!cur.polygons.length) { gone ||= this.layer.hasFeature(f.key); continue; }
+        if (!cur.polygons.length || !this.visible(cur)) { gone ||= this.layer.hasFeature(f.key); continue; }
         // (только если тайл его и правда рисует: скрытые контуры и модели 3dmr не рисуются никогда — без цикла)
         if (!this.layer.hasFeature(f.key) && this.ownedFeatures(tile).features.some((o) => o.key === f.key)) gone = true;
         this.layer.setViewHidden(f.key, this.bareOutline(cur));
-        batch.push(cur);
+        batch.push(this.facadeForDate(cur));
       }
       if (gone) { this.show(tile); continue; }
       if (batch.length) for (const r of this.layer.updateFeatures(tile, batch)) this.rendered.set(r.feature.key, r);
@@ -262,17 +263,17 @@ export class OverpassTiles {
   }
 
   /** Дороги тайлов сборки (показанных и недавно показанных рядом; пути на границе — по разу от каждого тайла). */
-  roads(): RoadWay[] {
+  roads({ allDates = false } = {}): RoadWay[] {
     const out: RoadWay[] = [];
     for (const k of this.roadTiles()) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roads) out.push(...e.roads); }
-    return out.filter((f) => this.visible(f));
+    return allDates ? out : out.filter(this.visible);
   }
 
   /** Площади покрытия дорог показанных тайлов (на границе — по разу от каждого тайла). */
-  roadAreas(): RoadArea[] {
+  roadAreas({ allDates = false } = {}): RoadArea[] {
     const out: RoadArea[] = [];
     for (const k of this.roadTiles()) { const e = this.cache.get(k); if (e?.state === 'ready' && e.roadAreas) out.push(...e.roadAreas); }
-    return out;
+    return allDates ? out : out.filter(this.visible);
   }
 
   /**
@@ -398,17 +399,23 @@ export class OverpassTiles {
   setFeatureFilter(fn: (f: { tags: Record<string, string> }) => boolean) {
     this.visible = fn;
     this.visibilityRevision++;
-    for (const key of this.layer.groupKeys()) this.show(key);
-  }
-  /** Какие деревья и леса показывать (фильтр по дате OHM, по start_date/end_date); key — подпись фильтра. */
-  private treeDates: { key: string; fn: (d: { start_date?: string; end_date?: string }) => boolean } = { key: '', fn: () => true };
-  setTreeFilter(key: string, fn: (d: { start_date?: string; end_date?: string }) => boolean) {
-    if (key === this.treeDates.key) return;
-    this.treeDates = { key, fn };
-    for (const k of this.wanted) this.showTrees(k);
+    for (const key of new Set([...this.layer.groupKeys(), ...this.hiddenOutlines.keys()])) this.show(key);
+    for (const key of this.wanted) this.showTrees(key);
   }
   /** Проходит ли объект фильтр по дате. */
   isVisible(f: { tags: Record<string, string> }): boolean { return this.visible(f); }
+
+  private readonly openingSources = new WeakMap<Feature3D, Feature3D>();
+
+  /** Исходные проёмы нужны при смене даты и редактировании уже нарисованного объекта. */
+  facadeSource(f: Feature3D): Feature3D { return this.openingSources.get(f) ?? f; }
+
+  facadeForDate(feature: Feature3D): Feature3D {
+    const source = this.facadeSource(feature);
+    const visible = visibleOpenings(source, this.visible);
+    if (visible !== source) this.openingSources.set(visible, source);
+    return visible;
+  }
 
   /** Перерисовать нарисованные тайлы (появился или исчез созданный объект). */
   rerender() {
@@ -635,7 +642,8 @@ export class OverpassTiles {
     if (this.source?.josm) return false;
     const now = Date.now();
     // Тайл из кеша старого формата (без полос дорог и водотоков для леса, без списка чужих лесов) — перекачать
-    const old = now - e.fetchedAt > MAX_AGE_MS || (this.roadsWanted && !e.roads && !e.partial) || (!!e.trees && (!e.trees.clear || !e.trees.woodRels));
+    const oldClearances = this.source?.db === 'osm-simple3d-ohm' && e.trees?.clear?.some((c) => c.dates === undefined);
+    const old = now - e.fetchedAt > MAX_AGE_MS || (this.roadsWanted && !e.roads && !e.partial) || oldClearances || (!!e.trees && (!e.trees.clear || !e.trees.woodRels));
     return !e.refreshing && old && now >= (e.refreshAfter ?? 0);
   }
 
@@ -1078,16 +1086,17 @@ export class OverpassTiles {
   private showTrees(key: string) {
     const e = this.cache.get(key);
     if (e?.state !== 'ready') return;
-    const ok = this.treeDates.fn;
+    const ok = (tags: { start_date?: string; end_date?: string }) => this.visible({ tags });
     const all = e.trees ?? NO_TREES;
     const bbox = tileBbox(key);
     const live = this.treeOverlay?.(all.rows, this.woodsIn(bbox), bbox, all.points) ?? { rows: all.rows, woods: this.woodsIn(bbox), points: all.points, sig: '' };
-    const own = { ...all, points: live.points.filter((p) => ok(p.tags ?? {})), rows: live.rows.filter((r) => ok(r.dates ?? {})) };
-    const woods = live.woods.filter((w) => ok(w.dates ?? {}));
-    const signature = `${ground.rev}:${e.fetchedAt}:${own.points.length}:${own.rows.length}:${e.features.length}:${this.treeCutsVersion}:${this.treeDates.key}:${live.sig}|${woods.map((w) => w.key).sort().join(',')}`;
+    const own = { ...all, points: live.points.filter((p) => ok(p.tags ?? {})), rows: live.rows.filter((r) => ok(r.tags ?? r.dates ?? {})),
+      clear: all.clear?.filter((c) => ok(c.dates ?? {})) };
+    const woods = live.woods.filter((w) => ok(w.tags ?? w.dates ?? {}));
+    const signature = `${ground.rev}:${e.fetchedAt}:${own.points.length}:${own.rows.length}:${e.features.length}:${this.treeCutsVersion}:${this.visibilityRevision}:${live.sig}|${woods.map((w) => w.key).sort().join(',')}`;
     if (this.layer.treeSignature(key) === signature || this.treesPending.get(key) === signature) return;
     if (!own.points.length && !own.rows.length && !woods.length) { this.treesPending.delete(key); this.layer.setTrees(key, undefined); return; }
-    const buildings = e.features.flatMap((f) => f.polygons.map((p) => p.outer));
+    const buildings = woods.length ? e.features.map(this.overlay).filter(this.visible).flatMap((f) => f.polygons.map((p) => p.outer)) : [];
     // Разброс — в воркере; старые деревья тайла остаются на экране, пока не придут новые
     this.treesPending.set(key, signature);
     void scatterTreesAsync(own, woods, buildings, bbox).then((trees) => {
@@ -1193,7 +1202,7 @@ export class OverpassTiles {
       return x >= w && x < e && y > s && y <= n && !this.replaced(f.key);
     }).map(f => {
       const height = facade.get(f.key)?.height;
-      return height === undefined ? f : { ...f, renderFacadeHeight: height };
+      return this.facadeForDate(height === undefined ? f : { ...f, renderFacadeHeight: height });
     });
     const hidden = features.filter(f => f.hasParts || f.renderFacadeHeight !== undefined)
       .map(f => `${f.key}:${+f.hasParts}:${f.renderFacadeHeight ?? ''}`).join(',');

@@ -1,4 +1,12 @@
 import type {Feature3D,Entrance} from '../osm/model';
+
+/** Убирает проёмы вне выбранной даты из геометрии, сохраняя исходные теги узлов. */
+export function visibleOpenings(feature: Feature3D, visible: (opening: Entrance) => boolean): Feature3D {
+  const entrances = feature.entrances?.filter(visible);
+  const windows = feature.windows?.filter(visible);
+  if (entrances?.length === feature.entrances?.length && windows?.length === feature.windows?.length) return feature;
+  return { ...feature, entrances, windows };
+}
 /** Как facadeEntranceOf в osm/model (модуль без импортов — его грузят тесты в node): въезд на парковку и indoor=door на стене — тоже вход. */
 const entranceOf=(t?:Record<string,string>)=>t?.entrance??(t?.amenity==='parking_entrance'?'garage':t?.indoor==='door'?'yes':undefined);
 /** Как isWallWindow в osm/model: окно в стене — window=*, кроме no и skylight, и не вход (window=yes на входе — дверь со стеклом). */

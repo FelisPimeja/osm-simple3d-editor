@@ -18,13 +18,26 @@ import { EmbankmentSurface } from './embankment-surface';
 const TERRAIN_STEP_M = 5;
 const TERRAIN_MAX_SIDE = 800;
 
-/** Отметки рельефа под охватом путей на решётке в метрах сцены (рельеф выключен — undefined). */
-function terrainGrid(ways: RoadWay[], ox: number, oy: number, m: number): TerrainGrid | undefined {
+function roadBounds(ways: RoadWay[], areas: RoadArea[]): [number, number, number, number] {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  const extend = (points: LonLat[]) => {
+    for (const [x, y] of points) {
+      w = Math.min(w, x); s = Math.min(s, y);
+      e = Math.max(e, x); n = Math.max(n, y);
+    }
+  };
+  for (const way of ways) extend(way.coords);
+  for (const area of areas) for (const polygon of area.polygons) extend(polygon.outer);
+  return [w, s, e, n];
+}
+
+/** Отметки рельефа под путями и площадями на решётке в метрах сцены. */
+function terrainGrid(ways: RoadWay[], areas: RoadArea[], ox: number, oy: number, m: number): TerrainGrid | undefined {
   if (!terrainGround.on) return;
-  const toLocal = ([lng, lat]: LonLat) => { const c = MercatorCoordinate.fromLngLat({ lng, lat }, 0); return [(c.x - ox) / m, -(c.y - oy) / m]; };
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const w of ways) for (const p of w.coords) { const [x, y] = toLocal(p); x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-  x0 -= 30; y0 -= 30; x1 += 30; y1 += 30;
+  const [w, s, e, n] = roadBounds(ways, areas);
+  const sw = MercatorCoordinate.fromLngLat([w, s]), ne = MercatorCoordinate.fromLngLat([e, n]);
+  const x0 = (sw.x - ox) / m - 30, x1 = (ne.x - ox) / m + 30;
+  const y0 = (oy - ne.y) / m - 30, y1 = (oy - sw.y) / m + 30;
   const step = Math.max(TERRAIN_STEP_M, (x1 - x0) / TERRAIN_MAX_SIDE, (y1 - y0) / TERRAIN_MAX_SIDE);
   const nx = Math.ceil((x1 - x0) / step) + 1, ny = Math.ceil((y1 - y0) / step) + 1;
   const h = new Float32Array(nx * ny);
@@ -662,12 +675,11 @@ export class RoadsLayer implements CustomLayerInterface {
     // Рельеф: ждём тайлы DEM под дорогами (иначе сборка по нулям, и через секунду — заново); пересборка — только при
     // смене тайлов под дорогами, а не любого пришедшего на экран
     let terrainKey = '-';
-    if (terrainGround.on) {
-      let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
-      for (const r of ways) for (const [x, y] of r.coords) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+    if (terrainGround.on && (ways.length || areas.length)) {
+      const [w, s, e, n] = roadBounds(ways, areas);
       const sw = MercatorCoordinate.fromLngLat({ lng: w, lat: s }), ne = MercatorCoordinate.fromLngLat({ lng: e, lat: n });
       const cov = terrainGround.coverage(sw.x, ne.y, ne.x, sw.y);
-      if (cov.pending) { if (ways.length) this.onBusy?.(true); return; } // придут — Dem.onLoad → новая выборка → setRoads
+      if (cov.pending) { this.onBusy?.(true); return; } // придут — Dem.onLoad → новая выборка → setRoads
       terrainKey = cov.key;
     }
     // Отладке нужны и пути вне сборки (все дороги) — их набор тоже в подписи
@@ -682,7 +694,7 @@ export class RoadsLayer implements CustomLayerInterface {
       perfMark('дороги: новая сборка', ['вид', 'рельеф', 'препятствия', 'пути'].filter((_, i) => o[i] !== n[i]).join(', ') + ` (препятствий ${n[2]}, рельеф ${n[1]})`);
     }
     this.signature = signature;
-    if (!ways.length) {
+    if (!ways.length && !areas.length) {
       this.cellPlan = undefined;
       this.clearMeshes();
       this.onEmbankments?.(new EmbankmentSurface());
@@ -695,8 +707,7 @@ export class RoadsLayer implements CustomLayerInterface {
 
   /** Сборка по ячейкам (см. CELL_M): собранные берутся из кэша, недостающие считаются в воркере по одной. */
   private buildCells(ways: RoadWay[], areas: RoadArea[], obstacles: Obstacle[], partitionDebug: number, terrainKey: string, signature: string, shown: RoadWay[], region?: [number, number, number, number][]) {
-    let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
-    for (const r of ways) for (const [x, y] of r.coords) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
+    const [w, s, e, n] = roadBounds(ways, areas);
     const c = MercatorCoordinate.fromLngLat({ lng: (w + e) / 2, lat: (s + n) / 2 }, 0);
     // Начало — постоянное, пока сеть рядом с ним: иначе при сдвиге карты номера и ключи всех ячеек менялись бы
     const step = ANCHOR_M * c.meterInMercatorCoordinateUnits();
@@ -736,7 +747,7 @@ export class RoadsLayer implements CustomLayerInterface {
         if (!rb.some((r) => hit(box, r))) cells.delete(cell);
       }
     }
-    const flags = `floor-surfaces-ramp-grade-path-width|${origin.x},${origin.y}|${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey}`;
+    const flags = `floor-surfaces-ramp-grade-path-width|${origin.x},${origin.y}|${this.debugHook ? 'd' : ''}${partitionDebug}${+this.bridges}${+this.tunnels}${+this.ground}|${terrainKey === '-' ? '-' : `area-terrain:${terrainKey}`}`;
     // Мосты, тоннели и всё, что связано с ними по сети (подходы, пути под мостами), — в широкий запас
     const elevated = new Set(nearElevated(ways).map((r) => r.id));
     // Какие ячейки задевает путь — по его отрезкам (рамка длинного косого пути цепляет лишние ячейки, и правка
@@ -798,7 +809,7 @@ export class RoadsLayer implements CustomLayerInterface {
     if (missing.length || this.cellPending.size) this.onBusy?.(true);
     for (const job of missing) {
       this.cellPending.add(job.key);
-      const terrain = terrainGrid(job.ways, origin.x, origin.y, m);
+      const terrain = terrainGrid(job.ways, job.areas, origin.x, origin.y, m);
       // Сначала — постоянный кэш (IndexedDB): перезагрузка на том же месте не пересобирает; нет — сборка и запись
       // Ячейка ушла из нужных, пока ждала очереди (карту сдвинули) — не читаем и не считаем: иначе нужные ждут за ней
       const gone = () => !this.cellPlan?.keys.includes(job.key);

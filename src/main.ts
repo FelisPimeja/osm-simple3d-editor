@@ -1067,7 +1067,7 @@ const overpass = new OverpassTiles(map, overpassLayer, () => {
   scheduleRoads();
   scheduleBarriers();
   scheduleModels();
-}, (f) => (session.isDeleted(f.key) ? { ...f, polygons: [] } : withEntranceEdits(sessionKind((session.get(f.key) as Feature3D | undefined) ?? f))));
+}, (f) => (session.isDeleted(f.key) ? { ...f, polygons: [] } : withMergedOpenings(sessionKind((session.get(f.key) as Feature3D | undefined) ?? f))));
 
 /**
  * Вид объекта по тегам после правок сессии: сняли building и building:part — объём не рисуется (а член отношения
@@ -1152,7 +1152,7 @@ function scheduleFocusTiles() {
     if (!focus) return;
     if (map.isMoving()) { focusTilesTimer = setTimeout(run, 200); return; }
     // Каждый moveend зовёт onChange; здание и его проверки (секунды на вокзале) — только при новых данных
-    const sig = `${focus.key}|${overpass.revision}|${overpass.visibilityRevision}|${overpass.displayed().join(',')}`;
+    const sig = `${focus.key}|${overpass.revision}|${overpass.visibilityRevision}|${overpassLayer.contextShown ? overpass.renderRevision : ''}|${overpass.displayed().join(',')}`;
     if (sig === focusTilesSig) return;
     focusTilesSig = sig;
     timed('режим здания: тайлы', () => {
@@ -1172,7 +1172,7 @@ function scheduleFocusTiles() {
  */
 function createdShapes(): Feature3D[] {
   return session.createdAlive().filter((t): t is Feature3D => 'polygons' in t && !!t.polygons?.length
-    && !t.key.startsWith('node/') && !(t.tags.indoor && !t.tags.building && !t.tags['building:part']) && !isFloraTags(t.tags)).map(withEntranceEdits);
+    && !t.key.startsWith('node/') && !(t.tags.indoor && !t.tags.building && !t.tags['building:part']) && !isFloraTags(t.tags)).map(withMergedOpenings);
 }
 
 /** Теги узлов в сессии (id → теги): входы контуров — по ним, а не по загруженным (см. withEntranceEdits). */
@@ -1247,6 +1247,10 @@ function syncSessionNodes(keys: string[]) {
  * фасаде с плана этажа). Входы в данных — по тегам узлов при загрузке, правки сессии их не трогают.
  */
 function withEntranceEdits(f: Feature3D): Feature3D {
+  return overpass.facadeForDate(withMergedOpenings(overpass.facadeSource(f)));
+}
+
+function withMergedOpenings(f: Feature3D): Feature3D {
   f = withGalleryRoof(f);
   const hit=entranceOverlayCache.get(f);
   // EditSession changes geometry and tags in place on the tracked object.
@@ -3142,12 +3146,12 @@ function scheduleBarriers() {
 /** Дороги показанных тайлов с правками сессии (теги, состав узлов; удалённые — без них). */
 function liveRoads(): RoadWay[] {
   const out: RoadWay[] = [];
-  for (const w of overpass.roads()) {
+  for (const w of overpass.roads({ allDates: true })) {
     const key = `way/${w.id}`;
-    if (!session.has(key)) { out.push(w); continue; }
     if (session.isDeleted(key)) continue;
-    const f = session.get(key)!;
-    out.push({ ...w, tags: f.tags, nodes: f.line?.ids ?? w.nodes, coords: f.line?.coords ?? w.coords, rev: sessionRevision });
+    const f = session.get(key);
+    if (!overpass.isVisible(f ?? w)) continue;
+    out.push(f ? { ...w, tags: f.tags, nodes: f.line?.ids ?? w.nodes, coords: f.line?.coords ?? w.coords, rev: sessionRevision } : w);
   }
   return out;
 }
@@ -3195,7 +3199,10 @@ function scheduleRoads() {
       return f.polygons.map(p => ({ rings: [p.outer], holes: p.inners, min: h.min, top: h.top, floors, surface, floorOnly: f.hasParts,
         layer: Number.isFinite(layer) ? layer : undefined, roof, heightKnown: h.source !== 'default' }));
     }));
-    const areas = timed('дороги: сбор площадей', () => overpass.roadAreas());
+    const areas = timed('дороги: сбор площадей', () => overpass.roadAreas({ allDates: true }).filter((a) => {
+      const key = `${a.type}/${a.id}`;
+      return !session.isDeleted(key) && overpass.isVisible(session.get(key) ?? a);
+    }));
     timed('дороги: setRoads (главный поток)', () => roadsLayer.setRoads(roads, obstacles, areas, overpass.roadBoxes()));
   }), 300);
 }
@@ -3496,7 +3503,7 @@ function entity(key: string): Tagged | undefined {
   if (!f) return;
   // У мультиполигона — состав (пути-члены): правка топологии меняет его
   const relMembers = f.ways?.map((w) => ({ type: 'way' as const, ref: w.id, role: w.role }));
-  return session.track({ ...f, tags: { ...f.tags }, ...(relMembers ? { relMembers } : {}) });
+  return session.track({ ...overpass.facadeSource(f), tags: { ...f.tags }, ...(relMembers ? { relMembers } : {}) });
 }
 
 /** Что выделить по клику: вне группы — группу целиком; внутри группы — часть; клик мимо группы — выход к ней. */
@@ -4317,7 +4324,7 @@ function focusFeature(g: BuildingGroup, f: Feature3D, role = g.roles[g.members.i
     const parts = g.members.flatMap((key, i) => {
       if (g.roles[i] !== 'part' || session.isDeleted(key)) return [];
       const p = (session.get(key) as Feature3D | undefined) ?? overpass.get(key)?.feature ?? overpass.findFeature(key);
-      return p && Array.isArray(p.polygons) ? [{ ...p, kind: 'part' as const }] : [];
+      return p && Array.isArray(p.polygons) && overpass.isVisible(p) ? [{ ...p, kind: 'part' as const }] : [];
     });
     // Объединение частей (polygon-clipping) дорогое — у сотен частей секунды (relation/3224486), а зовут на каждую
     // перерисовку (выделение, догрузка из API — та приносит новые объекты с теми же координатами): кеш по содержимому
@@ -12376,11 +12383,12 @@ function buildingIndoorImpl(g: BuildingGroup): IndoorFeature[] {
     const own = new Set(complex.features.map((f) => f.key));
     const detached = detachedIndoor(complex.box);
     const houses = overpass.allFeatures().filter((b) => {
-      if (!b.polygons?.length) return false;
+      if (!b.polygons?.length || !overpass.isVisible(b)) return false;
       const [x0, y0, x1, y1] = featureBox(b);
       return !(x1 < complex.box[0] || x0 > complex.box[2] || y1 < complex.box[1] || y0 > complex.box[3]);
     });
     return withSessionIndoor(new Map(complex.features.map((f) => [f.key, f])), complex.box).filter((f) => {
+      if (!overpass.isVisible(f)) return false;
       if (own.has(f.key) || !indoorCreated.has(f.key) || detached.has(f.key)) return true;
       const p = indoorAnchor(f);
       return !p || !houses.some((b) => b.polygons.some((q) => pointInRing(p, q.outer)));
@@ -12742,7 +12750,9 @@ function runOutlineJobs() {
   const idle = window.requestIdleCallback ?? ((cb: () => void) => setTimeout(cb, 50));
   idle(() => {
     outlineIdle = false;
-    const [key, job] = outlineJobs.entries().next().value!;
+    const next = outlineJobs.entries().next().value;
+    if (!next) return;
+    const [key, job] = next;
     outlineJobs.delete(key);
     if (orphanOutlineCache.get(key)?.sig !== job.sig)
       orphanOutlineCache.set(key, { sig: job.sig, out: timed('контуры indoor без здания (комплекс)', () => complexOutline(`${key}:${job.sig.length}`, job.orphans)) });
@@ -12829,13 +12839,13 @@ function updateIndoorBadges() {
   if (focus || !buildingsView.shown || map.getZoom() < BADGE_MIN_ZOOM) return indoorBadges.set([]);
   // С правками: нарисованные и рассечённые помещения — тоже, удалённые — нет
   const indoor = withSessionIndoor(new Map(overpass.indoorIn(bbox).map((f) => [f.key, f])), bbox)
-    .filter((f) => INDOOR_PLAN_KINDS.has(f.kind) && !f.line && f.polygons.length);
+    .filter((f) => INDOOR_PLAN_KINDS.has(f.kind) && !f.line && f.polygons.length && overpass.isVisible(f));
   if (!indoor.length) return indoorBadges.set([]);
   // Сетка рамок зданий (~50 м) — чтобы не перебирать все здания для каждого помещения
   const CELL = 0.0005;
   const grid = new Map<string, { f: Feature3D; box: Bbox }[]>();
   for (const f of [...overpass.renderedFeatures().map((r) => r.feature), ...underground]) {
-    if (!f.polygons.length) continue;
+    if (!f.polygons.length || !overpass.isVisible(f)) continue;
     let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
     for (const p of f.polygons) for (const [x, y] of p.outer) { w = Math.min(w, x); e = Math.max(e, x); s = Math.min(s, y); n = Math.max(n, y); }
     if (e < bbox[0] || w > bbox[2] || n < bbox[1] || s > bbox[3]) continue;
@@ -12938,8 +12948,9 @@ function orphanComplexes(bbox: Bbox, bg = false): Complex[] {
   const hit = complexCache.get(sig);
   if (hit) { complexLast.set(regionKey, hit); return hit; }
   if (bg) {
+    const visibility = overpass.visibilityRevision;
     indoorWorkerComplexes(sig, fs).then((groups) => {
-      if (!groups) return;
+      if (!groups || visibility !== overpass.visibilityRevision) return;
       const out = groups.map((g) => ({ key: g.key, box: g.box, features: g.idx.map((i) => fs[i]) }));
       complexCache.set(sig, out);
       if (complexCache.size > 6) complexCache.delete(complexCache.keys().next().value!);
@@ -18473,7 +18484,7 @@ function applyFixes(list: Issue[]) {
   const detach = list.filter((i) => i.fix?.detachNode);
   if (detach.length) {
     // Дорогам узла — один новый узел в той же точке (между собой они остаются связаны), рельсы — на прежнем
-    const roads = new Map<string, RoadWay>(overpass.roads().map((w) => [`way/${w.id}`, w]));
+    const roads = new Map<string, RoadWay>(liveRoads().map((w) => [`way/${w.id}`, w]));
     const edits: ObjectEdit[] = [], done = new Set<number>();
     for (const i of detach) {
       const { node, ways } = i.fix!.detachNode!;
@@ -18525,7 +18536,7 @@ function applyFixes(list: Issue[]) {
     let f = entity(i.key);
     // Путь дороги (не здания) — в сессию из данных дорог
     if (!f && i.key.startsWith('way/')) {
-      const w = overpass.roads().find((r) => `way/${r.id}` === i.key);
+      const w = liveRoads().find((r) => `way/${r.id}` === i.key);
       if (w) f = session.track({ key: i.key, version: 0, tags: { ...w.tags }, line: { ids: [...w.nodes], coords: [...w.coords] } });
     }
     if (!f && focus) {
@@ -18883,7 +18894,8 @@ function renderOutliner() {
   }
   // Двери — входы на фасаде (узлы контура с entrance=*): клик выбирает вход
   const doors = new Map<number, Record<string, string>>();
-  for (const f of liveFeatures()) if (g.members.includes(f.key)) for (const e of f.entrances ?? []) doors.set(e.id, e.tags);
+  const facade = groupFeatures(g).filter((f) => overpass.isVisible(f));
+  for (const f of facade) for (const e of f.entrances ?? []) doors.set(e.id, e.tags);
   if (doors.size) {
     const label = tr('Двери'), collapsed = collapsedKinds.has(DOORS_GROUP);
     html.push(`<li class="ol-group${collapsed ? ' collapsed' : ''}" data-doors title="${esc(label)}">
@@ -18898,7 +18910,7 @@ function renderOutliner() {
   }
   // Окна по тегам (window=* на узлах контура; при включённых «Окнах по тегам»): клик выбирает окно
   const wins = new Map<number, Record<string, string>>();
-  if (gfx.windows) for (const f of liveFeatures()) if (g.members.includes(f.key)) for (const w of f.windows ?? []) if (isWallWindow(session.get(`node/${w.id}`)?.tags ?? w.tags) && !doors.has(w.id)) wins.set(w.id, session.get(`node/${w.id}`)?.tags ?? w.tags);
+  if (gfx.windows) for (const f of facade) for (const w of f.windows ?? []) if (isWallWindow(w.tags) && !doors.has(w.id)) wins.set(w.id, w.tags);
   if (wins.size) {
     const label = tr('Окна'), collapsed = collapsedKinds.has(WINDOWS_GROUP);
     html.push(`<li class="ol-group${collapsed ? ' collapsed' : ''}" data-windows title="${esc(label)}">
@@ -19973,7 +19985,7 @@ const CONTEXT_INDOOR_REACH = 0.004; // ~300–400 м вокруг здания, 
 function syncContextIndoor(level: Level | undefined) {
   syncContextBoxes(level);
   const on = !!focus && !!level && overpassLayer.contextShown;
-  const sig = on ? `${focus!.key}|${level!.n}|${level!.floor}|${overpass.revision}|${overpass.renderedFeatures().length}|${indoorEditRev}` : '';
+  const sig = on ? `${focus!.key}|${level!.n}|${level!.floor}|${overpass.revision}|${overpass.renderRevision}|${overpass.visibilityRevision}|${indoorEditRev}` : '';
   if (sig === contextIndoorSig) return;
   contextIndoorSig = sig;
   if (!on) { overpassLayer.setContextIndoor([]); return; }
@@ -19990,7 +20002,7 @@ const CONTEXT_BOXES_REACH = 0.002; // ~150–200 м вокруг здания, �
 function syncContextBoxes(level: Level | undefined) {
   const on = !!focus && !level && overpassLayer.contextShown;
   // Правка частей меняет, чей indoor (своё здание или окружение) — и по ревизии сессии
-  const sig = on ? `${focus!.key}|${overpass.revision}|${overpass.renderedFeatures().length}|${indoorEditRev}|${sessionRevision}` : '';
+  const sig = on ? `${focus!.key}|${overpass.revision}|${overpass.renderRevision}|${overpass.visibilityRevision}|${indoorEditRev}|${sessionRevision}` : '';
   if (sig === contextBoxesSig) return;
   contextBoxesSig = sig;
   overpassLayer.setContextBoxes(on ? timed('окружение: коробки этажей indoor', () => contextComplexBoxes(focus!)) : []);
@@ -20002,7 +20014,7 @@ function contextComplexBoxes(g: BuildingGroup) {
   const r = CONTEXT_BOXES_REACH;
   const out: NonNullable<Parameters<typeof overpassLayer.setContextBoxes>[0]> = [];
   // Следы частей своего здания с высотами: где они, коробка окружения не рисуется
-  const feet = groupFeatures(g).filter((f) => f.polygons?.length).map((f) => {
+  const feet = groupFeatures(g).filter((f) => f.polygons?.length && overpass.isVisible(f)).map((f) => {
     const h = computeHeights(f.tags);
     return { min: h.min, top: h.top, polys: f.polygons.map((p) => [[...p.outer, p.outer[0]], ...p.inners.map((r) => [...r, r[0]])]) };
   });
@@ -20050,15 +20062,16 @@ function contextIndoorPlans(g: BuildingGroup, level: Level) {
   const r = CONTEXT_INDOOR_REACH;
   const own = new Set(buildingIndoor(g).map((f) => f.key)), members = new Set(g.members);
   // Здания с indoor внутри: по отрисованным объектам карты. От этажа набор не зависит — при смене этажа из кэша
-  const rendered = timed('окружение: объекты карты', () => overpass.renderedFeatures());
+  const rendered = timed('окружение: объекты карты', () => overpass.renderedFeatures().filter(({ feature }) => overpass.isVisible(feature)));
   // Скрытые подземные части — тоже здания: indoor в них (платформа метро в building:part + room=platform без
   // indoor) из комплексов без здания исключён orphanIndoor, и без них не попал бы ни в один план
   const hidden = hiddenUnderground();
-  const bsig = `${g.key}|${overpass.revision}|${rendered.length}|${hidden.length}|${indoorEditRev}|${sessionRevision}`;
+  const viewRev = `${overpass.revision}|${overpass.renderRevision}|${overpass.visibilityRevision}`;
+  const bsig = `${g.key}|${viewRev}|${indoorEditRev}|${sessionRevision}`;
   let buildings = contextBuildingsCache?.sig === bsig ? contextBuildingsCache.buildings : undefined;
   if (!buildings) {
     const found = buildings = new Map<string, BuildingGroup>();
-    const anchors = timed('окружение: точки indoor', () => overpass.indoorIn([w - r, s - r, e + r, n + r]).filter((f) => !own.has(f.key)).map(indoorAnchor).filter((p): p is LonLat => !!p));
+    const anchors = timed('окружение: точки indoor', () => overpass.indoorIn([w - r, s - r, e + r, n + r]).filter((f) => !own.has(f.key) && overpass.isVisible(session.get(indoorKey(f.key)) ?? f)).map(indoorAnchor).filter((p): p is LonLat => !!p));
     if (anchors.length) {
       // Сетка точек: здание проверяет только точки своих клеток
       const CELL = 0.0005, cell = (x: number, y: number) => `${Math.floor(x / CELL)},${Math.floor(y / CELL)}`;
@@ -20087,7 +20100,7 @@ function contextIndoorPlans(g: BuildingGroup, level: Level) {
   const at = level.floor + 0.3;
   const plans: ContextPlan[] = [];
   for (const ng of buildings.values()) {
-    const csig = `${g.key}|${level.floor}|${overpass.revision}|${indoorEditRev}|${ng.members.join(',')}`;
+    const csig = `${g.key}|${level.floor}|${overpass.revision}|${overpass.visibilityRevision}|${indoorEditRev}|${ng.members.join(',')}`;
     // По этажам: при возврате на этаж планы соседей уже готовы
     const ckey = `${ng.key}|${level.floor}`;
     const cached = contextPlanCache.get(ckey);
@@ -20099,7 +20112,7 @@ function contextIndoorPlans(g: BuildingGroup, level: Level) {
   }
   // Indoor без здания (вестибюли метро, подземные переходы): этажи — по indoor=level, иначе по 3 м от земли
   // Каждый комплекс — свой план со своим ключом: выбирается кликом, открывается двойным
-  const osig = `${g.key}|${level.floor}|${overpass.revision}|${indoorEditRev}|${rendered.length}`;
+  const osig = `${g.key}|${level.floor}|${viewRev}|${indoorEditRev}`;
   if (orphanPlansCache?.sig !== osig) {
     const list: ContextPlan[] = [];
     for (const c of timed('окружение: indoor без здания', () => orphanComplexes([w - r, s - r, e + r, n + r]))) {
@@ -20230,7 +20243,7 @@ function orphanIndoor(bbox: Bbox, bg = false): IndoorFeature[] {
     const t0 = performance.now();
     const grid = new Map<string, Feature3D[]>();
     for (const f of [...overpass.renderedFeatures().map((r) => r.feature), ...hiddenUnderground()]) {
-      if (!f.polygons?.length) continue;
+      if (!f.polygons?.length || !overpass.isVisible(f)) continue;
       const [x0, y0, x1, y1] = featureBox(f);
       for (let i = Math.floor(x0 / CELL); i <= Math.floor(x1 / CELL); i++) for (let j = Math.floor(y0 / CELL); j <= Math.floor(y1 / CELL); j++) {
         const k = `${i},${j}`; const a = grid.get(k); if (a) a.push(f); else grid.set(k, [f]);
@@ -20278,9 +20291,9 @@ function detachedIndoor(bbox: Bbox, bg = false): Set<string> {
   const quick = detachedQuick.get(region);
   if (quick && quick.rev === overpass.revision) return quick.out;
   // Подпись по содержимому, а не по ревизии тайлов: тайл где-то в стороне (или тот же ответ заново) пересчёта не требует
-  const fsAll = overpass.indoorIn(b);
+  const fsAll = overpass.indoorIn(b).filter((f) => overpass.isVisible(session.get(indoorKey(f.key)) ?? f));
   const buildingsAll = overpass.allFeatures().filter((f) => {
-    if (!f.polygons?.length) return false;
+    if (!f.polygons?.length || !overpass.isVisible(f)) return false;
     const [x0, y0, x1, y1] = featureBox(f);
     return !(x1 < b[0] || x0 > b[2] || y1 < b[1] || y0 > b[3]);
   });
@@ -20297,8 +20310,9 @@ function detachedIndoor(bbox: Bbox, bg = false): Set<string> {
   if (bg) {
     const prev = detachedLast.get(regionKey);
     const rev = overpass.revision;
+    const visibility = overpass.visibilityRevision;
     indoorWorkerDetached(sig, fsAll, buildingsAll, groupKeys).then((res) => {
-      if (!res) return;
+      if (!res || visibility !== overpass.visibilityRevision) return;
       detachedQuick.set(region, { rev, out: res });
       if (detachedCache.size > 8) detachedCache.delete(detachedCache.keys().next().value!);
       detachedCache.set(sig, res);
@@ -20758,9 +20772,11 @@ const passagePreview = new Map<string, { ids: number[]; coords: LonLat[]; width?
 function livePassage(p: PassageWay, preview = false): PassageWay | undefined {
   const key = `way/${p.id}`;
   if (session.isDeleted(key)) return;
-  const pre = preview ? passagePreview.get(key) : undefined;
-  if (pre) { const tags = session.get(key)?.tags ?? p.tags; return { ...p, tags: pre.width ? { ...tags, width: writeLength(pre.width) } : tags, nodes: pre.ids, coords: pre.coords }; }
   const e = session.get(key);
+  const tags = e?.tags ?? p.tags;
+  if (!overpass.isVisible({ tags })) return;
+  const pre = preview ? passagePreview.get(key) : undefined;
+  if (pre) return { ...p, tags: pre.width ? { ...tags, width: writeLength(pre.width) } : tags, nodes: pre.ids, coords: pre.coords };
   if (!e) return p.id < 0 ? undefined : p;
   // Снят tunnel=building_passage — больше не арка
   if (e.tags.tunnel !== 'building_passage') return;
@@ -20776,7 +20792,7 @@ setPassages((f) => {
 /** Арки здания — indoor-объектами (линия этажа 0): выбор, панель свойств и «Форма» — как у indoor-путей. */
 let passageFeatureCache: { sig: string; list: IndoorFeature[] } | undefined;
 function passageFeatures(g: BuildingGroup): IndoorFeature[] {
-  const sig = `${g.key}|${overpass.revision}|${sessionRevision}`;
+  const sig = `${g.key}|${overpass.revision}|${overpass.visibilityRevision}|${sessionRevision}`;
   if (passageFeatureCache?.sig === sig) return passageFeatureCache.list;
   const feats = groupFeatures(g).filter((f) => f.polygons.length);
   const box = feats.map(featureBox).reduce<Bbox | undefined>((a, b) => a ? [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])] : b, undefined);
@@ -22227,22 +22243,41 @@ function applyDate() {
   if (on) url.searchParams.set('date', ohm.date); else url.searchParams.delete('date');
   if (url.href !== location.href) history.replaceState(history.state, '', url);
   const span = on ? dateSpan(ohm.date) : undefined;
+  const hiddenEntrance = selectedEntrances().some((id) => {
+    const tags = session.get(`node/${id}`)?.tags ?? entranceTags(id);
+    return !!span && !!tags && !existsIn(tags, span);
+  });
   if (map.getSource('ohm')) applyBasemapDate(map, 'ohm', span);
   overpass.setFeatureFilter(span === undefined ? () => true : (f) => existsIn(f.tags, span));
   if (on) void syncWayback(span!.to);
-  overpass.setTreeFilter(span ? ohm.date : '', span === undefined ? () => true : (d) => existsIn(d as Record<string, string>, span));
   // Ограждения, ворота и модели 3dmr — по тому же фильтру
   scheduleBarriers();
   scheduleModels();
-  // В режиме здания сцена — своя, не из тайлов: части не той даты скрываем в ней
-  if (focus && syncFocusHidden(true)) {
-    outlinerUnhover();
-    if (selection.some((k) => focusDated.has(k))) select(undefined);
+  // Результаты фоновой сборки предыдущей даты не подставляем, пока строится новая.
+  complexLast.clear();
+  detachedLast.clear();
+  mapPlanJobs.clear();
+  mapIndoorCache.clear();
+  outlineJobs.clear();
+  orphanOutlineCache.clear();
+  updateUndergroundOutlines(hiddenUnderground());
+  overpassLayer.setMapIndoor([]);
+  indoorBadges.set([]);
+  scheduleIndoorBadges();
+  if (hiddenEntrance) select(undefined);
+  if (indoorSelection.some((f) => !overpass.isVisible(session.get(indoorKey(f.key)) ?? f))) selectIndoor(undefined);
+  // Отдельная сцена здания: пересобираем проёмы и обновляем видимость частей и планы.
+  if (focus) {
+    overpassLayer.previewFocusFeatures(groupFeatures(focus));
+    if (syncFocusHidden(true)) {
+      outlinerUnhover();
+      if (selection.some((k) => focusDated.has(k))) select(undefined);
+    }
     renderOutliner();
+    renderLevels();
+    renderIssues();
   }
-  // Indoor может смениться даже при неизменном наборе частей здания.
-  if (focus) { renderLevels(); renderIssues(); }
-  if (roadSelection.some((r) => !overpass.isVisible(r))) {
+  if (roadSelection.some((r) => !overpass.isVisible(session.get(r.key) ?? r))) {
     roadSelection = [];
     roadsLayer.select([]);
     infoEl.innerHTML = '';

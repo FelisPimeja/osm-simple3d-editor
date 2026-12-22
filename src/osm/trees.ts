@@ -25,7 +25,7 @@ function lifeDates(tags: Record<string, string>): LifeDates | undefined {
   return { ...(tags.start_date ? { start_date: tags.start_date } : {}), ...(tags.end_date ? { end_date: tags.end_date } : {}) };
 }
 /** Полоса без деревьев леса вдоль дороги, рельсов или водотока: ось и полуширина полосы с отступом, м. */
-export interface Clearance { line: LonLat[]; r: number }
+export interface Clearance { line: LonLat[]; r: number; dates?: LifeDates | null }
 export interface TreeData {
   points: TreePoint[]; rows: TreeRow[]; woods: WoodArea[]; clear?: Clearance[];
   /** Леса-мультиполигоны, задевающие тайл, но собранные не в нём (их пути — за границей): догружаются по id, если ни один тайл их не держит. */
@@ -156,7 +156,7 @@ export function parseTrees(elements: OsmElement[]): TreeData {
   const clear: Clearance[] = [];
   for (const w of ways.values()) {
     const half = w.tags && clearHalf(w.tags);
-    if (half) { const line = coords(w.nodes); if (line && line.length >= 2) clear.push({ line, r: half }); }
+    if (half) { const line = coords(w.nodes); if (line && line.length >= 2) clear.push({ line, r: half, dates: lifeDates(w.tags!) ?? null }); }
     if (w.tags?.natural === 'tree_row') {
       const line = coords(w.nodes);
       if (line && line.length >= 2) rows.push(rowFromWay(`way/${w.id}`, w.tags, w.nodes.slice(), line));

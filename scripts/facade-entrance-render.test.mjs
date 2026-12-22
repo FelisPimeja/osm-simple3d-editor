@@ -36,6 +36,32 @@ test('facade entrance stays visible on the map while floor mode uses the door op
  assert.equal(fills[0].material.clippingPlanes,null);
  assert.equal(line.material.clippingPlanes,null);
 });
+
+test('plain and coloured facade doors use facade lighting and have a stencil shadow pass', () => {
+ const ll=([x,y])=>[37+x/(111320*Math.cos(55*Math.PI/180)),55+y/111320];
+ const f={key:'way/1',id:1,type:'way',version:1,kind:'building',hasParts:false,tags:{building:'yes',height:'9'},
+  polygons:[{outer:[[0,0],[5,0],[10,0],[10,10],[5,10],[0,10]].map(ll),outerIds:[1,2,3,4,5,6],inners:[]}],
+  entrances:[{id:2,tags:{entrance:'yes'}},{id:5,tags:{entrance:'yes',colour:'#884422'}}]};
+ const layer=new BuildingsLayer('test');
+ layer.setGroup('map',[f],[37,55]);
+ const group=layer.groups.get('map');
+ const fills=group.entranceObj.children.filter(o=>o.isMesh);
+ const shaded=group.entranceShade.children;
+ assert.equal(fills.length,2);
+ assert.deepEqual(fills.map(o=>o.material.color.getHexString()),['ffffff','884422']);
+ for(const [i,fill] of fills.entries()){
+  assert.ok(fill.material.isMeshLambertMaterial);
+  assert.equal(fill.geometry.getAttribute('normal').count,fill.geometry.getAttribute('position').count);
+  assert.equal(shaded[i].geometry,fill.geometry);
+  assert.equal(shaded[i].material.color.getHexString(),fill.material.color.getHexString());
+  assert.equal(shaded[i].material.stencilWrite,true);
+  const shader={uniforms:{},vertexShader:'#include <begin_vertex>',fragmentShader:'#include <aomap_fragment>\n#include <colorspace_fragment>'};
+  fill.material.onBeforeCompile(shader);
+  assert.ok(shader.uniforms.sunMatrix);
+  assert.match(shader.fragmentShader,/sunShadeMul \* \(1\.0 - 0\.10 \* facadeShade\)/);
+ }
+});
+
 test('off-contour copied windows cut facade geometry in map and building modes',async()=>{
  const THREE=await import('three');
  const ll=([x,y])=>[37+x/(111320*Math.cos(55*Math.PI/180)),55+y/111320];

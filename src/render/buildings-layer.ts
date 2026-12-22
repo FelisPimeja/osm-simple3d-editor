@@ -166,7 +166,19 @@ const DOOR_SILL_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xf97316, side: 
 const DOOR_AXIS_MATERIAL = new THREE.LineDashedMaterial({ color: 0x2563eb, dashSize: 0.12, gapSize: 0.08, depthTest: false, depthWrite: false });
 export const DOOR_SELECTED_MATERIAL = new THREE.MeshBasicMaterial({ color: 0x2563eb });
 /** Вход на фасаде (entrance=*): белый прямоугольник 1×2 м чуть перед стеной, с тёмной обводкой. */
-const ENTRANCE_MATERIAL = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+const ENTRANCE_MATERIAL = new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+ENTRANCE_MATERIAL.onBeforeCompile = (shader) => sunShadowShader(shader);
+const entranceShades = new WeakMap<THREE.Material, THREE.MeshLambertMaterial>();
+function entranceShade(material: THREE.MeshLambertMaterial) {
+  let shade = entranceShades.get(material);
+  if (!shade) {
+    shade = material.clone();
+    shade.onBeforeCompile = (shader) => sunShadowShader(shader, true);
+    stencilTest(shade, true, false);
+    entranceShades.set(material, shade);
+  }
+  return shade;
+}
 const OPEN_ENTRANCE_MARKER = new THREE.MeshBasicMaterial({ color: 0xf59e0b, side: THREE.DoubleSide, transparent: true, opacity: 0.4, depthWrite: false });
 const OPEN_ENTRANCE_SELECTED = OPEN_ENTRANCE_MARKER.clone();
 OPEN_ENTRANCE_SELECTED.color.setHex(0x2563eb);
@@ -179,10 +191,15 @@ const CANOPY_MATERIAL = new THREE.MeshLambertMaterial({ color: 0xffffff, side: T
 /** Козырёк выделенного здания (или выбранного входа) — цветом выделения, как и сам объём. */
 const CANOPY_SELECTED_MATERIAL = new THREE.MeshLambertMaterial({ color: HIGHLIGHT, side: THREE.DoubleSide });
 /** Полотно входа своего цвета (colour=*): копия ENTRANCE_MATERIAL с теми же плоскостями среза. */
-const entranceTints = new Map<string, THREE.MeshBasicMaterial>();
-function entranceTintMaterial(hex: string): THREE.MeshBasicMaterial {
+const entranceTints = new Map<string, THREE.MeshLambertMaterial>();
+function entranceTintMaterial(hex: string): THREE.MeshLambertMaterial {
   let m = entranceTints.get(hex);
-  if (!m) { m = ENTRANCE_MATERIAL.clone(); m.color.set(hex); entranceTints.set(hex, m); }
+  if (!m) {
+    m = ENTRANCE_MATERIAL.clone();
+    m.onBeforeCompile = ENTRANCE_MATERIAL.onBeforeCompile;
+    m.color.set(hex);
+    entranceTints.set(hex, m);
+  }
   m.clippingPlanes = ENTRANCE_MATERIAL.clippingPlanes;
   return m;
 }
@@ -927,6 +944,7 @@ class MeshGroup {
   rails?: THREE.Mesh;
   /** Входы на фасадах (entrance=*) и где они стоят — для выбора кликом. */
   entranceObj?: THREE.Group;
+  entranceShade?: THREE.Group;
   entrances: EntrancePlace[] = [];
   /** Теги входов группы (id узла → теги) — для подписей номера и квартир. */
   entranceTags = new Map<number, Record<string, string>>();
@@ -936,6 +954,7 @@ class MeshGroup {
     this.scene.remove(this.entranceObj);
     this.entranceObj.traverse((o) => { if ((o instanceof THREE.Mesh || o instanceof THREE.LineSegments) && o.geometry !== DOOR_GEO) o.geometry.dispose(); });
     this.entranceObj = undefined;
+    this.entranceShade = undefined;
   }
 
   disposeShade() {
@@ -1535,6 +1554,15 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (on) this.sunShadow.render(this.renderer!, groups.flatMap((g) => { const v = this.shadowVolumes(g); return v ? [{ mesh: v.occluder, model: g.model, hulls: v.hulls }] : []; }));
     if (this.drawTarget) this.renderer!.setRenderTarget(this.drawTarget);
   }
+
+  private bindSunShadow(mesh: THREE.Mesh, g: MeshGroup) {
+    const before = mesh.onBeforeRender;
+    mesh.onBeforeRender = (...args) => {
+      before.apply(mesh, args);
+      SUN_SHADOW.matrix.value.copy(this.sunShadow.light).multiply(g.model);
+      SUN_SHADOW.frame.value.copy(this.sunShadow.toFrame).multiply(g.model);
+    };
+  }
   private resetState() {
     this.renderer!.resetState();
     if (this.drawTarget) this.renderer!.setRenderTarget(this.drawTarget);
@@ -1723,7 +1751,24 @@ export class BuildingsLayer implements CustomLayerInterface {
       const unghost = ghost ? this.ghostGroup(g, pass) : () => {};
       const unlit = shaded?.get(g);
       if (unlit) { stencilTest(MATERIAL, true, true); stencilTest(THIN_MATERIAL, true, true); stencilTest(UNLIT_MATERIAL, true, false); stencilTest(UNLIT_THIN_MATERIAL, true, false); g.scene.add(unlit); }
+      const doors = unlit && g.entranceShade;
+      const litDoors: THREE.Material[] = [];
+      if (doors) {
+        for (const child of g.entranceObj!.children) {
+          if (!(child instanceof THREE.Mesh)) continue;
+          const shade = entranceShades.get(child.material);
+          if (!shade) continue;
+          shade.clippingPlanes = child.material.clippingPlanes;
+          stencilTest(child.material, true, true);
+          litDoors.push(child.material);
+        }
+        g.scene.add(doors);
+      }
       try { renderer.render(g.scene, g.camera); } finally {
+        if (doors) {
+          g.scene.remove(doors);
+          for (const material of litDoors) stencilTest(material, false, true);
+        }
         unghost(); restore(); EDGE_MATERIAL.opacity = edgeOpacity;
         if (unlit) { g.scene.remove(unlit); stencilTest(MATERIAL, false, true); stencilTest(THIN_MATERIAL, false, true); }
       }
@@ -7846,6 +7891,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (preview && g === this.groups.get(FOCUS_GROUP)) best.set(preview.id, { place: { id: preview.id, ...preview.place }, rank: -Infinity });
     if (!best.size) return;
     const root = new THREE.Group();
+    const shadeRoot = new THREE.Group();
     const plain: number[] = [], selected: number[] = [], lines: number[] = [], lowerDoors: number[] = [];
     const markers: number[] = [], selectedMarkers: number[] = [];
     /** Входы со своим цветом (colour=*) — по цвету отдельным мешем. */
@@ -7967,6 +8013,16 @@ export class BuildingsLayer implements CustomLayerInterface {
       mesh.renderOrder = 1;
       mesh.frustumCulled = false;
       root.add(mesh);
+      if (mat instanceof THREE.MeshLambertMaterial) {
+        geom.computeVertexNormals();
+        this.bindSunShadow(mesh, g);
+        const shade = entranceShade(mat);
+        const shaded = new THREE.Mesh(geom, shade);
+        shaded.renderOrder = mesh.renderOrder;
+        shaded.frustumCulled = false;
+        this.bindSunShadow(shaded, g);
+        shadeRoot.add(shaded);
+      }
     }
     // Выбранный — точка узла на контуре у основания (за неё вход и переносят), как у дверей на плане этажа
     for (const sel of g.entrances.filter((e) => this.entrancesSelected.includes(e.id) && !onPlan(e))) {
@@ -8003,6 +8059,10 @@ export class BuildingsLayer implements CustomLayerInterface {
     // После граней зданий: в режиме контуров они пишут только глубину — обводки входов за стенами прячутся
     root.renderOrder = 1;
     g.entranceObj = root;
+    if (shadeRoot.children.length) {
+      shadeRoot.renderOrder = root.renderOrder;
+      g.entranceShade = shadeRoot;
+    }
     g.scene.add(root);
   }
 
@@ -8504,7 +8564,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     g.mesh = new THREE.Mesh(geom, [MATERIAL, THIN_MATERIAL]);
     g.mesh.frustumCulled = false; // своя матрица проекции — штатный culling не годится
     paneEyeHook(g.mesh, g.silhouetteEye);
-    { const pane = g.mesh.onBeforeRender, model = g.model; g.mesh.onBeforeRender = (...a) => { pane(...a); SUN_SHADOW.matrix.value.copy(this.sunShadow.light).multiply(model); SUN_SHADOW.frame.value.copy(this.sunShadow.toFrame).multiply(model); }; }
+    this.bindSunShadow(g.mesh, g);
     g.scene.add(g.mesh);
     timed('геометрия: стекло', () => this.rebuildGlass(g));
     buildPassageRails(g);

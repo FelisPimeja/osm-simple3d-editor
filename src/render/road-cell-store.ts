@@ -9,6 +9,7 @@ const STORE = 'cells';
 const MAX_CELLS = 300;
 /** Как часто обновлять отметку использования ячейки. */
 const TOUCH_MS = 3_600_000;
+const READ_TIMEOUT_MS = 2_000;
 
 /**
  * Версия сборки дорог: ячейка, собранная другим кодом, не годится. В проде — номер сборки, в dev — хеш исходников
@@ -37,6 +38,8 @@ class RoadCellStore {
   private opened?: IDBDatabase;
   private puts = 0;
   private v?: string;
+  private unavailable = false;
+  private pendingReads = 0;
 
   private open(): Promise<IDBDatabase | undefined> {
     this.db ??= new Promise((resolve) => {
@@ -52,24 +55,75 @@ class RoadCellStore {
   }
 
   async get(key: string): Promise<RoadMeshData | undefined> {
+    if (this.unavailable) return undefined;
+    const started = performance.now();
+    const progress = { opened: false, versionReady: false, transactionStarted: false, requestDone: false, transaction: 'pending' };
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    this.pendingReads++;
+    try {
+      return await Promise.race([
+        this.read(key, progress, () => {
+          if (timedOut) console.info('дороги: IndexedDB ответила после тайм-аута', JSON.stringify({
+            key, elapsedMs: Math.round(performance.now() - started), ...progress,
+          }));
+        }),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => {
+            if (!this.unavailable) {
+              timedOut = true;
+              console.warn('дороги: кэш IndexedDB не ответил, продолжаем без него', JSON.stringify({
+                key, elapsedMs: Math.round(performance.now() - started), pendingReads: this.pendingReads,
+                visibility: document.visibilityState, ...progress,
+              }));
+            }
+            this.unavailable = true;
+            resolve(undefined);
+          }, READ_TIMEOUT_MS);
+        }),
+      ]);
+    } finally { clearTimeout(timer); this.pendingReads--; }
+  }
+
+  private async read(
+    key: string,
+    progress: { opened: boolean; versionReady: boolean; transactionStarted: boolean; requestDone: boolean; transaction: string },
+    onSettled: () => void,
+  ): Promise<RoadMeshData | undefined> {
     const t = performance.now();
-    const [db, v] = await Promise.all([this.open(), version]);
+    const [db, v] = await Promise.all([
+      this.open().then(db => { progress.opened = true; return db; }),
+      version.then(v => { progress.versionReady = true; return v; }),
+    ]);
     this.v = v;
-    if (!db) return undefined;
+    if (!db || this.unavailable) { onSettled(); return undefined; }
     const rec = await new Promise<CellRecord | undefined>((resolve) => {
       try {
         // Чтение — в readonly: readwrite-транзакции идут строго по очереди, и чтения нужных ячеек ждали за записями
         // (и перезаписями) мегабайтных ненужных
-        const req = db.transaction(STORE, 'readonly').objectStore(STORE).get(`${v}|${key}`);
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).get(`${v}|${key}`);
+        progress.transactionStarted = true;
+        tx.oncomplete = () => { progress.transaction = 'complete'; };
+        tx.onabort = () => {
+          progress.transaction = tx.error?.name ?? 'aborted';
+          resolve(undefined);
+        };
         req.onsuccess = () => {
+          progress.requestDone = true;
           const r = req.result as CellRecord | undefined;
           // Отметка использования (давно не нужные вытесняются первыми) — не чаще раза в TOUCH_MS: это перезапись всей ячейки
-          if (r && Date.now() - r.at > TOUCH_MS) { try { db.transaction(STORE, 'readwrite').objectStore(STORE).put({ ...r, at: Date.now() }); } catch { /* нет хранилища */ } }
+          if (!this.unavailable && r && Date.now() - r.at > TOUCH_MS) { try { db.transaction(STORE, 'readwrite').objectStore(STORE).put({ ...r, at: Date.now() }); } catch { /* нет хранилища */ } }
           resolve(r);
         };
-        req.onerror = () => resolve(undefined);
+        req.onerror = () => {
+          progress.requestDone = true;
+          progress.transaction = req.error?.name ?? 'request error';
+          resolve(undefined);
+        };
       } catch { resolve(undefined); }
     });
+    onSettled();
     if (rec) recordMs('дороги: ячейка из IndexedDB', performance.now() - t);
     return rec?.data;
   }
@@ -78,7 +132,7 @@ class RoadCellStore {
   put(key: string, data: RoadMeshData) {
     // Синхронно (база открыта и версия известна после первого get): копия снимается до того, как data уйдёт в сцену
     const db = this.opened, v = this.v;
-    if (!db || v === undefined) return;
+    if (this.unavailable || !db || v === undefined) return;
     try {
       db.transaction(STORE, 'readwrite').objectStore(STORE).put({ key: `${v}|${key}`, at: Date.now(), data } satisfies CellRecord);
     } catch { return; }

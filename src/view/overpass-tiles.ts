@@ -105,6 +105,7 @@ export class OverpassTiles {
   private readonly memberGroup = new Map<string, string>();
   /** Тайлы, перезапрошенные кнопкой: до прихода ответа считаются загружающимися в индикаторе. */
   private readonly reloading = new Map<string, number>(); // ключ → число неудачных попыток
+  private readonly apiReloads = new Set<string>();
   lastApiError?: string;
   /** Перезапрос не удался после всех попыток — в индикаторе это «ждут повтора». */
   private readonly reloadFailed = new Set<string>();
@@ -185,6 +186,7 @@ export class OverpassTiles {
     this.groups.clear();
     this.memberGroup.clear();
     this.reloading.clear();
+    this.apiReloads.clear();
     this.reloadFailed.clear();
     this.stored = new Set();
     this.pool = new RequestPool([source.api]);
@@ -576,9 +578,9 @@ export class OverpassTiles {
 
   /** Пересчитать нужные тайлы после движения карты. */
   update() {
-    const near = this.mode === 'full' ? this.visibleTiles() : [];
+    const near = [...this.apiReloads, ...(this.mode === 'full' ? this.visibleTiles() : [])];
     this.networkWanted = new Set(near);
-    this.wanted = this.mode === 'off' ? [] : [...new Set([...near, ...this.cachedVisibleTiles()])];
+    this.wanted = [...new Set([...near, ...(this.mode === 'off' ? [] : this.cachedVisibleTiles())])];
     const wanted = new Set(this.wanted);
     this.updateRoadKeep();
     this.fetchMissingWoods();
@@ -611,7 +613,7 @@ export class OverpassTiles {
   }
 
   private pump() {
-    if (this.mode === 'cached') {
+    if (this.mode === 'cached' && !this.apiReloads.size) {
       // Без сети: только поиск в IndexedDB
       for (const key of this.wanted) if (!this.cache.has(key)) void this.lookup(key);
       return;
@@ -667,7 +669,7 @@ export class OverpassTiles {
     if (this.cache.get(key)?.state !== 'lookup') return; // за время поиска ушли с тайла
     if (stored) {
       // Запись из кеша старше отправленных правок (её успели перезаписать данными до правки) — обновить в фоне
-      if (this.behindUploads([...stored.features, ...stored.groups])) stored.fetchedAt = 0;
+      if (this.apiReloads.has(key) || this.behindUploads([...stored.features, ...stored.groups])) stored.fetchedAt = 0;
       this.cache.set(key, { state: 'ready', ...stored });
       this.evict();
       this.tileReady(key);
@@ -716,7 +718,7 @@ export class OverpassTiles {
       const seen = new Map<string, OsmElement>();
       // Боевой OSM — сначала Overpass: ответ в разы меньше и не тратит лимит скачивания API (509).
       // Отказ, таймаут или неполный ответ — тот же тайл через /map
-      if (USE_OVERPASS && this.source.api === SERVERS.prod.api && overpassFree()) {
+      if (!this.apiReloads.has(key) && USE_OVERPASS && this.source.api === SERVERS.prod.api && overpassFree()) {
         try {
           for (const el of await fetchOverpassTile(tileBbox(key), abort.signal, withRoads)) {
             const id = `${el.type}/${el.id}`;
@@ -779,6 +781,7 @@ export class OverpassTiles {
       const wire = import.meta.env.DEV ? toWire(elements) : undefined;
       this.cache.set(key, { state: 'ready', features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes, wire, fetchedAt, via });
       this.lastApiError = undefined;
+      this.apiReloads.delete(key);
       this.reloading.delete(key);
       this.reloadFailed.delete(key);
       void this.store.put(key, { features, groups, indoor, trees, roads, roadAreas, passages, barriers, modelNodes, wire, fetchedAt, via });
@@ -791,7 +794,7 @@ export class OverpassTiles {
         if (refreshing) refreshing.refreshing = undefined;
         // Недогруженный тайл (показаны не все четверти) не должен остаться «готовым» — загрузится заново
         const cur = this.cache.get(key);
-        if (cur?.state === 'ready' && cur.partial) this.cache.delete(key);
+        if (cur?.state === 'ready' && cur.partial && cur.refreshing === abort) this.cache.delete(key);
         return;
       }
       // Перегрузка или лимит сервера — повторим позже, сервер «остынет». Сетевая ошибка (TypeError) — тоже:
@@ -815,6 +818,7 @@ export class OverpassTiles {
           return;
         }
         if (tries !== undefined) this.reloadFailed.add(key);
+        this.apiReloads.delete(key);
         this.reloading.delete(key);
         // Данные есть — не мучаем сервер, попробуем обновить позже
         refreshing.refreshAfter = Date.now() + REFRESH_RETRY_MS;
@@ -823,10 +827,14 @@ export class OverpassTiles {
       // При перегрузке инстанса повтор сразу уйдёт на другой — пауза короткая;
       // при прочих ошибках — экспоненциальная
       const delay = Math.max(busy ? 1_000 : Math.min(60_000, 2_000 * 2 ** attempts), cooldown ?? 0);
+      if (this.apiReloads.has(key) && attempts + 1 >= RELOAD_ATTEMPTS) {
+        this.apiReloads.delete(key);
+        this.reloading.delete(key);
+      }
       this.cache.set(key, { state: 'error', retryAt: Date.now() + delay, attempts: attempts + 1 });
       this.schedulePump(delay);
     } finally {
-      if (result === 'aborted') this.reloading.delete(key);
+      if (result === 'aborted' && !this.apiReloads.has(key)) this.reloading.delete(key);
       this.pool.release(ep, result, unreachable, cooldown);
       this.pump();
       this.onChange();
@@ -840,6 +848,12 @@ export class OverpassTiles {
   async applySaved(saved: Map<string, { version: number; tags: Record<string, string>; polygons?: Polygon[]; ways?: MemberWay[]; entrances?: Entrance[] }>, savedGroups: BuildingGroup[] = [],
     createdFeatures: Feature3D[] = [], deleted: string[] = []) {
     const gone = new Set(deleted);
+    for (const key of gone) {
+      for (const member of this.groups.get(key)?.members ?? []) {
+        if (this.memberGroup.get(member) === key) this.memberGroup.delete(member);
+      }
+      this.groups.delete(key);
+    }
     // Созданные пути (рассечение) — в тайл, где их центр; ниже patch обновит и их
     for (const f of createdFeatures) {
       const [x, y] = centroid(f.polygons[0].outer);
@@ -853,7 +867,7 @@ export class OverpassTiles {
     const groupFor = (t: { features: Feature3D[] }) => savedGroups.filter((g) => t.features.some((f) => g.members.includes(f.key)));
     const patchGroups = (t: { features: Feature3D[]; groups: BuildingGroup[] }) => {
       const fresh = new Map(groupFor(t).map((g) => [g.key, g]));
-      const out = t.groups.map((g) => {
+      const out = t.groups.filter((g) => !gone.has(g.key)).map((g) => {
         const s = saved.get(g.key);
         return fresh.get(g.key) ?? (s ? { ...g, version: s.version, tags: s.tags } : g);
       });
@@ -862,7 +876,7 @@ export class OverpassTiles {
     };
     const indoorTouched = (t: { indoor?: IndoorFeature[] }) => !!t.indoor?.some((f) => saved.has(f.key) || gone.has(f.key));
     const touched = (t: { features: Feature3D[]; groups: BuildingGroup[]; indoor?: IndoorFeature[] }) =>
-      t.features.some((f) => saved.has(f.key) || gone.has(f.key)) || t.groups.some((g) => saved.has(g.key)) || groupFor(t).length > 0
+      t.features.some((f) => saved.has(f.key) || gone.has(f.key)) || t.groups.some((g) => saved.has(g.key) || gone.has(g.key)) || groupFor(t).length > 0
       || indoorTouched(t);
     // Помещения, стены, двери: теги и контур; точки (перенесённые двери) поправит фоновое обновление тайла
     const patchIndoor = (indoor: IndoorFeature[] | undefined) => indoor?.filter((f) => !gone.has(f.key)).map((f) => {
@@ -964,6 +978,31 @@ export class OverpassTiles {
     this.update();
     this.onChange();
     return n;
+  }
+
+  /** Перезапросить из OSM API тайлы, пересекающие рамку удалённого здания. */
+  reloadArea([w, s, e, n]: Bbox) {
+    const [left, top] = lngLatToTile(w, n, OVERPASS_TILE_ZOOM);
+    const [right, bottom] = lngLatToTile(e, s, OVERPASS_TILE_ZOOM);
+    for (let x = left; x <= right; x++) for (let y = top; y <= bottom; y++) {
+      const key = `${OVERPASS_TILE_ZOOM}/${x}/${y}`;
+      if (this.apiReloads.has(key)) continue;
+      this.apiReloads.add(key);
+      this.reloading.set(key, 0);
+      this.reloadFailed.delete(key);
+      const entry = this.cache.get(key);
+      if (entry?.state === 'ready') {
+        entry.refreshing?.abort();
+        entry.fetchedAt = 0;
+        entry.refreshAfter = undefined;
+      } else if (entry?.state === 'loading') {
+        entry.abort.abort();
+        this.cache.delete(key);
+      } else if (entry?.state === 'error') {
+        this.cache.delete(key);
+      }
+    }
+    this.update();
   }
 
   /** Тайлы рядом с камерой без каркаса OSM (из кеша до него) — перезапросить в фоне (отладочный слой). */

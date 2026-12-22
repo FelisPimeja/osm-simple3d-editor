@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 import { createServer } from 'vite';
-let vite, parseBuildings, buildingRefreshMembers, fetchBuildingElements;
+let vite, parseBuildings, buildingRefreshMembers, fetchBuildingElements, MissingBuildingElement;
 before(async () => {
   globalThis.location = { search: '?server=osm', href: 'http://localhost/?server=osm' };
   vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null }, appType: 'custom' });
   ({ parseBuildings } = await vite.ssrLoadModule('/src/osm/model.ts'));
   ({ buildingRefreshMembers } = await vite.ssrLoadModule('/src/osm/building-refresh.ts'));
-  ({ fetchBuildingElements } = await vite.ssrLoadModule('/src/osm/api.ts'));
+  ({ fetchBuildingElements, MissingBuildingElement } = await vite.ssrLoadModule('/src/osm/api.ts'));
 });
 after(async () => { await vite.close(); delete globalThis.location; });
 const member = (ref, role, type = 'way') => ({ type, ref, role });
@@ -57,4 +57,22 @@ test('API download still rejects missing nodes before parsing or updating the sc
   };
   try { await assert.rejects(fetchBuildingElements('relation/20','https://example.org/api/0.6'),/node\/3/); }
   finally { globalThis.fetch=original; }
+});
+
+test('a deleted root from multi-fetch is confirmed as 410, while 404 stays a plain missing element', async () => {
+  const original = globalThis.fetch;
+  const api = 'https://example.org/api/0.6';
+  try {
+    for (const status of [410, 404]) {
+      const requests = [];
+      globalThis.fetch = async (url) => {
+        requests.push(url);
+        return url.includes('?') ? Response.json({ elements: [{ type: 'relation', id: 20, visible: false }] })
+          : new Response(null, { status });
+      };
+      await assert.rejects(fetchBuildingElements('relation/20', api),
+        (err) => err instanceof MissingBuildingElement && err.key === 'relation/20' && err.gone === (status === 410));
+      assert.deepEqual(requests, [`${api}/relations.json?relations=20`, `${api}/relation/20.json`]);
+    }
+  } finally { globalThis.fetch = original; }
 });

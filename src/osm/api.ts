@@ -189,6 +189,10 @@ export async function fetchElements(keys: string[], api = server().api): Promise
   return out;
 }
 
+export class MissingBuildingElement extends Error {
+  constructor(readonly key: string, readonly gone = false) { super(`OSM: ${key} отсутствует на сервере`); }
+}
+
 /** Актуальное здание: отношение, все вложенные отношения и пути, затем все их узлы. */
 export async function fetchBuildingElements(root: string, api = server().api): Promise<OsmElement[]> {
   const elements = new Map<string, OsmWay | OsmRelation | VersionedNode>();
@@ -196,8 +200,22 @@ export async function fetchBuildingElements(root: string, api = server().api): P
   while (pending.length) {
     const keys = [...new Set(pending)].filter((key) => !elements.has(key));
     if (!keys.length) break;
-    const batch = await fetchElements(keys, api);
-    for (const key of keys) if (!batch.has(key)) throw new Error(`OSM: ${key} отсутствует на сервере`);
+    const batch = await fetchElements(keys, api).catch((err: unknown) => {
+      if (!elements.size && err instanceof ApiError && err.status === 410) throw new MissingBuildingElement(root, true);
+      throw err;
+    });
+    for (const key of keys) {
+      if (batch.has(key)) continue;
+      // Multi-fetch отвечает 200 и скрывает удалённые отношения. Точный endpoint отличает 410 от 404.
+      if (key === root && root.startsWith('relation/')) {
+        try { await getJson(`${api}/${key}.json`); }
+        catch (err) {
+          if (err instanceof ApiError && err.status === 410) throw new MissingBuildingElement(key, true);
+          if (!(err instanceof ApiError) || err.status !== 404) throw err;
+        }
+      }
+      throw new MissingBuildingElement(key);
+    }
     pending = [];
     for (const [key, element] of batch) {
       elements.set(key, element);

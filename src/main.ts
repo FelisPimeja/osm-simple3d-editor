@@ -36,7 +36,7 @@ import { Toasts } from './view/toasts';
 import { entranceIndoorIssue, ROOM_PAIRED_AMENITY, setDeprecatedTags, validateBuilding, validateDuplicates, validateOrphanParts, validateGeometry, jitterEverywhere, selfIntersects, validateIndoor, validateTree, validateSolidWallDoors, validateRepeatedRooms, validateWallPerimeters, validateStackedEscalators, validateUnleveledPois, validateEscalators, validateTags, validateRoadRailNodes, validatePathRoadNodes, validatePathRamps, validateRepeatedLevels, validateTunnelArches, OUTLINE_GROW_SHARE, partGround, type Issue } from './edit/validate';
 import { IndoorBadges, type IndoorBadge } from './view/indoor-badges';
 import { buildPlans, findVoids, voidCaps } from './view/indoor-voids';
-import { completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
+import { ApiError, completeRelations, fetchBuildingElements, fetchElements, fetchNodes, fetchWayRelations, fetchElementRelations, fetchMap, fetchMapSplit, MissingBuildingElement, type Bbox, type OsmElement, type OsmMember, type OsmNode } from './osm/api';
 import { pointOnRemovedWall, materializeRoomWalls, roomTouchesWall, roomWallSpan, type RoomWall, type WallSpan } from './edit/indoor-walls';
 import { isStairEntrance, predictEntrance } from './edit/entrance-predict';
 import { inputMode, type Keyboard } from './edit/keyboard';
@@ -4465,14 +4465,19 @@ async function refreshFocusedBuilding(g: BuildingGroup, requestId: number, manua
   if (josmMode) return;
   if (isComplex(g)) return; // комплекс без здания — не объект OSM, проверять на сервере нечего
   const api = server().api;
+  const originalRoot = isSolo(g) ? g.members[0] : g.key;
   try {
-    let root = isSolo(g) ? g.members[0] : g.key;
+    let root = originalRoot;
     // Здание создано в сессии (например, разрезом отдельного здания) — на сервере его ещё нет
     if (Number(root.split('/')[1]) < 0) return;
     const focusedNow = () => requestId === focusRefreshId && focus?.key === g.key;
     if (focusedNow() && !background) setStatus(tr('Проверяем актуальность здания…'));
     // Отдельное здание могли включить в отношение type=building — тогда открываем его (иначе редактор не узнает)
-    const joined = isSolo(g) ? (await fetchElementRelations(root, api)).find((r) => r.tags?.type === 'building')?.id : undefined;
+    const parents = isSolo(g) ? await fetchElementRelations(root, api).catch((err: unknown) => {
+      if (root.startsWith('relation/') && err instanceof ApiError && err.status === 410) throw new MissingBuildingElement(root, true);
+      throw err;
+    }) : [];
+    const joined = parents.find((r) => r.tags?.type === 'building')?.id;
     if (joined !== undefined) root = `relation/${joined}`;
     const solo = isSolo(g) && joined === undefined;
     const elements = await fetchBuildingElements(root, api);
@@ -4546,7 +4551,30 @@ async function refreshFocusedBuilding(g: BuildingGroup, requestId: number, manua
     }
     return cacheChanged ? 'updated' : 'fresh';
   } catch (err) {
-    if (requestId === focusRefreshId && focus?.key === g.key) setStatus(tr('Не удалось проверить актуальность здания: {error}', { error: (err as Error).message }), true);
+    if (requestId === focusRefreshId && focus?.key === g.key && api === server().api) {
+      setStatus(tr('Не удалось проверить актуальность здания: {error}', { error: (err as Error).message }), true);
+      if (err instanceof MissingBuildingElement && err.gone && err.key === originalRoot && originalRoot.startsWith('relation/')) {
+        const box: Bbox = [Infinity, Infinity, -Infinity, -Infinity];
+        for (const f of groupSources(g)) {
+          const { w, s, e, n } = bboxOf(overpass.cachedFeature(f.key) ?? f);
+          box[0] = Math.min(box[0], w); box[1] = Math.min(box[1], s);
+          box[2] = Math.max(box[2], e); box[3] = Math.max(box[3], n);
+        }
+        leaveDrill(false);
+        clearSelection();
+        focusIndoor.delete(g.key);
+        if (!session.touched(originalRoot) && editGroups.delete(originalRoot)) rebuildGroupIndex();
+        overpass.noteUploaded(new Map(), [originalRoot]);
+        try {
+          await overpass.applySaved(new Map(), [], [], [originalRoot]);
+        } finally {
+          if (api === server().api) {
+            if (box.every(Number.isFinite)) overpass.reloadArea(box);
+            refreshOverpass();
+          }
+        }
+      }
+    }
     else if (background) console.warn('[building refresh]', g.key, err);
     return 'error';
   }
@@ -4693,7 +4721,7 @@ let tilesStale = false;
 /** Объекты, правленные в режиме здания: при выходе перерисовываются только их тайлы. */
 const staleKeys = new Set<string>();
 
-function exitFocus() {
+function exitFocus(refreshTiles = true) {
   if (!focus) return;
   focus = undefined;
   syncTerrain();
@@ -4738,13 +4766,13 @@ function exitFocus() {
     restore(tileLayers);
   });
   syncReloadButton();
-  refreshOverpass(); // камера могла уйти — догружаем тайлы
+  if (refreshTiles) refreshOverpass(); // камера могла уйти — догружаем тайлы
 }
 
 /** Выйти из группы (и из режима одного здания). */
-function leaveDrill() {
+function leaveDrill(refreshTiles = true) {
   drill = undefined;
-  exitFocus();
+  exitFocus(refreshTiles);
 }
 
 /** Выйти из режима одного здания, оставив группу выделенной. */

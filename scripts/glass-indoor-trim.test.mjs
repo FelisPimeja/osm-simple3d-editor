@@ -3,14 +3,48 @@ import { readFileSync } from 'node:fs';
 import { before, after, test } from 'node:test';
 import { createServer } from 'vite';
 
-let vite, trimCoplanarWalls, BuildingsLayer;
+let vite, trimCoplanarWalls, BuildingsLayer, shadeBudget;
 before(async () => {
   globalThis.window = {};
   vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null }, appType: 'custom' });
   ({ trimCoplanarWalls } = await vite.ssrLoadModule('/src/render/shell-trim.ts'));
   ({ BuildingsLayer } = await vite.ssrLoadModule('/src/render/buildings-layer.ts'));
+  ({ shadeBudget } = await vite.ssrLoadModule('/src/render/ground-shade.ts'));
 });
 after(async () => { delete globalThis.window; await vite?.close(); });
+
+test('a tile keeps its ground shadow until its rebuilt geometry gets a replacement', () => {
+  const layer = new BuildingsLayer('test');
+  const center = [36.825824, -1.281511];
+  const [x, y] = center;
+  const outer = [center, [x + 0.0001, y], [x + 0.0001, y + 0.0001], [x, y + 0.0001]];
+  const building = { key: 'way/1', type: 'way', id: 1, version: 1, kind: 'building', hasParts: false,
+    tags: { building: 'yes', height: '6' }, polygons: [{ outer, inners: [] }] };
+  const previousBudget = { ...shadeBudget };
+  try {
+    layer.setGroup('tile', [building], center);
+    const group = layer.groups.get('tile');
+    shadeBudget.until = Infinity;
+    const first = layer.shadeMesh(group);
+    assert.ok(first);
+    let disposed = false;
+    first.geometry.addEventListener('dispose', () => { disposed = true; });
+
+    layer.patchGroup('tile', [{ ...building, tags: { ...building.tags, height: '9' } }], []);
+    shadeBudget.until = 0;
+    assert.equal(layer.shadeMesh(group), first);
+    assert.equal(disposed, false);
+
+    shadeBudget.until = Infinity;
+    const next = layer.shadeMesh(group);
+    assert.ok(next);
+    assert.notEqual(next, first);
+    assert.equal(disposed, true);
+  } finally {
+    layer.clear();
+    Object.assign(shadeBudget, previousBudget);
+  }
+});
 
 function quad(x0, x1, z0, z1, y = 0) {
   return [x0, y, z0, x1, y, z0, x1, y, z1, x0, y, z0, x1, y, z1, x0, y, z1];

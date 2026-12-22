@@ -438,8 +438,6 @@ export interface GraphicsOptions {
   windowsNeighbours?: boolean;
 }
 
-/** Дальность теней на земле: радиус вокруг центра карты в половинах ширины кадра. */
-const SHADE_RADIUS = 1.3;
 /** Высота здания, при которой затемнение основания достигает полной силы, м. */
 const AO_FULL_DEPTH_HEIGHT = 6;
 /** Яркость у основания высокого здания. */
@@ -933,7 +931,7 @@ class MeshGroup {
   };
 
   /** Затенение земли группы (ground-shade.ts) и по какой геометрии посчитано. */
-  shade?: { of: THREE.BufferGeometry; sig: string; mesh?: THREE.Mesh };
+  shade?: { of: THREE.BufferGeometry; sig: string; visibility: string; mesh?: THREE.Mesh };
   /** Силуэт для трафарета теней на рельефе (buildings-layer maskGeometry). */
   shadeMaskGeo?: { of: THREE.BufferGeometry; rev: number; geo: THREE.BufferGeometry };
   /** Тайл показан блоками и ещё собирается. */
@@ -965,8 +963,9 @@ class MeshGroup {
   /** Тень, которая считается в воркере: по какой подписи и геометрии (ответ к другой — устарел). */
   shadeJob?: { sig: string; of: THREE.BufferGeometry };
 
-  disposeMesh() {
-    this.disposeShade();
+  disposeMesh(keepShade = false) {
+    if (keepShade) this.shadeJob = undefined;
+    else this.disposeShade();
     this.shadeMaskGeo?.geo.dispose(); this.shadeMaskGeo = undefined;
     this.disposeEntrances();
     this.disposeEdges();
@@ -1242,19 +1241,10 @@ export class BuildingsLayer implements CustomLayerInterface {
     const target = this.shadeTarget ??= new THREE.WebGLRenderTarget(w, h, { depthBuffer: false, samples: soft ? 0 : 4 });
     if (target.width !== w || target.height !== h) target.setSize(w, h);
     const main = this.drawMain(options);
-    // Дальность теней: радиус вокруг центра карты — чуть больше половины ширины кадра (сверху тени до краёв,
-    // при наклоне дальние гаснут)
-    const map = this.map!, c = map.getCenter(), mc = MercatorCoordinate.fromLngLat(c, 0);
-    const mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** map.getZoom());
-    const radius = SHADE_RADIUS * (map.getCanvas().clientWidth / 2) * mpp;
-    const inv = new THREE.Matrix4(), local = new THREE.Vector3();
-    const focusOn = (mat: THREE.ShaderMaterial, model: THREE.Matrix4) => {
-      local.set(mc.x, mc.y, 0).applyMatrix4(inv.copy(model).invert());
-      mat.uniforms.center.value.set(local.x, local.y);
-      mat.uniforms.radius.value = radius;
+    const prepareMaterial = (mat: THREE.ShaderMaterial) => {
       // Глаз в координатах группы — для сдвига тени к камере (на рельефе)
       if (mat.uniforms.terrainBias) mat.uniforms.terrainBias.value = ground.on ? 1 : 0;
-      if (direct) cameraEye(main.clone().multiply(model), mat.uniforms.eye.value);
+      if (direct) cameraEye(this.shadeCamera.projectionMatrix, mat.uniforms.eye.value);
     };
     // Все тени одним проходом заданными материалами (у клонов материалов свои uniforms — ставим каждому)
     const drawAll = (shadeMat: THREE.ShaderMaterial, castMat: THREE.ShaderMaterial) => {
@@ -1263,7 +1253,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const m of meshes) {
         m.material = shadeMat;
         this.shadeCamera.projectionMatrix = main.clone().multiply(m.userData.model as THREE.Matrix4);
-        focusOn(shadeMat, m.userData.model as THREE.Matrix4);
+        prepareMaterial(shadeMat);
         this.shadeScene.add(m);
         renderer.render(this.shadeScene, this.shadeCamera);
         this.shadeScene.remove(m);
@@ -1275,7 +1265,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const c of casters) {
         if (!c.objects.length) continue;
         this.shadeCamera.projectionMatrix = main.clone().multiply(c.model);
-        focusOn(castMat, c.model);
+        prepareMaterial(castMat);
         castMat.uniforms.groundZ.value = c.groundZ ?? 0;
         castMat.uniforms.top.value = c.top ?? 1;
         castMat.uniforms.height.value = c.height ?? 0;
@@ -1389,14 +1379,14 @@ export class BuildingsLayer implements CustomLayerInterface {
   private shadeMesh(g: MeshGroup): THREE.Mesh | undefined {
     const of = g.mesh?.geometry;
     if (!of || g.focusScene || g.partial) return;
-    const sig = `${ground.on ? ground.rev : '-'}|${+glassEnabled}|${[...g.hidden].join()}|${[...g.flat].join()}`;
+    const visibility = `${+glassEnabled}|${[...g.hidden].join()}|${[...g.flat].join()}`;
+    const sig = `${ground.on ? ground.rev : '-'}|${visibility}`;
+    if (g.shade && g.shade.visibility !== visibility) g.disposeShade();
     if (g.shade?.of === of && g.shade.sig === sig) return g.shade.mesh;
+    if (g.shadeJob?.sig === sig && g.shadeJob.of === of) return g.shade?.mesh;
     // Пересборка тени группы — десятки и сотни мс (каждая вершина — отметка рельефа): после пачки тайлов DEM меняется
     // у всех групп разом. Сверх бюджета кадра — прежняя тень (если она есть), эта группа — в следующем кадре
-    if (overShadeBudget()) {
-      // Новая группа (тени ещё не было) — пока без тени; прежняя тень той же геометрии — она
-      if (!g.shade?.mesh || g.shade.of === of) { shadeBudget.deferred = true; return g.shade?.mesh; }
-    }
+    if (overShadeBudget()) { shadeBudget.deferred = true; return g.shade?.mesh; }
     const sources: ShadeSource[] = [];
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const it of g.items) {
@@ -1408,7 +1398,6 @@ export class BuildingsLayer implements CustomLayerInterface {
     }
     // В воркере (группа — до сотен мс): пока считается — прежняя тень (у новой группы — никакой)
     if (shadeWorkerAvailable()) {
-      if (g.shadeJob?.sig === sig && g.shadeJob.of === of) return g.shade?.mesh;
       const job = g.shadeJob = { sig, of };
       void shadeInWorker(g.origin.x, g.origin.y, g.metersToMerc, [x0, y0, x1, y1], sources).then((all) => {
         if (g.shadeJob !== job) return; // группу убрали или заказали новую тень
@@ -1417,7 +1406,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         g.shade?.mesh?.geometry.dispose();
         const mesh = all.length ? new THREE.Mesh(shadeGeometry(all), SHADE_MATERIAL) : undefined;
         if (mesh) { mesh.frustumCulled = false; mesh.userData.model = g.model; }
-        g.shade = { of, sig, mesh };
+        g.shade = { of, sig, visibility, mesh };
         this.map?.triggerRepaint();
       });
       return g.shade?.mesh;
@@ -1428,7 +1417,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const geo = buildShade(sources);
     const mesh = geo ? new THREE.Mesh(geo, SHADE_MATERIAL) : undefined;
     if (mesh) { mesh.frustumCulled = false; mesh.userData.model = g.model; }
-    g.shade = { of, sig, mesh };
+    g.shade = { of, sig, visibility, mesh };
     recordMs('тени на земле: пересборка группы', performance.now() - t0, `${sources.length} зданий`);
     return mesh;
   }
@@ -1449,14 +1438,14 @@ export class BuildingsLayer implements CustomLayerInterface {
   private shadowVolumes(g: MeshGroup) {
     const geom = g.mesh?.geometry;
     if (!geom) return;
-    const sig = `${[...g.hidden].join()}|${g.items.length}`;
+    const sig = `${[...g.hidden].join()}|${g.items.length}|${glassEnabled}`;
     const hit = this.volumeCache.get(geom);
     if (hit && hit.sig === sig) return hit;
     if (hit) { hit.caps.geometry.dispose(); hit.sides.geometry.dispose(); hit.occluder.geometry.dispose(); }
-    // Из исходных частей, не из слитого буфера: в нём стёкла (стены и крыши башен) — нули, они в своём меше.
+    // Из исходных частей: в слитом буфере стекло и скрытые треугольники заменены нулями.
     // По зданию, с кэшем на его треугольники: слитая геометрия меняется часто (пришли крыши, блок тайла), и пересчёт
     // объёмов всего тайла в кадре (тысячи зданий) давал рывки по сотне мс — теперь считаются только новые здания
-    const sun = `${SUN.x},${SUN.y},${SUN.z}|${ground.on ? ground.rev : '-'}`;
+    const sun = `${SUN.x},${SUN.y},${SUN.z}|${ground.on ? ground.rev : '-'}|${glassEnabled}`;
     const per: ItemVolumes[] = [];
     let stale = false;
     for (const it of g.items) {
@@ -1544,10 +1533,10 @@ export class BuildingsLayer implements CustomLayerInterface {
   private readonly sunShadow = new SunShadow();
   private updateSunShadow() {
     const groups = [...this.activeGroups()];
-    const on = this.sunShadowsWanted(groups.length) && this.sunShadow.fit(this.lastMain!, groups[0].metersToMerc, new THREE.Vector3(groups[0].origin.x, groups[0].origin.y, 0),
+    const on = this.sunShadowMode() === 'map' && this.sunShadowsWanted(groups.length) && this.sunShadow.fit(this.lastMain!, groups[0].metersToMerc, new THREE.Vector3(groups[0].origin.x, groups[0].origin.y, 0),
         // С рельефом земля у центра экрана — на высоте отметки, не на нуле
         this.map?.getTerrain() ? this.map.queryTerrainElevation(this.map.getCenter()) ?? 0 : 0);
-    SUN_SHADOW.on.value = !on ? 0 : this.sunShadowMode() === 'map' ? 1 : 2;
+    SUN_SHADOW.on.value = Number(on);
     const k = Math.min(1, Math.max(0, ((this.map?.getZoom() ?? 0) - SUN_SHADOW_ZOOM) / (SUN_SHADOW_FULL_ZOOM - SUN_SHADOW_ZOOM)));
     SUN_SHADOW.fade.value = k * k * (3 - 2 * k);
     SUN_SHADOW.shadow.value = CONTRAST.shadow; SUN_SHADOW.grad.value = CONTRAST.grad; SUN_SHADOW.gradLen.value = CONTRAST.gradLen;
@@ -8435,7 +8424,8 @@ export class BuildingsLayer implements CustomLayerInterface {
     // Скрытый слой на карте не рисуется — не сливаем геометрию зря, соберём при показе
     if (!this.visible && !this.focused) { g.stale = true; return; }
     g.stale = false;
-    g.disposeMesh();
+    // Keep the last complete shadow while the replacement geometry is sent to the worker.
+    g.disposeMesh(!g.focusScene && !g.partial);
     for (const it of g.items) {
       const source = this.doorCutSources.get(it);
       if (source && it.positions === source.cut) {
@@ -9687,11 +9677,21 @@ function itemVolumes(g: MeshGroup, it: Item, n: number, sun: string): ItemVolume
   let top = -Infinity, cx = 0, cy = 0;
   for (let i = 0; i < p.length; i += 3) { top = Math.max(top, p[i + 2]); cx += p[i]; cy += p[i + 1]; }
   const k = 3 / p.length, base = ground.on ? ground.at(g.fromLocal([cx * k, cy * k])) : 0, h = Math.max(top - base, 0.1);
-  // Объёмы — только от граней к солнцу: у замкнутой части их призмы проходят сквозь неё и дают всю тень
-  const back = awayFromSun(p, footprint), isBack = new Uint8Array(p.length / 9);
+  const glass = glassRanges(it);
+  const isBack = new Uint8Array(p.length / 9);
   const away: number[] = [], tops: number[] = [], lit: number[] = [];
-  for (const t of back) { isBack[t] = 1; for (let j = 0; j < 9; j++) away.push(p[t * 9 + j]); tops.push(h, h, h); }
-  for (let t = 0; t < isBack.length; t++) if (!isBack[t]) for (let j = 0; j < 9; j++) lit.push(p[t * 9 + j]);
+  // У замкнутой части объёмы строятся по солнечным граням, а карта по теневым.
+  // Если луч проходит через стекло, в обоих проходах нужны все непрозрачные грани.
+  if (!glass.length) for (const t of awayFromSun(p, footprint)) isBack[t] = 1;
+  for (let v = 0; v < n; v += 3) {
+    if (glass.some(([a, b]) => v >= a && v < b)) continue;
+    const at = v * 3;
+    if (glass.length || isBack[v / 3]) {
+      for (let j = 0; j < 9; j++) away.push(p[at + j]);
+      tops.push(h, h, h);
+    }
+    if (glass.length || !isBack[v / 3]) for (let j = 0; j < 9; j++) lit.push(p[at + j]);
+  }
   const built = lit.length ? buildVolumes(lit, [[0, lit.length / 3]], 0) : { caps: new Float32Array(0), sides: new Float32Array(0) };
   return { sun, caps: built.caps, sides: built.sides, away: new Float32Array(away), tops: new Float32Array(tops), hull };
 }

@@ -287,13 +287,6 @@ const TO_EYE = `uniform vec3 eye;
       #endif
     }`;
 
-/** Дальность теней: от центра карты на radius (м, в координатах группы) затенение гаснет, дальше не рисуется. */
-const FADE = `float fade(vec2 p) {
-      float f = 1.0 - smoothstep(0.75 * radius, radius, distance(p, center));
-      if (f <= 0.0) discard;
-      return f;
-    }`;
-
 /**
  * На карте (ON_MAP) затемнение берётся из буфера, куда та же геометрия нарисована с наложением по максимуму:
  * на карту пиксель пишется один раз (трафарет), и без буфера в нём оставался первый треугольник, а не самый тёмный.
@@ -309,18 +302,17 @@ const FROM_BUF = `uniform sampler2D buf; uniform vec2 bufTexel;
 
 /** Материал буфера затенения: в красный канал — затемнение, наложение по максимуму. */
 export const SHADE_MATERIAL = new THREE.ShaderMaterial({
-  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, center: { value: new THREE.Vector2() }, radius: { value: 1e9 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
-  vertexShader: `attribute float d; varying float vD; varying vec2 vXY;
+  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
+  vertexShader: `attribute float d; varying float vD;
     ${TO_EYE}
-    void main() { vD = d; vXY = position.xy; gl_Position = projectionMatrix * vec4(toEye(position), 1.0); }`,
-  fragmentShader: `uniform float shadow; uniform vec2 center; uniform float radius; varying float vD; varying vec2 vXY;
+    void main() { vD = d; gl_Position = projectionMatrix * vec4(toEye(position), 1.0); }`,
+  fragmentShader: `uniform float shadow; varying float vD;
     uniform float grad; uniform float gradLen;
     float gradient(float dist) { return 1.0 - grad * clamp(dist / gradLen, 0.0, 1.0); }
-    ${FADE}
     ${FROM_BUF}
     void main() {
       bool glass = vD < ${(GLASS_D / 2).toFixed(1)};
-      float v = shadow * gradient(glass ? ${GLASS_D.toFixed(1)} - vD : -1.0 - vD) * fade(vXY) * (glass ? ${GLASS_SHADOW.toFixed(2)} : 1.0);
+      float v = shadow * gradient(glass ? ${GLASS_D.toFixed(1)} - vD : -1.0 - vD) * (glass ? ${GLASS_SHADOW.toFixed(2)} : 1.0);
       gl_FragColor = vec4(fromBuf(v), 1.0);
     }`,
   blending: THREE.CustomBlending,
@@ -338,8 +330,8 @@ export const SHADE_MATERIAL = new THREE.ShaderMaterial({
  * На рельефе (onBase = 1) земля — плоскость на отметке основания объекта.
  */
 export const CAST_MATERIAL = new THREE.ShaderMaterial({
-  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, top: { value: 1 }, height: { value: 0 }, k: { value: new THREE.Vector2(SUN.x / SUN.z, SUN.y / SUN.z) }, center: { value: new THREE.Vector2() }, radius: { value: 1e9 }, onBase: { value: 0 }, groundZ: { value: 0 }, lift: { value: -0.05 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
-  vertexShader: `uniform vec2 k; uniform float onBase; uniform float groundZ; uniform float top; uniform float height; varying vec2 vXY; varying float vDist; varying float vUp;
+  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, top: { value: 1 }, height: { value: 0 }, k: { value: new THREE.Vector2(SUN.x / SUN.z, SUN.y / SUN.z) }, onBase: { value: 0 }, groundZ: { value: 0 }, lift: { value: -0.05 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
+  vertexShader: `uniform vec2 k; uniform float onBase; uniform float groundZ; uniform float top; uniform float height; varying float vDist; varying float vUp;
     ${TO_EYE}
     void main() {
       vec4 w = vec4(position, 1.0), o = vec4(0.0, 0.0, groundZ, 1.0), t = vec4(0.0, 0.0, top, 1.0);
@@ -358,15 +350,13 @@ export const CAST_MATERIAL = new THREE.ShaderMaterial({
       w.xy -= k * up;
       w.z = base;
       w.xyz = toEye(w.xyz);
-      vXY = w.xy;
       gl_Position = projectionMatrix * viewMatrix * w;
     }`,
-  fragmentShader: `uniform float shadow; uniform vec2 center; uniform float radius; uniform float lift; varying vec2 vXY; varying float vDist; varying float vUp;
+  fragmentShader: `uniform float shadow; uniform float lift; varying float vDist; varying float vUp;
     uniform float grad; uniform float gradLen;
     float gradient(float dist) { return 1.0 - grad * clamp(dist / gradLen, 0.0, 1.0); }
-    ${FADE}
     ${FROM_BUF}
-    void main() { if (vUp < lift) discard; float v = shadow * gradient(vDist) * fade(vXY); gl_FragColor = vec4(fromBuf(v), 1.0); }`,
+    void main() { if (vUp < lift) discard; float v = shadow * gradient(vDist); gl_FragColor = vec4(fromBuf(v), 1.0); }`,
   blending: THREE.CustomBlending,
   blendEquation: THREE.MaxEquation,
   blendSrc: THREE.OneFactor,

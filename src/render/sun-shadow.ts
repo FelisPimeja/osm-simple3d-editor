@@ -4,8 +4,7 @@ import { SUN } from './ground-shade';
 /**
  * Карта от солнца: ортографическая, квадрат 2R вокруг точки земли в центре экрана. Глубина — оболочки зданий всех
  * групп; в цвете — у ближней к солнцу поверхности её высота (g) и высота её объекта над землёй (r).
- * По ней — градиент теней зданий на здания, как у теней на земле: тень бледнеет к концу своей длины. Сама граница
- * тени — из теневых объёмов (shadow-volumes); без них (запасной режим) — и граница из глубины карты.
+ * По ней — градиент теней зданий на здания, как у теней на земле: тень бледнеет к концу своей длины. В запасном режиме из глубины карты берётся и граница тени.
  */
 export const SUN_MAP_SIZE = 2048;
 /**
@@ -29,7 +28,7 @@ export const HULL_POINTS = 32;
 const HULLS_PER_ROW = 64;
 
 export const SUN_SHADOW = {
-  /** 0 — нет карты, 1 — граница тени из карты (запасной режим), 2 — карта только для градиента (объёмы). */
+  /** 0 — нет карты, 1 — запасной режим теней по карте глубины. */
   on: { value: 0 },
   /** Насыщенность и градиент — те же, что у теней на земле (CONTRAST). */
   shadow: { value: 0.65 }, grad: { value: 0 }, gradLen: { value: 1 },
@@ -174,8 +173,8 @@ export class SunShadow {
 /**
  * Встраивает карту в Lambert-материал: гасит прямой солнечный свет на долю v — насыщенность тени, ослабленную
  * градиентом: f = (высота заслоняющей поверхности − высота точки) / высота её объекта над землёй — доля полной длины
- * тени, как у теней на земле. unlit — грань внутри теневых объёмов (в тени наверняка); иначе в режиме 1 тень —
- * по глубине карты.
+ * тени, как у теней на земле. Для unlit покрытие уже определено трафаретом теневых объёмов. Равномерное
+ * затемнение внутри объёмов убирает сетку карты глубины на контактах крыш и стен.
  */
 export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms, unlit = false) {
   shader.uniforms.sunOn = SUN_SHADOW.on;
@@ -270,20 +269,18 @@ export function sunShadowShader(shader: THREE.WebGLProgramParametersWithUniforms
       gl_FragColor.rgb *= sunShadeMul * (1.0 - 0.10 * facadeShade);`)
     .replace('#include <aomap_fragment>', `
   float sunShadeMul = 1.0;
-  {
+  ${unlit ? shade('shadeShadow') : `{
     vec3 p = vSunPos.xyz / vSunPos.w * 0.5 + 0.5;
     bool inMap = sunOn > 0.5 && all(greaterThan(p, vec3(0.0))) && all(lessThan(p, vec3(1.0)));
     vec2 e = min(p.xy, 1.0 - p.xy);
     // К краю карты — плавно к тени без градиента
     float edge = inMap ? smoothstep(0.0, 0.05, min(e.x, e.y)) : 0.0;
-    ${unlit ? `
-    ${shade('mix(shadeShadow, sunShade(p), edge)')}` : `
-    if (sunOn > 0.5 && sunOn < 1.5 && inMap) {
+    if (inMap) {
       float lit = 0.0;
       for (int i = -1; i <= 1; i++) for (int j = -1; j <= 1; j++)
         lit += p.z - 0.0001 <= texture2D(sunMap0, p.xy + vec2(float(i), float(j)) * sunTexel).r ? 1.0 : 0.0;
       ${shade('(1.0 - lit / 9.0) * edge * sunShade(p)')}
-    }`}
-  }
+    }
+  }`}
   #include <aomap_fragment>`);
 }

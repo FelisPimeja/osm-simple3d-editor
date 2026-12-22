@@ -5,14 +5,7 @@ import { SUN } from './ground-shade';
  * Аналитические тени зданий на здания: теневые объёмы (stencil shadow volumes, z-fail).
  * Каждый обращённый к солнцу треугольник оболочки вытягивается от солнца в призму до плоскости ниже группы. Точка
  * поверхности внутри хотя бы одной призмы — в тени. Граница тени — точная, без текселей.
- * Призма начинается чуть дальше от солнца, чем сам треугольник: грань не затеняет саму себя.
  */
-/**
- * Наибольший отступ начала призмы от грани, м: 5 см на средних зумах не хватало точности глубины — у подножия шёл
- * светлый зубчатый шов. Отступ сдвигает и тень: на крупных зумах у мелких частей (парапеты мавзолея) она отходила от
- * объекта. Поэтому он задаётся в шейдере по масштабу — несколько пикселей экрана, не больше этого.
- */
-export const START = 0.5;
 /** Ниже самой низкой точки группы, м: дно объёмов. */
 const BELOW = 50;
 
@@ -21,7 +14,7 @@ const BELOW = 50;
  * граням) — отдельно: им нужен тот же сдвиг глубины, что у оболочки; боковым граням он вреден — почти вдоль луча
  * зрения сдвиг огромен, и грань перед поверхностью оказывается за ней.
  */
-export function buildVolumes(positions: ArrayLike<number>, ranges: [number, number][], start = START): { caps: Float32Array; sides: Float32Array } {
+export function buildVolumes(positions: ArrayLike<number>, ranges: [number, number][]): { caps: Float32Array; sides: Float32Array } {
   let z0 = Infinity, tris = 0;
   for (const [a, b] of ranges) { tris += (b - a) / 3; for (let v = a; v < b; v++) z0 = Math.min(z0, positions[v * 3 + 2]); }
   z0 -= BELOW;
@@ -38,7 +31,7 @@ export function buildVolumes(positions: ArrayLike<number>, ranges: [number, numb
   for (const [from, to] of ranges) {
     for (let t = from; t + 2 < to; t += 3) {
       for (let i = 0; i < 3; i++) {
-        const x = positions[(t + i) * 3] - SUN.x * start, y = positions[(t + i) * 3 + 1] - SUN.y * start, z = positions[(t + i) * 3 + 2] - SUN.z * start;
+        const x = positions[(t + i) * 3], y = positions[(t + i) * 3 + 1], z = positions[(t + i) * 3 + 2];
         P[i * 3] = x; P[i * 3 + 1] = y; P[i * 3 + 2] = z;
         const d = z - z0;
         P[9 + i * 3] = x - sx * d; P[9 + i * 3 + 1] = y - sy * d; P[9 + i * 3 + 2] = z0;
@@ -59,16 +52,13 @@ export function buildVolumes(positions: ArrayLike<number>, ranges: [number, numb
   return { caps: caps.subarray(0, oc), sides: sides.subarray(0, os) };
 }
 
-/** Отступ призм от граней (от солнца), м — задаётся по масштабу перед проходом объёмов. */
-export const VOLUME_START = { value: START };
-const VOLUME_SUN = { value: new THREE.Vector3(SUN.x, SUN.y, SUN.z) };
 const volumeMaterial = (side: THREE.Side, zFail: THREE.StencilOp, offset: boolean) => new THREE.ShaderMaterial({
-  uniforms: { start: VOLUME_START, sun: VOLUME_SUN },
-  vertexShader: 'uniform float start; uniform vec3 sun; void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position - sun * start, 1.0); }',
+  vertexShader: 'void main() { vec4 mvPosition = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * mvPosition; }',
   fragmentShader: 'void main() { gl_FragColor = vec4(0.0); }',
   side, colorWrite: false, depthWrite: false, depthTest: true,
-  // Оболочка рисуется со сдвигом глубины (1, 1) — крышкам тот же, иначе крышка в 5 см под гранью оказывается перед ней
-  polygonOffset: offset, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+  // Крышка чуть глубже своей грани (0, 1): обе стороны объёма дают z-fail и взаимно гасятся.
+  // Смещение только в буфере глубины: боковые грани тени доходят до угла.
+  polygonOffset: offset, polygonOffsetFactor: 0, polygonOffsetUnits: 4,
   stencilWrite: true, stencilFunc: THREE.AlwaysStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0xff,
   stencilFail: THREE.KeepStencilOp, stencilZFail: zFail, stencilZPass: THREE.KeepStencilOp,
 });

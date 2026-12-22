@@ -6,7 +6,7 @@ import { isBridge, isTunnel, nearElevated, roadLevel, type RoadArea, type RoadWa
 import { perfMark, recordMs, timed } from '../perf';
 import { SUN, type ShadeCasters } from './ground-shade';
 import { RoadShadowMap, roadShadow, roadShadowVertex, roadShadowFragment } from './road-shadow-map';
-import { buildVolumes, depthClamp, START, VOLUME_MATERIALS, VOLUME_START } from './shadow-volumes';
+import { buildVolumes, depthClamp, VOLUME_MATERIALS } from './shadow-volumes';
 import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, isParapetFace, isRailFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
@@ -56,7 +56,7 @@ function terrainGrid(ways: RoadWay[], areas: RoadArea[], ox: number, oy: number,
 const parapetShadowTriangles = { value: null as THREE.DataTexture | null };
 const SOLID = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, ...ROAD_DEPTH_OFFSET });
 const ROAD_VOLUME_CAPS = VOLUME_MATERIALS.caps.map(material =>
-  Object.assign(material.clone(), ROAD_DEPTH_OFFSET, { uniforms: material.uniforms }));
+  Object.assign(material.clone(), ROAD_DEPTH_OFFSET, { polygonOffsetUnits: ROAD_DEPTH_OFFSET.polygonOffsetUnits + 3 }));
 /** Рёбра мостов — как у зданий: без них светлые настил, борта и опоры сливались между собой. */
 const EDGES = new THREE.LineBasicMaterial({ color: 0x3a3a3a, transparent: true, opacity: 0.55 });
 const edgeGeometry = (e: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(e, 3)); return g; };
@@ -484,8 +484,6 @@ export class RoadsLayer implements CustomLayerInterface {
     const clamp = depthClamp(gl);
     const others = this.otherVolumes?.() ?? [];
     if (!others.length || !solid || !clamp || !this.map) return;
-    const c = this.map.getCenter(), mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** this.map.getZoom());
-    VOLUME_START.value = Math.min(START, 3 * mpp);
     renderer.resetState();
     gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
     gl.enable(clamp.DEPTH_CLAMP_EXT);
@@ -546,7 +544,7 @@ export class RoadsLayer implements CustomLayerInterface {
     }
     if (!top.length) return;
     this.roadShadows.setGeometry(Float32Array.from(mapCasters), Uint8Array.from(owners));
-    const built = buildVolumes(top, [[0, top.length / 3]], 0);
+    const built = buildVolumes(top, [[0, top.length / 3]]);
     const mesh = (a: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g); m.frustumCulled = false; return m; };
     this.volumes = { caps: mesh(built.caps), sides: mesh(built.sides) };
   }

@@ -60,6 +60,37 @@ function area(p) {
 }
 function close(actual, expected) { assert.ok(Math.abs(actual - expected) < 1e-4, `${actual} != ${expected}`); }
 
+test('a glass floor keeps only the area outside a coplanar roof and expands when the roof moves', () => {
+  const layer = new BuildingsLayer('test');
+  const center = [36.8273, -1.2828];
+  const [x, y] = center;
+  const part = (id, x0, x1, tags) => ({
+    key: `way/${id}`, type: 'way', id, version: 1, kind: 'part', hasParts: false,
+    tags: { 'building:part': 'yes', ...tags },
+    polygons: [{ outer: [[x + x0, y], [x + x1, y], [x + x1, y + 0.0001], [x + x0, y + 0.0001]], inners: [] }],
+  });
+  const glass = part(1, 0, 0.0001, { height: '12', 'building:levels': '4', 'building:material': 'glass' });
+  const podium = part(2, 0.00005, 0.00015, { height: '3' });
+  const floorArea = (z) => {
+    const item = layer.groups.get('tile').byKey.get(glass.key);
+    const slabs = item.positions.subarray(item.positions.length - item.floorVertices * 3);
+    let sum = 0;
+    for (let i = 0; i < slabs.length; i += 9) {
+      if (slabs[i + 2] === z) sum += area(slabs.subarray(i, i + 9));
+    }
+    return sum;
+  };
+  try {
+    layer.setGroup('tile', [glass, podium], center);
+    const full = floorArea(6);
+    assert.ok(full > 0);
+    close(floorArea(3) / full, 0.5);
+
+    layer.patchGroup('tile', [{ ...podium, tags: { ...podium.tags, height: '4' } }], []);
+    close(floorArea(3), full);
+  } finally { layer.clear(); }
+});
+
 test('partial opaque wall removes only its shared surface from the glazing', () => {
   close(area(trimCoplanarWalls(quad(0, 10, 0, 3), quad(2, 4, 0, 3))), 24);
 });

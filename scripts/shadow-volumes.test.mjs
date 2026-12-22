@@ -34,6 +34,9 @@ for (const [name, tri] of [
   test(`every prism face points outward: ${name}`, () => {
     const { caps, sides } = buildVolumes(tri, [[0, 3]]);
     assert.equal(caps.length, 9);
+    // The volume starts at the caster, including the edge shared with an adjacent wall.
+    const vertices = (p) => [0, 3, 6].map((i) => p.slice(i, i + 3).join(',')).sort();
+    assert.deepEqual(vertices(caps), vertices(tri));
     assert.equal(sides.length, 7 * 9);
     const v = new Float32Array([...caps, ...sides]);
     assert.deepEqual(outward(v), Array(8).fill(1));

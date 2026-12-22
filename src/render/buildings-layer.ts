@@ -19,7 +19,7 @@ import { estimatedPartLevels, generateWindows, partWindowSize, wantsGeneratedWin
 const entranceNiches = (() => { try { return localStorage.getItem('entranceNiches') !== '0'; } catch { return true; } })();
 import * as THREE from 'three';
 import { SunShadow, SUN_SHADOW, sunShadowShader, SUN_SHADOW_ZOOM, SUN_SHADOW_FULL_ZOOM, HULL_POINTS } from './sun-shadow';
-import { buildVolumes, VOLUME_MATERIALS, VOLUME_START, START, stencilTest, depthClamp, awayFromSun } from './shadow-volumes';
+import { buildVolumes, VOLUME_MATERIALS, stencilTest, depthClamp, awayFromSun } from './shadow-volumes';
 import { CONTRAST, lit, setContrastLight, toneMapping } from './look';
 import polygonClipping, { type MultiPolygon as ClipMulti } from 'polygon-clipping';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
@@ -664,6 +664,10 @@ THIN_MATERIAL.polygonOffsetFactor = -1;
 THIN_MATERIAL.polygonOffsetUnits = -4;
 /** Режим контуров: грани только пишут глубину — рёбра за ними скрыты, а самих граней не видно. */
 const DEPTH_ONLY_MATERIAL = new THREE.MeshBasicMaterial({ colorWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
+// Для трафарета смещаем глубину только на постоянную величину: наклонная поправка
+// на стене под острым углом сдвигает точку проверки за границу теневого объёма.
+const SHADOW_RECEIVER_DEPTH = DEPTH_ONLY_MATERIAL.clone();
+SHADOW_RECEIVER_DEPTH.polygonOffsetFactor = 0;
 /** Деревья в тени зданий: их глубина — в трафарет теней (до объёмов), после отрисовки — затемнение, где трафарет ≠ 0. */
 /**
  * Деревья сцены одним материалом. Дальние — спрайты на своём шейдере (поворот к камере, прозрачность по атласу):
@@ -1132,7 +1136,11 @@ export class BuildingsLayer implements CustomLayerInterface {
     const overFirst = renderScene && this.visible && this.wireframe;
     const split = overFirst && underlays && this.underlays.hasOver();
     if (underlays) this.underlays.render(this.drawMain(options), 'under');
-    if (renderScene && this.visible && !this.wireframe && !this.focused && !this.sketching && this.graphics.shadows && this.opacity > 0) timed(`${this.id}: тени на земле (кадр)`, () => this.renderShade(options));
+    const groundShadows = renderScene && this.visible && !this.wireframe && !this.focused && !this.sketching && this.graphics.shadows && this.opacity > 0;
+    // На плоской карте непрозрачные здания уже записали глубину и закрывают тень
+    // на границе фасада. У полупрозрачных зданий нужен фон с тенью до композиции слоя.
+    const shadeAfterBuildings = !ground.on && this.opacity >= 1;
+    if (groundShadows && !shadeAfterBuildings) timed(`${this.id}: тени на земле (кадр)`, () => this.renderShade(options));
     if (renderScene) timed(`${this.id}: солнечная тень (кадр)`, () => this.updateSunShadow());
     const programs = this.renderer.info.programs?.length ?? 0;
     if (split) {
@@ -1143,6 +1151,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       if (underlays && overFirst) this.underlays.render(this.drawMain(options), 'over');
       if (renderScene && this.visible) timed(`${this.id}: кадр (CPU)`, () => this.renderTranslucent(options), () => `${this.groups.size} групп`);
     }
+    if (groundShadows && shadeAfterBuildings) timed(`${this.id}: тени на земле (кадр)`, () => this.renderShade(options));
     if (!renderScene) this.lastTriangles = 0;
     if (underlays && !overFirst) this.underlays.render(this.drawMain(options), 'over');
     if (underlays) this.underlays.render(this.drawMain(options), 'outline');
@@ -1492,7 +1501,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       if (!g.mesh) continue;
       g.camera.projectionMatrix = main.clone().multiply(g.model);
       const was = g.mesh.material;
-      g.mesh.material = DEPTH_ONLY_MATERIAL;
+      g.mesh.material = SHADOW_RECEIVER_DEPTH;
       try { renderer.render(g.mesh, g.camera); } finally { g.mesh.material = was; }
     }
     // Деревья — тоже приёмники теней: их глубина до объёмов
@@ -1504,9 +1513,6 @@ export class BuildingsLayer implements CustomLayerInterface {
         renderTreesWith(renderer, t.scene, t.camera, TREE_DEPTH_MATERIAL);
       }
     }
-    // Отступ призм — 3 пикселя у центра экрана, не больше START
-    const c = this.map!.getCenter(), mpp = 40075016.686 * Math.cos((c.lat * Math.PI) / 180) / (512 * 2 ** this.map!.getZoom());
-    VOLUME_START.value = Math.min(START, 3 * mpp);
     const clamp = depthClamp(gl as WebGL2RenderingContext)!;
     gl.enable(clamp.DEPTH_CLAMP_EXT);
     try { for (const g of groups) {
@@ -1739,7 +1745,10 @@ export class BuildingsLayer implements CustomLayerInterface {
       const restore = this.filterPass(g, pass);
       const unghost = ghost ? this.ghostGroup(g, pass) : () => {};
       const unlit = shaded?.get(g);
-      if (unlit) { stencilTest(MATERIAL, true, true); stencilTest(THIN_MATERIAL, true, true); stencilTest(UNLIT_MATERIAL, true, false); stencilTest(UNLIT_THIN_MATERIAL, true, false); g.scene.add(unlit); }
+      if (unlit) {
+        MATERIAL.polygonOffsetFactor = UNLIT_MATERIAL.polygonOffsetFactor = SHADOW_RECEIVER_DEPTH.polygonOffsetFactor;
+        stencilTest(MATERIAL, true, true); stencilTest(THIN_MATERIAL, true, true); stencilTest(UNLIT_MATERIAL, true, false); stencilTest(UNLIT_THIN_MATERIAL, true, false); g.scene.add(unlit);
+      }
       const doors = unlit && g.entranceShade;
       const litDoors: THREE.Material[] = [];
       if (doors) {
@@ -1759,7 +1768,12 @@ export class BuildingsLayer implements CustomLayerInterface {
           for (const material of litDoors) stencilTest(material, false, true);
         }
         unghost(); restore(); EDGE_MATERIAL.opacity = edgeOpacity;
-        if (unlit) { g.scene.remove(unlit); stencilTest(MATERIAL, false, true); stencilTest(THIN_MATERIAL, false, true); }
+        if (unlit) {
+          g.scene.remove(unlit);
+          stencilTest(MATERIAL, false, true);
+          stencilTest(THIN_MATERIAL, false, true);
+          MATERIAL.polygonOffsetFactor = UNLIT_MATERIAL.polygonOffsetFactor = DEPTH_ONLY_MATERIAL.polygonOffsetFactor;
+        }
       }
       g.camera.projectionMatrix = pick;
       triangles += renderer.info.render.triangles;
@@ -8353,7 +8367,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     for (let i = 0; i < g.items.length; i++) {
       const it = g.items[i];
       if (changed.has(it.feature.key)) continue;
-      if (contactKeys(g, it.feature) === it.contacts && !it.contacts.split(',').some((k) => changed.has(k))) continue;
+      if (contactKeys(g, it.feature) === it.contacts && !it.contacts.split('|', 1)[0].split(',').some((k) => changed.has(k))) continue;
       const item = buildItem(g, it.feature);
       if (it.edges) item.edges = itemEdges(item);
       g.items[i] = item;
@@ -9692,7 +9706,7 @@ function itemVolumes(g: MeshGroup, it: Item, n: number, sun: string): ItemVolume
     }
     if (glass.length || !isBack[v / 3]) for (let j = 0; j < 9; j++) lit.push(p[at + j]);
   }
-  const built = lit.length ? buildVolumes(lit, [[0, lit.length / 3]], 0) : { caps: new Float32Array(0), sides: new Float32Array(0) };
+  const built = lit.length ? buildVolumes(lit, [[0, lit.length / 3]]) : { caps: new Float32Array(0), sides: new Float32Array(0) };
   return { sun, caps: built.caps, sides: built.sides, away: new Float32Array(away), tops: new Float32Array(tops), hull };
 }
 
@@ -10500,21 +10514,8 @@ let levelGridFor: (f: Feature3D) => SlabLevel[] | undefined = () => undefined;
 export function setLevelGrid(fn: (f: Feature3D) => SlabLevel[] | undefined) { levelGridFor = fn; }
 
 /** Плиты перекрытий между этажами: по раскладке этажей здания, иначе по building:levels (с min_level); без этажности — нет. */
-function floorSlabs(polys: LocalPolygon[], h: Heights, tags: Record<string, string>, grid?: { z: number; holes: Pt[][][] }[]): number[] {
-  if (grid?.length) {
-    const out: number[] = [];
-    for (const { z, holes } of grid) {
-      if (z <= h.min + SLAB_MARGIN || z >= h.wallTop - SLAB_MARGIN) continue;
-      // Второй свет: пустоты этажа в плите вырезаем — объём над атриумом не режется перекрытиями
-      let slab = polys;
-      const ring = (p: Pt[][]) => p.map((r) => [...r, r[0]] as [number, number][]);
-      try {
-        if (holes.length) slab = fromClip(polygonClipping.difference(toClip(slab), ...holes.map(ring)));
-      } catch { /* вырожденная геометрия — плита целиком */ }
-      out.push(...bottomTriangles(slab, z));
-    }
-    return out;
-  }
+function slabLevels(h: Heights, tags: Record<string, string>, grid?: SlabLevel[]): SlabLevel[] {
+  if (grid?.length) return grid.filter(({ z }) => z > h.min + SLAB_MARGIN && z < h.wallTop - SLAB_MARGIN);
   const span = h.wallTop - h.min;
   const levels = Number(tags['building:levels']), minLevel = Number(tags['building:min_level'] ?? 0) || 0;
   // Этажность не указана — перекрытий не выдумываем; указана с ошибкой (building:levels не больше
@@ -10522,8 +10523,22 @@ function floorSlabs(polys: LocalPolygon[], h: Heights, tags: Record<string, stri
   if (tags['building:levels'] === undefined || !Number.isFinite(levels) || levels - minLevel < 1) return [];
   const count = Math.round(levels - minLevel);
   if (count < 2 || span / count < 1.5) return [];
+  return Array.from({ length: count - 1 }, (_, i) => ({ z: h.min + span * (i + 1) / count, holes: [] }));
+}
+
+function floorSlabs(g: MeshGroup, polys: LocalPolygon[], levels: SlabLevel[], key: string, box: THREE.Box2): number[] {
   const out: number[] = [];
-  for (let i = 1; i < count; i++) out.push(...bottomTriangles(polys, h.min + span * i / count));
+  for (const { z, holes } of levels) {
+    // Крыша нижней части уже закрывает эту плоскость. Оставляем плиту за пределами крыши.
+    let slab = subtractFaces(polys, slabRoofContacts(g, key, z, box)) ?? polys;
+    if (holes.length && slab.length) {
+      const ring = (p: LonLat[][]) => p.map((r) => { const pts = r.map(g.toLocal); return [...pts, pts[0]]; });
+      try {
+        slab = fromClip(polygonClipping.difference(toClip(slab), ...holes.map(ring)));
+      } catch { /* вырожденная геометрия — оставляем плиту без выреза */ }
+    }
+    out.push(...bottomTriangles(slab, z));
+  }
   return out;
 }
 
@@ -11038,7 +11053,7 @@ function prepItem(g: MeshGroup, f: Feature3D) {
 /** Совпадающие по высоте грани ближе этого — одна плоскость (крыша нижней части под дном верхней), м. */
 const CONTACT_DZ = 0.05;
 
-interface ContactFace { key: string; z: number; polys: LocalPolygon[]; box: THREE.Box2 }
+interface ContactFace { key: string; z: number; polys: LocalPolygon[]; box: THREE.Box2; glass?: boolean }
 /** Плоские верхи и дна объектов группы по высоте (ключ — высота шагом CONTACT_DZ). */
 interface Contacts { tops: Map<number, ContactFace[]>; bottoms: Map<number, ContactFace[]>;
   /** Объёмы группы (низ z, верх top): глухие стены к соседям — без сгенерированных окон. */
@@ -11104,7 +11119,7 @@ function contactsBuilder(g: MeshGroup, features: Feature3D[]): { contacts: Conta
     for (const p of prep.polys) for (const [x, y] of p.outer) box.expandByPoint(new THREE.Vector2(x, y));
     if (!prep.flat) c.solids.push({ key: f.key, z: prep.heights.min, top: prep.heights.top, polys: prep.polys, box });
     if (!top && !bottom) return;
-    if (top) add(c.tops, { key: f.key, z: prep.heights.wallTop, polys: prep.polys, box });
+    if (top) add(c.tops, { key: f.key, z: prep.heights.wallTop, polys: prep.polys, box, glass: isGlass(prep.tags['roof:material']) });
     if (bottom) add(c.bottoms, { key: f.key, z: prep.heights.min, polys: prep.polys, box });
   };
   return { contacts: c, step };
@@ -11227,6 +11242,15 @@ function coveredBy(polys: LocalPolygon[], faces: ContactFace[]): LocalPolygon[] 
   }
 }
 
+function slabRoofContacts(g: MeshGroup, key: string, z: number, box: THREE.Box2): ContactFace[] {
+  return g.contacts ? contactFaces(g.contacts.tops, key, z, box).filter((face) => !face.glass) : [];
+}
+
+function glassSlabLevels(f: Feature3D, prep: ReturnType<typeof prepItem>): SlabLevel[] {
+  const { tags, heights, flat } = prep;
+  return !flat && !isRoofPart(tags) && isGlass(roofPartWallMaterial(tags)) ? slabLevels(heights, tags, levelGridFor(f)) : [];
+}
+
 /** Ключи объектов, чьи грани соприкасаются с этим (по рамкам): поменялись — объект надо пересобрать. */
 function contactKeys(g: MeshGroup, f: Feature3D): string {
   if (!g.contacts) return '';
@@ -11236,7 +11260,8 @@ function contactKeys(g: MeshGroup, f: Feature3D): string {
   const keys: string[] = [];
   if (hasFlatTop(prep)) keys.push(...contactFaces(g.contacts.bottoms, f.key, prep.heights.wallTop, box).map((x) => x.key));
   if (hasBottom(prep)) keys.push(...contactFaces(g.contacts.tops, f.key, prep.heights.min, box).map((x) => x.key));
-  return keys.sort().join(',') + '|' + JSON.stringify(g.renderFootprints.get(f.key) ?? null);
+  for (const { z } of glassSlabLevels(f, prep)) keys.push(...slabRoofContacts(g, f.key, z, box).map((face) => face.key));
+  return [...new Set(keys)].sort().join(',') + '|' + JSON.stringify(g.renderFootprints.get(f.key) ?? null);
 }
 
 function buildItem(g: MeshGroup, f: Feature3D): Item {
@@ -11443,7 +11468,9 @@ function buildItem(g: MeshGroup, f: Feature3D): Item {
   }
   // Стеклянный фасад: внутри видны перекрытия — плиты на границах этажей (непрозрачные, после крыши)
   const glassWalls = isGlass(roofPartWallMaterial(tags));
-  const floors = [...joint, ...(glassWalls && !flat && !roofOnly ? timed('здание: перекрытия за стеклом', () => floorSlabs(polys, heights, tags, levelGridFor(f)?.map((l) => ({ z: l.z, holes: l.holes.map((p) => p.map((r) => r.map(g.toLocal))) })))) : []), ...panes];
+  const levels = glassSlabLevels(f, prep);
+  const slabs = levels.length ? timed('здание: перекрытия за стеклом', () => floorSlabs(g, polys, levels, f.key, box2)) : [];
+  const floors = [...joint, ...slabs, ...panes];
   // Рельеф (эксперимент): объект — на отметку основания здания; ниже неё под зданием рельефа нет, фундамент строится, только если main задаст нижнюю отметку ниже основания
   const lift = g.focusScene ? 0 : groundFor(f);
   const foot = lift ? lift - footFor(f) : 0;

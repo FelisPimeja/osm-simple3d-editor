@@ -84,13 +84,16 @@ const BRIDGE_SHADE_LIFT = 1;
  * Полотно в тени другого (развязка в несколько уровней): поверх — затемнение там, где трафарет теневых объёмов ≠ 0.
  * Глубина — та же, что у полотна (Equal), поэтому ложится только на него.
  */
-const DECK_SHADE = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: CONTRAST.shadow, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
+const DECK_SHADE = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, depthWrite: false, depthFunc: THREE.EqualDepth,
   ...ROAD_DEPTH_OFFSET,
-  stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0,
-  stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.KeepStencilOp });
+  // Consume the shadow mask after the first visible receiver fragment.
+  // Coplanar road ribbons and junction fills can share the same receiver pixel.
+  stencilWrite: true, stencilFunc: THREE.NotEqualStencilFunc, stencilRef: 0, stencilFuncMask: 0xff, stencilWriteMask: 0xff,
+  stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.ZeroStencilOp });
 // Keep the centimetre-scale mesh separation at close range. At lower zoom,
 // give indoor pavement and tram rails additional clearance without rebuilding the mesh.
 for (const material of [SOLID, DECK_SHADE]) {
+  material.customProgramCacheKey = () => material === SOLID ? 'road-lit' : 'road-volume-shadow';
   material.onBeforeCompile = shader => {
     shader.uniforms.indoorRoadLift = indoorRoadLift;
     shader.uniforms.tramRailLift = tramRailLift;
@@ -116,9 +119,12 @@ for (const material of [SOLID, DECK_SHADE]) {
       material === SOLID
         ? '#include <colorspace_fragment>\ngl_FragColor.rgb *= 1.0 - roadShade() * roadShadowOpacity;'
         : `#include <colorspace_fragment>
-          // Fill the remaining shadow coverage without darkening twice.
-          float coverage = roadShade();
-          gl_FragColor.a *= (1.0 - coverage) / (1.0 - coverage * roadShadowOpacity);`,
+          // Use the receiver's actual Lambert lighting, as building shadows do.
+          // Already unlit sides receive no additional full-strength darkening.
+          float direct = dot(reflectedLight.directDiffuse, vec3(1.0));
+          float total = dot(reflectedLight.directDiffuse + reflectedLight.indirectDiffuse, vec3(1.0));
+          float coverage = max(roadShade(), clamp(4.0 * direct / max(total, 1e-4), 0.0, 1.0));
+          gl_FragColor.rgb *= 1.0 - coverage * roadShadowOpacity;`,
     );
   };
 }
@@ -422,7 +428,9 @@ export class RoadsLayer implements CustomLayerInterface {
     tramRailLift.value = 0.19 * clearanceScale;
     roadShadow.roadShadowEnabled.value = 0;
     parapetShadowTriangles.value = this.parapetShadows ?? null;
-    if (model) {
+    // With depth clamping, road-to-road shadows use the same geometric
+    // volumes as building shadows. Keep the depth map for the fallback path.
+    if (model && !(this.volumes && depthClamp(_gl))) {
       const center = MercatorCoordinate.fromLngLat(this.map!.getCenter(), 0);
       const canvas = this.renderer.domElement;
       const mpp = 1 / (this.metre * 512 * 2 ** zoom);
@@ -479,28 +487,35 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Чужие теневые объёмы (здания): их тень тоже ложится на полотно. */
   otherVolumes?: () => { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 }[];
   /**
-   * Тени от зданий на полотно: объёмы зданий записываются в трафарет (z-fail), затем полотно затемняется
+   * Тени от зданий и дорог на полотно: объёмы записываются в трафарет (z-fail), затем полотно затемняется
    * там, где трафарет ≠ 0. Общий трафарет MapLibre очищается после прохода.
    */
   private deckShadows(gl: WebGL2RenderingContext) {
     const solid = this.meshes.find((m) => m.userData.part === 0), renderer = this.renderer!;
     const clamp = depthClamp(gl);
-    const others = this.otherVolumes?.() ?? [];
-    if (!others.length || !solid || !clamp || !this.map) return;
+    const own = this.shadowVolumes();
+    const volumes = [...(own ? [own] : []), ...(this.otherVolumes?.() ?? [])];
+    if (!volumes.length || !solid || !clamp || !this.map) return;
     renderer.resetState();
     gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
     gl.enable(clamp.DEPTH_CLAMP_EXT);
     const cam = new THREE.Camera(), main = this.camera.projectionMatrix.clone().multiply(this.model.clone().invert());
     try {
-      for (const o of others) {
+      for (const o of volumes) {
         cam.projectionMatrix = main.clone().multiply(o.model);
         for (const m of ROAD_VOLUME_CAPS) { o.caps.material = m; renderer.render(o.caps, cam); }
         for (const m of VOLUME_MATERIALS.sides) { o.sides.material = m; renderer.render(o.sides, cam); }
       }
     } finally { gl.disable(clamp.DEPTH_CLAMP_EXT); }
     const was = solid.material;
+    const hidden = this.scene.children.filter(object => object !== solid && !(object instanceof THREE.Light))
+      .map(object => ({ object, visible: object.visible }));
+    for (const { object } of hidden) object.visible = false;
     solid.material = DECK_SHADE;
-    try { renderer.render(solid, this.camera); } finally { solid.material = was; }
+    try { renderer.render(this.scene, this.camera); } finally {
+      solid.material = was;
+      for (const { object, visible } of hidden) object.visible = visible;
+    }
     renderer.resetState();
     gl.stencilMask(0xff); gl.clearStencil(0); gl.clear(gl.STENCIL_BUFFER_BIT);
     (this.map as unknown as { painter?: { frameRenderContext?: { invalidateTileClippingMasks?: () => void } } })

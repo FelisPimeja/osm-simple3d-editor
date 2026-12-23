@@ -4,6 +4,49 @@ import {createServer} from 'vite';
 let vite,exposedParapet,buildRoadMesh,finishRoadMesh;
 before(async()=>{vite=await createServer({configFile:false,server:{middlewareMode:true,ws:false,watch:null},appType:'custom'});({exposedParapet}=await vite.ssrLoadModule('/src/render/bridge-parapets.ts'));({buildRoadMesh,finishRoadMesh}=await vite.ssrLoadModule('/src/render/road-geometry.ts'));});
 after(async()=>{await vite?.close();});
+
+test('opposing decks with staggered samples merge without transverse slab steps', () => {
+  const tags = { highway: 'motorway', bridge: 'yes', layer: '2', level: '4', lanes: '2', oneway: 'yes' };
+  const mesh = finishRoadMesh(buildRoadMesh([
+    { id: 1, nodes: [1, 2, 3], coords: [[-80, 0], [0, 0], [80, 0]], tags },
+    { id: 2, nodes: [4, 5, 6, 7], coords: [[80, 7], [23, 9], [-31, 16], [-80, 24]], tags },
+  ], p => p));
+  let median = 0;
+  for (let i = 0; i < mesh.edges.length; i += 6) {
+    const [ax, ay, az, bx, by, bz] = mesh.edges.slice(i, i + 6);
+    if (Math.abs(ax) < 70 && Math.min(ay, by) > 2 && Math.max(ay, by) < 12
+      && Math.min(az, bz) >= 11.99 && Math.abs(az - bz) > 0.7) {
+      assert.ok(Math.hypot(ax - bx, ay - by) > 0.01,
+        `internal vertical parapet seam at ${ax}, ${ay}`);
+    }
+    if (Math.abs(az - 12) < 0.01 && Math.abs(bz - 12) < 0.01
+      && Math.abs(ax) < 70 && Math.abs(bx) < 70) {
+      assert.ok(Math.abs(ax - bx) > 0.01 || Math.abs(ay - by) < 0.5,
+        `transverse deck step at ${ax}: ${ay}..${by}`);
+    }
+    if (az > 12.7 && bz > 12.7 && Math.min(ay, by) > 2 && Math.max(ay, by) < 12) median++;
+  }
+  assert.ok(median > 0, 'inner barriers must continue into the common median');
+});
+
+test('partially covered slab ends close only their exposed cross section', () => {
+  const tags = { highway: 'residential', bridge: 'yes', layer: '1', level: '1' };
+  const { solid } = buildRoadMesh([
+    { id: 1, nodes: [1, 2], coords: [[-20, 0], [0, 0]], tags: { ...tags, width: '8' } },
+    { id: 2, nodes: [3, 4], coords: [[0, 2], [20, 2]], tags: { ...tags, width: '4' } },
+  ], p => p);
+  let exposed = false;
+  for (let i = 0; i < solid.positions.length; i += 9) {
+    if (solid.colors[i] !== Math.fround(0xcf / 255)) continue;
+    const p = Array.from(solid.positions.slice(i, i + 9));
+    if (![p[0], p[3], p[6]].every(x => Math.abs(x) < 1e-5)
+      || Math.abs(Math.max(p[2], p[5], p[8]) - 3) > 1e-5
+      || Math.abs(Math.min(p[2], p[5], p[8]) - 1.8) > 1e-5) continue;
+    assert.ok(Math.max(p[1], p[4], p[7]) < 0.01, 'covered end must not leave an internal wall');
+    exposed ||= Math.min(p[1], p[4], p[7]) < -3.99;
+  }
+  assert.ok(exposed, 'visible slab end must be closed down to the underside');
+});
 const cover=(z=3)=>({ring:[[-2,-2],[2,-2],[2,2],[-2,2]],heightAt:()=>z});
 test('cuts only the crossing width out of a parapet',()=>{
  const parts=exposedParapet([-10,1,3],[10,1,3],[cover()]);

@@ -3455,6 +3455,55 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return surface;
   });
   const isDeck = (ei: number) => buildingSurface[ei] === undefined && deckWay(edges[ei].way);
+  // Opposing carriageways need a continuous inner edge, rather than a filler
+  // switched on at the midpoint of each independently sampled segment.
+  const sharedProfile = new Map<number, { half: number; blend: number; peer: number }>();
+  const profileKey = (ei: number, side: number, v: number) => (ei * 2 + side) * 2 + Number(edges[ei].b === v);
+  const roadDeck = (ei: number) => isDeck(ei) && isBridge(ways[edges[ei].way].tags)
+    && ways[edges[ei].way].tags.oneway === 'yes'
+    && !PATHS.has(ways[edges[ei].way].tags.highway) && !isRailTags(ways[edges[ei].way].tags);
+  edges.forEach((e, ei) => {
+    if (!drawn[ei] || !roadDeck(ei)) return;
+    const l = len(e) || 1, ux = (xs[e.b] - xs[e.a]) / l, uy = (ys[e.b] - ys[e.a]) / l;
+    for (const v of [e.a, e.b]) {
+      const reach = vertexWidth[v] / 2 + 15 + SIDE_BY_SIDE_TOL_M;
+      const seen = new Set<number>();
+      const best: ({ distance: number; peer: number } | undefined)[] = [];
+      for (let gx = Math.floor((xs[v] - reach) / CELL); gx <= Math.floor((xs[v] + reach) / CELL); gx++)
+        for (let gy = Math.floor((ys[v] - reach) / CELL); gy <= Math.floor((ys[v] + reach) / CELL); gy++)
+          for (const fj of grid.get(gk(gx, gy)) ?? []) {
+            if (seen.has(fj)) continue;
+            seen.add(fj);
+            const f = edges[fj];
+            if (f.way === e.way || !drawn[fj] || !roadDeck(fj)
+              || level[e.way] !== level[f.way] || group[e.way] !== group[f.way]) continue;
+            const fl = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / fl, vy = (ys[f.b] - ys[f.a]) / fl;
+            if (ux * vx + uy * vy > -SIDE_BY_SIDE_COS) continue;
+            const t = ((xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy) / fl;
+            if (t < 0 || t > 1) continue;
+            const dx = xs[f.a] + vx * fl * t - xs[v], dy = ys[f.a] + vy * fl * t - ys[v];
+            const distance = Math.hypot(dx, dy), side = -uy * dx + ux * dy > 0 ? 0 : 1;
+            if (distance < (vertexWidth[v] + edgeWidth(fj)) / 4 || distance > reach) continue;
+            if (Math.abs(base[v] + height[v] - (base[f.a] + height[f.a]
+              + (base[f.b] + height[f.b] - base[f.a] - height[f.a]) * t)) > 0.15) continue;
+            if (!best[side] || distance < best[side]!.distance) best[side] = { distance, peer: fj };
+          }
+      best.forEach((hit, side) => {
+        if (!hit) return;
+        const half = vertexWidth[v] / 2, otherHalf = edgeWidth(hit.peer) / 2;
+        const gap = hit.distance - half - otherHalf;
+        // Close a narrow median fully; fade the widening out over the next
+        // six metres of separation, with zero slope at both ends.
+        const t = Math.max(0, Math.min(1, 1 - (gap - SIDE_BY_SIDE_TOL_M / 2) / SIDE_BY_SIDE_TOL_M));
+        const blend = t * t * (3 - 2 * t);
+        const seam = hit.distance * half / (half + otherHalf);
+        sharedProfile.set(profileKey(ei, side, v), { half: half + (seam - half) * blend, blend, peer: hit.peer });
+      });
+    }
+  });
+  const profileAt = (ei: number, side: number, v: number) => sharedProfile.get(profileKey(ei, side, v));
+  const hasSharedProfile = (ei: number, side: number) =>
+    !!profileAt(ei, side, edges[ei].a) || !!profileAt(ei, side, edges[ei].b);
   const railDeckHalf = RAIL_PARAPET_CLEARANCE_M + PARAPET_WIDTH_M;
   const defaultRailBridge = ways.map(({ tags }) => {
     const width = looseLength(tags.width);
@@ -3498,6 +3547,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   });
   const deckSideScale = (ei: number, side: number, v: number) => {
     const e = edges[ei], half = vertexWidth[v] / 2;
+    if (hasSharedProfile(ei, side)) return (profileAt(ei, side, v)?.half ?? half) / half;
     const seam = faceHalf[side][v];
     if (fixedPathWidth[e.way]) return 1;
     if (Number.isFinite(seam)) return seam / half;
@@ -3549,6 +3599,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           if(seen.has(fj))continue;seen.add(fj);
           const f=edges[fj];
           if (f.way === e.way || !drawn[fj] || !isDeck(fj)) continue;
+          // Each carriageway contributes one half of the shared median.
+          if ([0, 1].some(side => [e.a, e.b].some(v => {
+            const profile = profileAt(ei, side, v);
+            return profile && edges[profile.peer].way === f.way;
+          }))) continue;
           // A ramp can join a deck tagged with a different layer. The height
           // test in exposedParapet still preserves barriers at separated spans.
           if (group[f.way] !== group[e.way] && !connectedDecks.get(e.way)?.has(f.way)) continue;
@@ -3556,19 +3611,45 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         }
     return exposedParapet([a[0], a[1], a[2]], [b[0], b[1], b[2]], covers);
   };
+  /** Visible transverse sections of the slab, including partially covered joins. */
+  const exposedDeckEnd = (ei: number, v: number, a: number[], b: number[]) => {
+    const e = edges[ei], u = other(e, v), l = len(e) || 1;
+    // Sample just outside this segment. An adjacent slab hides an internal
+    // cross section even when its boundary coincides exactly with this one.
+    const dx = (xs[v] - xs[u]) / l * 0.001, dy = (ys[v] - ys[u]) / l * 0.001;
+    const covers: ParapetCover[] = [], seen = new Set<number>();
+    const pad = deckSearchPad;
+    for (let gx = Math.floor((xs[v] - pad) / CELL); gx <= Math.floor((xs[v] + pad) / CELL); gx++)
+      for (let gy = Math.floor((ys[v] - pad) / CELL); gy <= Math.floor((ys[v] + pad) / CELL); gy++)
+        for (const fj of grid.get(gk(gx, gy)) ?? []) {
+          if (fj === ei || seen.has(fj)) continue;
+          seen.add(fj);
+          if (!drawn[fj] || !isDeck(fj)) continue;
+          covers.push({ ring: deckRing(fj), heightAt: (x, y) => heightOnEdge(fj, x, y) });
+        }
+    const shift = (p: number[]): [number, number, number] => [p[0] + dx, p[1] + dy, p[2]];
+    return exposedParapet(shift(a), shift(b), covers)
+      .map(([p, q]) => [p, q].map(p => [p[0] - dx, p[1] - dy, p[2]]));
+  };
   const parapetCaps = new Map<string, { way: number; points: number[][] } | null>();
   const parapet = (ei: number, side: number, exposed: ReturnType<typeof exposedDeckSide>) => {
     const e = edges[ei];
     const [ax, ay] = leftAt(ei, e.a), [bx, by] = leftAt(ei, e.b);
-    const wa = -side * PARAPET_WIDTH_M / (vertexWidth[e.a] / 2);
-    const wb = -side * PARAPET_WIDTH_M / (vertexWidth[e.b] / 2);
+    const sideIndex = side > 0 ? 0 : 1;
+    const blendA = profileAt(ei, sideIndex, e.a)?.blend ?? 0;
+    const blendB = profileAt(ei, sideIndex, e.b)?.blend ?? 0;
+    const wa = -side * (PARAPET_WIDTH_M + (DIVIDER_W_M / 2 - PARAPET_WIDTH_M) * blendA) / (vertexWidth[e.a] / 2);
+    const wb = -side * (PARAPET_WIDTH_M + (DIVIDER_W_M / 2 - PARAPET_WIDTH_M) * blendB) / (vertexWidth[e.b] / 2);
     const ring = deckRing(ei), start = ring[side > 0 ? 0 : 3], end = ring[side > 0 ? 1 : 2];
     const dx = end[0] - start[0], dy = end[1] - start[1], length2 = dx * dx + dy * dy;
     const inset = (p: number[]) => {
       const t = length2 ? ((p[0] - start[0]) * dx + (p[1] - start[1]) * dy) / length2 : 0;
       return [p[0] + (1 - t) * ax * wa + t * bx * wb, p[1] + (1 - t) * ay * wa + t * by * wb, p[2]];
     };
-    const top = ([x, y, z]: number[]) => [x, y, z + PARAPET_M];
+    const top = ([x, y, z]: number[]) => {
+      const t = length2 ? Math.max(0, Math.min(1, ((x - start[0]) * dx + (y - start[1]) * dy) / length2)) : 0;
+      return [x, y, z + PARAPET_M + (DIVIDER_H_M - PARAPET_M) * (blendA + (blendB - blendA) * t)];
+    };
     const cap = (points: number[][]) => {
       // Adjacent segments share a cap with reversed winding and a different
       // triangle diagonal. Match the entire quad so both internal faces vanish.
@@ -3579,7 +3660,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (const [p, q] of exposed) {
       const pt = top(p), qt = top(q);
       quad(solid, solidC, PARAPET, p, q, qt, pt);
-      const r = inset(p), s = inset(q), rt = top(r), st = top(s);
+      // Inner and outer corners belong to the same cross section. Projecting
+      // the inset corner onto the taper changes its station and height, so
+      // adjacent end caps no longer cancel and leave subdivision outlines.
+      const r = inset(p), s = inset(q), rt = [r[0], r[1], pt[2]], st = [s[0], s[1], qt[2]];
       quad(solid, solidC, PARAPET, s, r, rt, st);
       quad(solid, solidC, PARAPET, pt, qt, st, rt);
       cap([r, p, pt, rt]);
@@ -3705,12 +3789,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       // Настил: низ и боковины, парапеты по краям
       const da = ha - DECK_M, db = hb - DECK_M;
       quad(solid, solidC, CONCRETE, at(La, da), at(Ra, da), at(Rb, db), at(Lb, db));
-      // Торец настила, где полотно обрывается
-      if (drawnAdj[e.a].length === 1) quad(solid, solidC, CONCRETE, at(La, ha), at(Ra, ha), at(Ra, da), at(La, da));
-      if (drawnAdj[e.b].length === 1) quad(solid, solidC, CONCRETE, at(Lb, hb), at(Rb, hb), at(Rb, db), at(Lb, db));
+      // Close every externally visible end, not just degree-one graph nodes:
+      // a narrower continuation can leave part of the slab exposed.
+      for (const [v, L, R, h] of [[e.a, La, Ra, ha], [e.b, Lb, Rb, hb]] as const) {
+        for (const [p, q] of exposedDeckEnd(ei, v, at(L, h), at(R, h))) {
+          quad(solid, solidC, CONCRETE, p, q, at(q, q[2] - DECK_M), at(p, p[2] - DECK_M));
+        }
+      }
       const hasParapet = isBridge(tags) || (!isIndoorRoad(tags) && !PATHS.has(tags.highway));
       const deckSide = (side: number, a: number[], b: number[]) => {
-        if (onTop[side][ei] || joined[side][ei]) return;
+        if (!hasSharedProfile(ei, side) && (onTop[side][ei] || joined[side][ei])) return;
         // A buried side wall would still produce a dark outline on the adjacent deck.
         const exposed = exposedDeckSide(ei, a, b);
         for (const [p, q] of exposed) {
@@ -3844,6 +3932,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return out;
   };
   for (const { ei, fj, s: sOff } of fillers) {
+    if (hasSharedProfile(ei, sOff > 0 ? 0 : 1)) continue;
     const e = edges[ei], f = edges[fj];
     cur = e.way;
     const sign = sOff > 0 ? 1 : -1;
@@ -3946,6 +4035,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     for (const k of [0, 1]) {
       const fj = neighbour[k][ei];
       if (fj < 0) continue;
+      if (hasSharedProfile(ei, k)) continue;
       const f = edges[fj];
       if (e.way > f.way || !isRoad(e.way) || !isRoad(f.way)) continue;
       const l = len(e) || 1, lf = len(f) || 1;

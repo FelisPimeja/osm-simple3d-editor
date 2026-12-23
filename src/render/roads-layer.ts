@@ -10,6 +10,7 @@ import { buildVolumes, depthClamp, VOLUME_MATERIALS } from './shadow-volumes';
 import { buildRoadMesh, clipRoadMesh, finishRoadMesh, indoorPavementClass, isEmbankmentFace, isParapetFace, isRailFace, MAT_ROAD, type Obstacle, type RoadMeshData, type RoadPart, type TerrainGrid } from './road-geometry';
 import { ground as terrainGround } from './ground';
 import { roadCellStore } from './road-cell-store';
+import { roadCellInputs, roadElevationContext } from './road-cell-context';
 import { indoorRoadLift, indoorRoadLiftShader, tramRailLift, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
 import { buildParapetShadows, parapetShadowFragment } from './parapet-shadows';
 import { EmbankmentSurface } from './embankment-surface';
@@ -763,6 +764,7 @@ export class RoadsLayer implements CustomLayerInterface {
     }
     for (const b of areaBox) for (let i = Math.floor(b[0] / CELL_M); i <= Math.floor(b[2] / CELL_M); i++) for (let j = Math.floor(b[1] / CELL_M); j <= Math.floor(b[3] / CELL_M); j++) cells.add(`${i},${j}`);
     const obstKeys = new Map<number, string>();
+    const obstIndices = new Map(obstacles.map((obstacle, index) => [obstacle, index]));
     const obstKey = (o: Obstacle, k: number) => { let h = obstKeys.get(k); if (h === undefined) obstKeys.set(k, h = strHash(`${o.min},${o.top},${o.layer ?? ''},${+!!o.roof},${o.heightKnown ?? ''},${o.surface ?? ''},${+!!o.floorOnly},${JSON.stringify(o.floors ?? {})},${JSON.stringify(o.holes ?? [])},${o.rings.map((r) => r.map((p) => `${p[0].toFixed(7)},${p[1].toFixed(7)}`).join(';')).join('/')}`)); return h; };
     const hit = (b: Box, h: Box) => b[0] <= h[2] && b[2] >= h[0] && b[1] <= h[3] && b[3] >= h[1];
     // Только ячейки над загруженными тайлами: длинный путь уходит за них на километры, строить его там — без окружения
@@ -806,6 +808,7 @@ export class RoadsLayer implements CustomLayerInterface {
       }
     }
     this.cellWayKeys = new Set(ways.map(wayKey));
+    const elevationContext = roadElevationContext(ways, obstacles, toLocal);
     const jobs: { key: string; box: Box; ways: RoadWay[]; areas: RoadArea[]; obstacles: Obstacle[]; name: string }[] = [];
     for (const cell of cells) {
       const [i, j] = cell.split(',').map(Number);
@@ -813,9 +816,12 @@ export class RoadsLayer implements CustomLayerInterface {
       const halo: Box = [box[0] - HALO_M, box[1] - HALO_M, box[2] + HALO_M, box[3] + HALO_M];
       const near: Box = [box[0] - GROUND_HALO_M, box[1] - GROUND_HALO_M, box[2] + GROUND_HALO_M, box[3] + GROUND_HALO_M];
       // Входы — в постоянном порядке: порядок тайлов зависит от камеры, а ключ и сборка от него зависеть не должны
-      const cw = [...(byCell.get(cell) ?? [])].sort((a, b) => a.id - b.id);
+      const localWays = byCell.get(cell) ?? [];
+      const localObstacles = obstacles.filter((_, k) => hit(obstBox[k], halo));
+      const inputs = roadCellInputs(localWays, localObstacles, elevationContext);
+      const cw = [...inputs.ways].sort((a, b) => a.id - b.id);
       const ca = areas.filter((_, k) => hit(areaBox[k], near)).sort((a, b) => (a.type === b.type ? a.id - b.id : a.type < b.type ? -1 : 1));
-      const co = obstacles.map((o, k) => ({ o, k })).filter(({ k }) => hit(obstBox[k], halo)).map(({ o, k }) => ({ o, h: obstKey(o, k) })).sort((a, b) => (a.h < b.h ? -1 : a.h > b.h ? 1 : 0));
+      const co = inputs.obstacles.map(o => ({ o, h: obstKey(o, obstIndices.get(o)!) })).sort((a, b) => (a.h < b.h ? -1 : a.h > b.h ? 1 : 0));
       const key = strHash(`${flags}|${cell}|${cw.map(wayKey).join(',')}|${ca.map(areaHash).join(',')}|${co.map((x) => x.h).join('|')}`);
       jobs.push({ key, box, ways: cw, areas: ca, obstacles: co.map((x) => x.o), name: cell });
     }

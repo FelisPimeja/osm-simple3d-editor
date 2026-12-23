@@ -3361,9 +3361,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const f = edges[fj];
       if (f.way === e.way || !drawn[fj] || fixedPathWidth[f.way]) continue;
       const railPair = isRailTags(ways[e.way].tags) && isRailTags(ways[f.way].tags);
-      if (railPair && level[e.way] !== level[f.way]) continue;
-      // Мост с подходом соседней проезжей части (концы мостов встречных полос не напротив) — тоже, если вровень
       const fBridge = (wayHeight[f.way] ?? 0) > 0;
+      // Separate levels must not change each other's deck widths or shoulders.
+      if ((railPair || bridge || fBridge) && level[e.way] !== level[f.way]) continue;
       if (bridge && fBridge && group[f.way] !== group[e.way]) continue;
       const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
       if (Math.abs(ux * vx + uy * vy) < SIDE_BY_SIDE_COS) continue;
@@ -3371,9 +3371,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const t = (mx - xs[f.a]) * vx + (my - ys[f.a]) * vy;
       if (t < 0 || t > lf) continue;
       const px = xs[f.a] + vx * t, py = ys[f.a] + vy * t;
-      const dh = Math.abs((height[f.a] + (height[f.b] - height[f.a]) * (t / lf)) - (height[e.a] + height[e.b]) / 2);
-      // Separate rail beds at different heights keep their own shoulders.
-      if (railPair && dh > RAMP_JOIN_DH_M) continue;
+      const dh = Math.abs((base[f.a] + height[f.a]
+        + (base[f.b] + height[f.b] - base[f.a] - height[f.a]) * (t / lf))
+        - (base[e.a] + height[e.a] + base[e.b] + height[e.b]) / 2);
+      // A neighbouring approach on another elevation must not reshape a bridge.
+      // Rail beds also retain separate shoulders when their heights differ.
+      if ((railPair || bridge || fBridge) && dh > RAMP_JOIN_DH_M) continue;
       const step = !(bridge && fBridge) && dh > RAMP_JOIN_DH_M;
       const sOff = (px - mx) * -uy + (py - my) * ux;
       const tol = (widths[e.way] + widths[f.way]) / 2 + (step ? STEP_SEAM_AREA_GAP_M : SIDE_BY_SIDE_TOL_M);

@@ -67,3 +67,28 @@ test('ramp parapets start exactly one metre above ground and keep shared sides o
   assert.ok(Math.abs(Math.min(...heights) - 1) < 1e-5);
   assert.ok(Math.max(...heights) > 3);
 });
+
+test('lower neighbouring approaches do not change either edge of a higher road bridge', () => {
+  for (const y of [-6, 6]) for (const approachLevel of ['1', '3']) {
+    const ways = [{
+      id: 1, nodes: [1, 2], coords: [[-80, 0], [150, 0]],
+      tags: { highway: 'trunk', bridge: 'yes', layer: '3', level: '3', width: '8' },
+    }, {
+      id: 2, nodes: [3, 4], coords: [[-80, y], [0, y]],
+      tags: { highway: 'trunk', bridge: 'yes', layer: '1', level: approachLevel, width: '8' },
+    }, {
+      id: 3, nodes: [4, 5], coords: [[0, y], [150, y]], tags: { highway: 'trunk', width: '8' },
+    }];
+    const { solid } = buildRoadMesh(ways, p => p);
+    const edges = new Set();
+    solid.ways.forEach((way, t) => {
+      if (way !== 0) return;
+      for (let i = t * 9; i < t * 9 + 9; i += 3) {
+        if (solid.positions[i] <= 2 || solid.positions[i] >= 70 || Math.abs(solid.positions[i + 2] - 9) > 1e-5) continue;
+        // Deck edge and the inner parapet face must keep their original positions.
+        edges.add(Number(solid.positions[i + 1].toFixed(2)));
+      }
+    });
+    assert.deepEqual([...edges].sort((a, b) => a - b), [-4, -3.85, 3.85, 4]);
+  }
+});

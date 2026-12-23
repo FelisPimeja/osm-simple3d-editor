@@ -832,6 +832,8 @@ export interface RoadMeshData {
    * номер пути, материал (0 — проезжая часть, 1 — дорожки), полуширина. Клик по покрытию выбирает ближайшую ось, выделенный путь — подсветка оси.
    */
   axes: Float32Array;
+  /** Оси участков, поднятых или опущенных относительно земли: ax, ay, bx, by (локальные м). */
+  labelSegments?: Float32Array;
   /** Отладочные данные (панель отладки дорог, только dev): есть, если сборку просили с debug. */
   debug?: RoadDebugData;
   /** Рёбра полотна (solid) для LineSegments: пары вершин xyz (см. deckEdges) — считаются в воркере. */
@@ -987,6 +989,7 @@ export function clipRoadMesh(d: RoadMeshData, [x0, y0, x1, y1]: [number, number,
   return {
     solid: part(d.solid), glass: part(d.glass), ground: part(d.ground),
     corridors: Float32Array.from(segs(d.corridors, 7, 3)), areaTris: Float32Array.from(tris), axes: Float32Array.from(segs(d.axes, 9, 3)),
+    labelSegments: d.labelSegments && Float32Array.from(segs(d.labelSegments, 4, 2)),
     edges: d.edges && Float32Array.from(segs(d.edges, 6, 3)), ways: d.ways, cuts: segs(d.cuts, 5, 2),
     debug: d.debug && clipDebug(d.debug),
   };
@@ -3509,6 +3512,17 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return railDeckHalf / half;
   };
   const deckRings = new Map<number, number[][]>();
+  const connectedDecks = new Map<number, Set<number>>();
+  for (const incident of drawnAdj) {
+    if (incident.length < 2 || incident.every((ei) => group[edges[ei].way] === group[edges[incident[0]].way])) continue;
+    const deckWays = new Set(incident.filter(isDeck).map((ei) => edges[ei].way));
+    if (deckWays.size < 2) continue;
+    for (const wi of deckWays) {
+      const neighbours = connectedDecks.get(wi) ?? new Set<number>();
+      for (const wj of deckWays) if (group[wj] !== group[wi]) neighbours.add(wj);
+      connectedDecks.set(wi, neighbours);
+    }
+  }
   const deckSearchPad = widths.reduce((max, width) => Math.max(max, width / 2 + 1), railDeckHalf + 1);
   const deckRing = (ei: number) => {
     let ring = deckRings.get(ei);
@@ -3519,7 +3533,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       [xs[e.b]-bx*k(1,e.b),ys[e.b]-by*k(1,e.b)], [xs[e.a]-ax*k(1,e.a),ys[e.a]-ay*k(1,e.a)]];
     deckRings.set(ei, ring); return ring;
   };
-  const parapet = (ei: number, a: number[], b: number[], side: number) => {
+  const exposedDeckSide = (ei: number, a: number[], b: number[]) => {
     const e = edges[ei], covers: ParapetCover[] = [], seen = new Set<number>();
     const pad = deckSearchPad;
     for (let gx=Math.floor((Math.min(a[0],b[0])-pad)/CELL);gx<=Math.floor((Math.max(a[0],b[0])+pad)/CELL);gx++)
@@ -3527,9 +3541,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         for(const fj of grid.get(gk(gx,gy))??[]){
           if(seen.has(fj))continue;seen.add(fj);
           const f=edges[fj];
-          if(f.way===e.way || !drawn[fj] || !isDeck(fj) || group[f.way]!==group[e.way])continue;
+          if (f.way === e.way || !drawn[fj] || !isDeck(fj)) continue;
+          // A ramp can join a deck tagged with a different layer. The height
+          // test in exposedParapet still preserves barriers at separated spans.
+          if (group[f.way] !== group[e.way] && !connectedDecks.get(e.way)?.has(f.way)) continue;
           covers.push({ring:deckRing(fj),heightAt:(x,y)=>heightOnEdge(fj,x,y)});
         }
+    return exposedParapet([a[0], a[1], a[2]], [b[0], b[1], b[2]], covers);
+  };
+  const parapet = (ei: number, a: number[], b: number[], side: number, exposed: ReturnType<typeof exposedDeckSide>) => {
+    const e = edges[ei];
     const rail = isRailTags(ways[e.way].tags);
     const [ax, ay] = leftAt(ei, e.a), [bx, by] = leftAt(ei, e.b);
     const wa = -side * RAIL_PARAPET_WIDTH_M / (vertexWidth[e.a] / 2);
@@ -3540,7 +3561,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       return [p[0] + (1 - t) * ax * wa + t * bx * wb, p[1] + (1 - t) * ay * wa + t * by * wb, p[2]];
     };
     const top = ([x, y, z]: number[]) => [x, y, z + PARAPET_M];
-    for (const [p, q] of exposedParapet([a[0], a[1], a[2]], [b[0], b[1], b[2]], covers)) {
+    for (const [p, q] of exposed) {
       const pt = top(p), qt = top(q);
       quad(solid, solidC, PARAPET, p, q, qt, pt);
       if (!rail) continue;
@@ -3660,13 +3681,18 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       // Торец настила, где полотно обрывается
       if (drawnAdj[e.a].length === 1) quad(solid, solidC, CONCRETE, at(La, ha), at(Ra, ha), at(Ra, da), at(La, da));
       if (drawnAdj[e.b].length === 1) quad(solid, solidC, CONCRETE, at(Lb, hb), at(Rb, hb), at(Rb, db), at(Lb, db));
-      // Сторона, обращённая к соседу по общему полотну, — без боковины и парапета
-      if (!onTop[0][ei] && !joined[0][ei]) quad(solid, solidC, CONCRETE, at(La, ha), at(Lb, hb), at(Lb, db), at(La, da));
-      if (!onTop[1][ei] && !joined[1][ei]) quad(solid, solidC, CONCRETE, at(Ra, ha), at(Rb, hb), at(Rb, db), at(Ra, da));
-      if (isBridge(tags) || (!isIndoorRoad(tags) && !PATHS.has(tags.highway))) {
-        if (!onTop[0][ei] && !joined[0][ei]) parapet(ei, at(La, ha), at(Lb, hb), 1);
-        if (!onTop[1][ei] && !joined[1][ei]) parapet(ei, at(Ra, ha), at(Rb, hb), -1);
-      }
+      const hasParapet = isBridge(tags) || (!isIndoorRoad(tags) && !PATHS.has(tags.highway));
+      const deckSide = (side: number, a: number[], b: number[]) => {
+        if (onTop[side][ei] || joined[side][ei]) return;
+        // A buried side wall would still produce a dark outline on the adjacent deck.
+        const exposed = exposedDeckSide(ei, a, b);
+        for (const [p, q] of exposed) {
+          quad(solid, solidC, CONCRETE, p, q, at(q, q[2] - DECK_M), at(p, p[2] - DECK_M));
+        }
+        if (hasParapet) parapet(ei, a, b, side === 0 ? 1 : -1, exposed);
+      };
+      deckSide(0, at(La, ha), at(Lb, hb));
+      deckSide(1, at(Ra, ha), at(Rb, hb));
     } else {
       // Подход на насыпи: подпорные стенки до земли; у железной дороги — откосы 1 : 1,5, насколько позволяет место
       // до соседних путей (остаток высоты — стенка у подножия)
@@ -4897,6 +4923,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     });
   }
 
+  const labelSegments: number[] = [];
+  edges.forEach((e, ei) => {
+    if (drawn[ei] && Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS) {
+      labelSegments.push(xs[e.a], ys[e.a], xs[e.b], ys[e.b]);
+    }
+  });
   const axes: number[] = [];
   if (partitionDebug && ground) edges.forEach((e, ei) => {
     if (drawn[ei] || isRailTags(ways[e.way].tags)) return;
@@ -5263,6 +5295,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     glass: { positions: new Float32Array(glass), colors: new Float32Array(glassC), ways: new Int32Array(glassW) },
     ground: { positions: new Float32Array(groundP), colors: new Float32Array(groundC), ways: new Int32Array(groundW) },
     axes: new Float32Array(axes),
+    labelSegments: new Float32Array(labelSegments),
     ways: usedWays.size,
     cuts,
   };

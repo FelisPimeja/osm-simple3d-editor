@@ -303,6 +303,7 @@ function mergeCells(outs: CellOut[]): { data: RoadMeshData; ways: RoadWay[]; are
       debug,
       solid: part((d) => d.solid), glass: part((d) => d.glass), ground: part((d) => d.ground),
       corridors: cat(outs.map((o) => o.data.corridors)), areaTris: cat(outs.map((o) => o.data.areaTris)), axes,
+      labelSegments: cat(outs.map(o => o.data.labelSegments ?? new Float32Array(0))),
       edges: cat(outs.map((o) => o.data.edges ?? new Float32Array(0))), ways: drawn.size, cuts: outs.flatMap((o) => o.data.cuts),
     },
     ways, areas,
@@ -347,7 +348,7 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Ячейки текущей сборки: ключи и начало системы; сколько попаданий в кэш (dev, для замеров). */
   /** Входы путей прошлой сборки (id.rev.hash): изменившиеся пути — их ячейки считаются первыми. */
   private cellWayKeys = new Set<string>();
-  private cellPlan: { keys: string[]; fallback: (string | undefined)[]; origin: MercatorCoordinate; m: number; onTerrain: boolean; shown: RoadWay[]; signature: string } | undefined;
+  private cellPlan: { keys: string[]; boxes: [number, number, number, number][]; region: [number, number, number, number][]; fallback: (string | undefined)[]; origin: MercatorCoordinate; m: number; onTerrain: boolean; shown: RoadWay[]; signature: string } | undefined;
   cellStats = { hits: 0, built: 0 };
   private mergeTimer: ReturnType<typeof setTimeout> | undefined;
   /** Сколько путей нарисовано. */
@@ -361,6 +362,8 @@ export class RoadsLayer implements CustomLayerInterface {
   onBuilt?: () => void;
   /** Идёт ли сборка сети в воркере (для индикатора «Строю дороги»). */
   onBusy?: (busy: boolean) => void;
+  /** Оси смещённых дорог, известная территория и ещё не собранные ячейки — в Меркаторе. */
+  onLabelSegments?: (segments: Float64Array, region: [number, number, number, number][], pending: [number, number, number, number][]) => void;
   /** Скрыт ли слой сейчас (например, в режиме здания карта убрана): не рисуется и не кликается. */
   hidden: () => boolean = () => false;
   private enabled = false;
@@ -697,6 +700,10 @@ export class RoadsLayer implements CustomLayerInterface {
       this.clearMeshes();
       this.onEmbankments?.(new EmbankmentSurface());
       this.onBusy?.(false);
+      this.onLabelSegments?.(new Float64Array(0), (region ?? []).map(([w, s, e, n]) => {
+        const a = MercatorCoordinate.fromLngLat([w, n]), b = MercatorCoordinate.fromLngLat([e, s]);
+        return [a.x, a.y, b.x, b.y];
+      }), []);
       this.onBuilt?.();
       return;
     }
@@ -794,7 +801,12 @@ export class RoadsLayer implements CustomLayerInterface {
     // Пока ячейка с новыми входами считается — на её месте прежняя сборка (иначе дыра на секунды)
     const fallback = jobs.map((j) => (this.cellCache.has(j.key) ? undefined : this.cellLast.get(`${flags}|${j.name}`)));
     for (const j of jobs) if (this.cellCache.has(j.key)) this.cellLast.set(`${flags}|${j.name}`, j.key);
-    this.cellPlan = { keys, fallback, origin, m, onTerrain: terrainKey !== '-', shown, signature };
+    const regionMercator: [number, number, number, number][] = (region ?? [[w, s, e, n]]).map(([rw, rs, re, rn]) => {
+      const a = MercatorCoordinate.fromLngLat([rw, rn]), b = MercatorCoordinate.fromLngLat([re, rs]);
+      return [a.x, a.y, b.x, b.y];
+    });
+    this.cellPlan = { keys, boxes: jobs.map(j => j.box), region: regionMercator, fallback, origin, m, onTerrain: terrainKey !== '-', shown, signature };
+    this.publishLabelSegments();
     postWanted(keys);
     const missing = jobs.filter((j) => !this.cellCache.has(j.key) && !this.cellPending.has(j.key));
     this.cellStats.hits += jobs.length - missing.length - jobs.filter((j) => this.cellPending.has(j.key)).length;
@@ -850,11 +862,30 @@ export class RoadsLayer implements CustomLayerInterface {
         timed('дороги: ячейки (сшивка)', () => {
           const { data, ways, areas } = mergeCells(outs);
           this.install(ways, areas, data, plan.origin, plan.m, plan.onTerrain, plan.shown);
+          this.publishLabelSegments();
         }, () => `${outs.length} из ${plan.keys.length} ячеек`);
       } finally {
         if (!pending) this.onBusy?.(false);
       }
     }, 300);
+  }
+
+  private publishLabelSegments() {
+    const plan = this.cellPlan;
+    if (!plan || !this.onLabelSegments) return;
+    const segments: number[] = [];
+    const pending: [number, number, number, number][] = [];
+    plan.keys.forEach((key, i) => {
+      const axes = this.cellCache.get(key)?.data.labelSegments;
+      if (axes) {
+        for (let j = 0; j < axes.length; j += 2) segments.push(plan.origin.x + axes[j] * plan.m, plan.origin.y - axes[j + 1] * plan.m);
+      } else {
+        const [x0, y0, x1, y1] = plan.boxes[i];
+        pending.push([plan.origin.x + x0 * plan.m, plan.origin.y - y1 * plan.m,
+          plan.origin.x + x1 * plan.m, plan.origin.y - y0 * plan.m]);
+      }
+    });
+    this.onLabelSegments(new Float64Array(segments), plan.region, pending);
   }
 
   /** Поставить собранные меши (вместо прежних). */

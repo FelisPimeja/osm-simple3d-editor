@@ -1,4 +1,7 @@
 import { dropJitter } from './render/jitter';
+import { syncBasemapRoadLayers } from './view/basemap-roads';
+import { prepareRoadLabels } from './view/road-label-client';
+import { RoadLabelVisibility } from './view/road-label-visibility';
 import { SequentialSuggestions, integerConflicts } from './edit/sequential-suggestions';
 import { editorDebug } from './debug/interaction-log';
 import { installEditorDebug } from './debug/editor-debug';
@@ -248,12 +251,37 @@ const savedCamera = startHashValid ? undefined : await loadCamera();
 const mapContainer = document.getElementById('map')!;
 const worldZoom = Math.min(0, Math.log2(Math.min(mapContainer.clientWidth, mapContainer.clientHeight) / 512));
 
+const ROAD_LABEL_PROTOCOL = 'roadlabels://';
+const roadLabelVisibility = new RoadLabelVisibility();
+maplibregl.addProtocol('roadlabels', async (request, controller) => {
+  const response = await fetch(request.url.slice(ROAD_LABEL_PROTOCOL.length), { signal: controller.signal });
+  if (!response.ok) throw new Error(`Road label tile: HTTP ${response.status}`);
+  const data = await response.arrayBuffer();
+  let labels = data;
+  try {
+    const key = request.url.slice(ROAD_LABEL_PROTOCOL.length);
+    const [z, x, y] = new URL(key).pathname.split('/').slice(-3).map(v => Number(v.replace('.pbf', '')));
+    const prepared = await prepareRoadLabels(data, `${z}/${x}/${y}`, z, x, y);
+    labels = prepared.data;
+    roadLabelVisibility.setTile(key, prepared.symbols);
+    syncBasemapRoads();
+  }
+  catch (error) { console.warn('[road-labels] Could not classify bridge/tunnel labels', error); }
+  return {
+    data: labels,
+    cacheControl: response.headers.get('cache-control') ?? undefined,
+    expires: response.headers.get('expires') ?? undefined,
+  };
+});
+
 const map = new maplibregl.Map({
   container: 'map',
   // MSAA задаётся только при создании контекста — переключение требует перезагрузки
   canvasContextAttributes: { antialias: gfx.antialias },
   style: server().style, // подложка — своя у каждого сервера; смена сервера с другой подложкой перезагружает страницу
-  transformRequest: (url) => fotoshiRequest(url) ?? (new URL(url, location.href).host === server().noReferrerHost
+  transformRequest: (url) => fotoshiRequest(url) ?? (url.startsWith('https://tiles.openfreemap.org/planet/') && url.endsWith('.pbf')
+    ? { url: ROAD_LABEL_PROTOCOL + url }
+    : new URL(url, location.href).host === server().noReferrerHost
     ? { url, referrerPolicy: 'no-referrer' }
     : { url }),
   // Shift+клик — множественное выделение; зум рамкой с Shift перехватывал бы клик
@@ -756,24 +784,20 @@ function syncBasemapLayers() {
 /**
  * Линии дорог, мостов и тоннелей стиля карты (OpenFreeMap liberty: road_*, bridge_*, tunnel_* из transportation)
  * прячем, когда их рисуют наши 3D-слои: road_* — при «Показывать дороги», bridge_* — при мостах, tunnel_* — при
- * тоннелях (рельсы на земле — тоже road_*). Подписи, стрелки и пешеходные площади — тоже.
+ * тоннелях (рельсы на земле — тоже road_*). Подписи и стрелки мостов и тоннелей скрываем вместе с ними.
  */
 function syncBasemapRoads() {
-  if (!mapLoaded) return;
-  const show3d = roads3dInZoomRange();
-  for (const l of map.getStyle().layers) {
-    if (l.type !== 'line' || (l as { 'source-layer'?: string })['source-layer'] !== 'transportation') continue;
-    const kind = l.id.split('_')[0];
-    const ours = kind === 'road' ? gfx.roads3d : kind === 'bridge' ? gfx.bridges3d : kind === 'tunnel' ? gfx.tunnels3d : false;
-    const want = show3d && ours ? 'none' : 'visible';
-    if ((map.getLayoutProperty(l.id, 'visibility') ?? 'visible') !== want) map.setLayoutProperty(l.id, 'visibility', want);
-  }
+  if (!map.getStyle()?.layers) return;
+  syncBasemapRoadLayers(map, roads3dInZoomRange(), gfx.roads3d, gfx.bridges3d, gfx.tunnels3d,
+    server().id === 'prod' || server().id === 'dev' ? roadLabelVisibility.visible : undefined);
 }
 
 const scene3dInZoomRange = () => map.getZoom() >= SCENE_3D_MIN_ZOOM;
 const roads3dInZoomRange = () => map.getZoom() >= ROADS_3D_MIN_ZOOM;
 let scene3dInRange = scene3dInZoomRange();
 let roads3dInRange = roads3dInZoomRange();
+// The first symbol buckets must already carry the visibility filter.
+map.on('styledata', syncBasemapRoads);
 map.on('zoom', () => {
   const sceneInRange = scene3dInZoomRange();
   if (sceneInRange !== scene3dInRange) {
@@ -1090,6 +1114,10 @@ const syncRoadsIndicator = () => {
   roadsIndicator.hidden = hidden;
 };
 roadsLayer.onBusy = (busy) => { roadsBuilding = busy; syncRoadsIndicator(); };
+roadsLayer.onLabelSegments = (segments, region, pending) => {
+  roadLabelVisibility.setRoads(segments, region, pending);
+  syncBasemapRoads();
+};
 onRoadTerrainBusy((busy) => { roadsLevelling = busy && roadsLayer.isEnabled; syncRoadsIndicator(); });
 roadsLayer.onBuilt = () => overpass.setTreeCuts(roadsLayer.treeCuts);
 roadsLayer.onEmbankments = (surface) => {

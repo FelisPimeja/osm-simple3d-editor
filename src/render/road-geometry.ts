@@ -54,7 +54,9 @@ const SMOOTH_ITERATIONS = 40;
 const GROUND_EPS = 0.05;
 const DECK_M = 1.2;
 const PARAPET_M = 1.0;
-const RAIL_PARAPET_WIDTH_M = 0.15;
+/** Ограждения открытых краёв рампы начинаются на этой высоте над землёй, м. */
+const RAMP_PARAPET_MIN_M = 1;
+const PARAPET_WIDTH_M = 0.15;
 const RAIL_PARAPET_CLEARANCE_M = 3.3;
 const RAIL_BRIDGE_FLARE_M = 30;
 const RAIL_BRIDGE_CORNER_SEGMENTS = 6;
@@ -3376,6 +3378,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const sOff = (px - mx) * -uy + (py - my) * ux;
       const tol = (widths[e.way] + widths[f.way]) / 2 + (step ? STEP_SEAM_AREA_GAP_M : SIDE_BY_SIDE_TOL_M);
       if (Math.abs(sOff) > tol) continue;
+      // Separate approaches can run alongside each other at similar heights.
+      // A wide median is filled only when mapped as carriageway, even before
+      // the height difference reaches the stepped-seam threshold.
+      const gap = Math.abs(sOff) - (edgeWidth(ei) + edgeWidth(fj)) / 2;
+      if ((step || (!railPair && !(bridge && fBridge))) && gap >= STEP_SEAM_GAP_M) {
+        const gp: [number, number] = [(mx + px) / 2, (my + py) / 2];
+        if (!roadAreaRings.some(r => gp[0] >= r.box[0] && gp[0] <= r.box[2]
+          && gp[1] >= r.box[1] && gp[1] <= r.box[3] && pointInRing(gp, r.ring))) continue;
+      }
       if (step) {
         // Разошлись по высоте (съезд вниз рядом с подъёмом к мосту): общего полотна нет, но вплотную стоящие ленты
         // сходятся встык по шву — без щели и нахлёста; по шву — стенка каждой ленты (видна только у верхней)
@@ -3401,14 +3412,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       const b = stepBest[k];
       // Сосед по общему полотну с этой стороны ближе — шов по нему
       if (!b || (best[k] && Math.abs(best[k]!.s) <= Math.abs(b.s))) continue;
-      const we = edgeWidth(ei), wf = edgeWidth(b.fj);
-      // Зазор шире — шов, только если в нём проезжая часть (area:highway), а не газон между разными дорогами
-      if (Math.abs(b.s) - (we + wf) / 2 >= STEP_SEAM_GAP_M) {
-        const f = edges[b.fj], lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
-        const t = Math.max(0, Math.min(lf, (mx - xs[f.a]) * vx + (my - ys[f.a]) * vy));
-        const gp: [number, number] = [(mx + xs[f.a] + vx * t) / 2, (my + ys[f.a] + vy * t) / 2];
-        if (!roadAreaRings.some((r) => gp[0] >= r.box[0] && gp[0] <= r.box[2] && gp[1] >= r.box[1] && gp[1] <= r.box[3] && pointInRing(gp, r.ring))) continue;
-      }
+      const wf = edgeWidth(b.fj);
       // Шов — в каждой вершине по её расстоянию до оси соседа: ленты расходятся клином, и ширина по середине
       // отрезка у широкого конца не доходит до соседа (щель)
       for (const v of [e.a, e.b]) {
@@ -3448,7 +3452,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return surface;
   });
   const isDeck = (ei: number) => buildingSurface[ei] === undefined && deckWay(edges[ei].way);
-  const railDeckHalf = RAIL_PARAPET_CLEARANCE_M + RAIL_PARAPET_WIDTH_M;
+  const railDeckHalf = RAIL_PARAPET_CLEARANCE_M + PARAPET_WIDTH_M;
   const defaultRailBridge = ways.map(({ tags }) => {
     const width = looseLength(tags.width);
     return isRailTags(tags) && isBridge(tags) && !(width > 0.5 && width < 80);
@@ -3549,28 +3553,48 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         }
     return exposedParapet([a[0], a[1], a[2]], [b[0], b[1], b[2]], covers);
   };
-  const parapet = (ei: number, a: number[], b: number[], side: number, exposed: ReturnType<typeof exposedDeckSide>) => {
+  const parapetCaps = new Map<string, { way: number; points: number[][] } | null>();
+  const parapet = (ei: number, side: number, exposed: ReturnType<typeof exposedDeckSide>) => {
     const e = edges[ei];
-    const rail = isRailTags(ways[e.way].tags);
     const [ax, ay] = leftAt(ei, e.a), [bx, by] = leftAt(ei, e.b);
-    const wa = -side * RAIL_PARAPET_WIDTH_M / (vertexWidth[e.a] / 2);
-    const wb = -side * RAIL_PARAPET_WIDTH_M / (vertexWidth[e.b] / 2);
-    const dx = b[0] - a[0], dy = b[1] - a[1], length2 = dx * dx + dy * dy;
+    const wa = -side * PARAPET_WIDTH_M / (vertexWidth[e.a] / 2);
+    const wb = -side * PARAPET_WIDTH_M / (vertexWidth[e.b] / 2);
+    const ring = deckRing(ei), start = ring[side > 0 ? 0 : 3], end = ring[side > 0 ? 1 : 2];
+    const dx = end[0] - start[0], dy = end[1] - start[1], length2 = dx * dx + dy * dy;
     const inset = (p: number[]) => {
-      const t = length2 ? ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / length2 : 0;
+      const t = length2 ? ((p[0] - start[0]) * dx + (p[1] - start[1]) * dy) / length2 : 0;
       return [p[0] + (1 - t) * ax * wa + t * bx * wb, p[1] + (1 - t) * ay * wa + t * by * wb, p[2]];
     };
     const top = ([x, y, z]: number[]) => [x, y, z + PARAPET_M];
+    const cap = (points: number[][]) => {
+      // Adjacent segments share a cap with reversed winding and a different
+      // triangle diagonal. Match the entire quad so both internal faces vanish.
+      const key = points.map(([x, y, z]) => [x, y, z + baseOnWay(x, y, e.way)]
+        .map(value => Math.round(value * 100000)).join(',')).sort().join(';');
+      parapetCaps.set(key, parapetCaps.has(key) ? null : { way: e.way, points });
+    };
     for (const [p, q] of exposed) {
       const pt = top(p), qt = top(q);
       quad(solid, solidC, PARAPET, p, q, qt, pt);
-      if (!rail) continue;
       const r = inset(p), s = inset(q), rt = top(r), st = top(s);
       quad(solid, solidC, PARAPET, s, r, rt, st);
       quad(solid, solidC, PARAPET, pt, qt, st, rt);
-      quad(solid, solidC, PARAPET, r, p, pt, rt);
-      quad(solid, solidC, PARAPET, q, s, st, qt);
+      cap([r, p, pt, rt]);
+      cap([q, s, st, qt]);
     }
+  };
+  const rampParapet = (ei: number, a: number[], b: number[], side: number) => {
+    const wi = edges[ei].way;
+    const aboveGround = (p: number[]) => p[2] + (terrain
+      ? baseOnWay(p[0], p[1], wi) - terrainAt(terrain, p[0], p[1]) : 0);
+    const za = aboveGround(a), zb = aboveGround(b);
+    if (Math.max(za, zb) < RAMP_PARAPET_MIN_M) return;
+    const crossing = (RAMP_PARAPET_MIN_M - za) / (zb - za || 1);
+    const lo = za < RAMP_PARAPET_MIN_M ? crossing : 0;
+    const hi = zb < RAMP_PARAPET_MIN_M ? crossing : 1;
+    const point = (t: number) => a.map((value, i) => value + t * (b[i] - value));
+    const p = point(lo), q = point(hi);
+    parapet(ei, side, exposedDeckSide(ei, p, q));
   };
   /**
    * Свободное место сбоку от края полотна (точка, направление наружу) до края ближайшего другого пути, м. Пути
@@ -3689,7 +3713,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         for (const [p, q] of exposed) {
           quad(solid, solidC, CONCRETE, p, q, at(q, q[2] - DECK_M), at(p, p[2] - DECK_M));
         }
-        if (hasParapet) parapet(ei, a, b, side === 0 ? 1 : -1, exposed);
+        if (hasParapet) parapet(ei, side === 0 ? 1 : -1, exposed);
       };
       deckSide(0, at(La, ha), at(Lb, hb));
       deckSide(1, at(Ra, ha), at(Rb, hb));
@@ -3743,7 +3767,11 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           if (ha - na > 0.02 || hb - nb > 0.02) quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, Math.min(hb, Math.max(nb, 0))), at(A, Math.min(ha, Math.max(na, 0))));
           continue;
         }
-        if (!rail) { quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, 0), at(A, 0)); continue; }
+        if (!rail) {
+          quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, 0), at(A, 0));
+          if (!isIndoorRoad(tags) && support === undefined) rampParapet(ei, at(A, ha), at(B, hb), sign);
+          continue;
+        }
         const fa = railSlopeFoot(ei, e.a, A, ha, sign), fb = railSlopeFoot(ei, e.b, B, hb, sign);
         quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(fb.p, fb.z), at(fa.p, fa.z));
         closeSlopeFoot(fa.p, fa.z, fb.p, fb.z);
@@ -3759,6 +3787,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       }
     }
   });
+
+  for (const cap of parapetCaps.values()) {
+    if (!cap) continue;
+    cur = cap.way;
+    const [a, b, c, d] = cap.points;
+    quad(solid, solidC, PARAPET, a, b, c, d);
+  }
 
   // Настил в зазоре между лентами общего полотна: от края e (со стороны соседа) до края соседнего пути. Точка на
   // соседе — одна на вершину e и по всему соседнему пути (ближайшая точка его оси), иначе у соседних отрезков края

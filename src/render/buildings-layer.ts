@@ -1191,7 +1191,9 @@ export class BuildingsLayer implements CustomLayerInterface {
       void main() {
         vec3 transformed = position;
         transformed.z += pavementLift();
-        vHeightAboveMask = position.z - (indoorPavement.x > 0.0 ? 0.02 : 0.5);
+        // Road receivers already include shadows in their own pass. Mask the
+        // ramp down to its lifted toe too, or ground shadows darken it twice.
+        vHeightAboveMask = transformed.z;
         // An embankment occludes projected ground shadows down to its toe.
         if (embankment > 0.5) vHeightAboveMask = 1.0;
         #include <project_vertex>

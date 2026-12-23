@@ -565,6 +565,13 @@ export class RoadsLayer implements CustomLayerInterface {
     const built = buildVolumes(top, [[0, top.length / 3]]);
     const mesh = (a: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g); m.frustumCulled = false; return m; };
     this.volumes = { caps: mesh(built.caps), sides: mesh(built.sides) };
+    // Keep the entire closed volume behind its caster, including its sides.
+    // A depth-only cap offset leaves side faces intersecting nearly coplanar
+    // ramp/junction receivers, so their stencil classification flickers with zoom.
+    // Moving along the light ray preserves the projected shadow silhouette.
+    for (const volume of [this.volumes.caps, this.volumes.sides]) {
+      volume.position.copy(SUN).multiplyScalar(-0.08 / SUN.z);
+    }
   }
 
   /** Непрозрачное полотно для трафарета теней (BuildingsLayer.shadeOccluders): тени с земли не ложатся на мосты. */

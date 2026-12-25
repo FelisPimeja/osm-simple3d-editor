@@ -2605,8 +2605,8 @@ function syncFloraHighlight() {
   const src = map.getSource('flora-selection') as maplibregl.GeoJSONSource | undefined;
   if (!src) return;
   const fs = indoorSelection.filter((f) => (f.flora && f.flora !== 'tree') || (!f.flora && f.line && floraPreview?.keys.has(f.key)));
-  // Отдельное дерево — подсветка его модели и кольцо на земле (у нескольких — первого)
-  overpassLayer.setTreeSelection(indoorSelection.find((f) => f.flora === 'tree')?.key);
+  // Отдельные деревья — подсветка их моделей и колец на земле (всех выбранных)
+  overpassLayer.setTreeSelection(indoorSelection.filter((f) => f.flora === 'tree').map((f) => f.key));
   // Под «Формой» кроны ряда или леса закрывали бы контур и вершины — полупрозрачные
   overpassLayer.setTreeGhost(shapeOn ? indoorSelection.filter((f) => f.flora && f.flora !== 'tree').map((f) => f.key) : []);
   src.setData({ type: 'FeatureCollection', features: fs.map((f) => ({ type: 'Feature', properties: {},
@@ -5295,6 +5295,261 @@ function squareSelected() {
   const done = trn(features.length - skewed, 'Углы выровнены у {n} объекта|Углы выровнены у {n} объектов|Углы выровнены у {n} объектов');
   setStatus(done + (neighbours ? tr(', соседи с общими узлами подтянуты следом: {n}', { n: neighbours }) : '')
     + (skewed ? tr(', пропущено {n} (стороны далеки от прямых углов)', { n: skewed }) : '') + tr('. Отменить — Ctrl+Z.'));
+}
+
+/** Координаты в метрах сцены и обратно в lng/lat (для «Распределить» в режиме здания). */
+const distLocal = (c: LonLat) => overpassLayer.focusToLocal(c)!;
+const distLngLat = (x: number, y: number) => overpassLayer.focusToLngLat(x, y)! as LonLat;
+
+/** Локальные метры вокруг ref по Меркатору (для карты — там нет сцены здания) и обратно в lng/lat. */
+function mercLocal(ll: LonLat, ref: LonLat): { x: number; y: number } {
+  const a = maplibregl.MercatorCoordinate.fromLngLat({ lng: ll[0], lat: ll[1] }, 0);
+  const b = maplibregl.MercatorCoordinate.fromLngLat({ lng: ref[0], lat: ref[1] }, 0);
+  const k = b.meterInMercatorCoordinateUnits();
+  return { x: (a.x - b.x) / k, y: (a.y - b.y) / k };
+}
+function mercLngLat(x: number, y: number, ref: LonLat): LonLat {
+  const b = maplibregl.MercatorCoordinate.fromLngLat({ lng: ref[0], lat: ref[1] }, 0);
+  const k = b.meterInMercatorCoordinateUnits();
+  const c = new maplibregl.MercatorCoordinate(b.x + x * k, b.y + y * k, 0).toLngLat();
+  return [c.lng, c.lat];
+}
+
+/**
+ * Равные промежутки по прямой между первым и последним; позиция первого и последнего не меняется.
+ * Первый и последний — самая удалённая пара (для точек на одной линии это и есть крайние по ней, так что
+ * правило покрывает оба случая: на общей линии и без неё). Возвращает целевые позиции в том же порядке,
+ * либо строку-причину, почему нельзя.
+ */
+function distributePlan(pts: { x: number; y: number }[]): { x: number; y: number }[] | string {
+  const n = pts.length;
+  if (n < 3) return tr('Нужно не меньше трёх элементов, чтобы распределить их.');
+  let a = 0, b = 1, best = -1;
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    const d = Math.hypot(pts[i].x - pts[j].x, pts[i].y - pts[j].y);
+    if (d > best) { best = d; a = i; b = j; }
+  }
+  if (best < 1e-6) return tr('Элементы совпадают — распределять нечего.');
+  const dx = pts[b].x - pts[a].x, dy = pts[b].y - pts[a].y;
+  // Проекция на ось первого→последнего: по ней промежуточные сохраняют порядок
+  const t = pts.map((p) => ((p.x - pts[a].x) * dx + (p.y - pts[a].y) * dy) / (best * best));
+  const mids = pts.map((p, i) => ({ i, t: t[i] })).filter((x) => x.i !== a && x.i !== b).sort((p, q) => p.t - q.t);
+  const out = pts.map((p) => ({ ...p }));
+  mids.forEach((m, k) => { const f = (k + 1) / (n - 1); out[m.i] = { x: pts[a].x + dx * f, y: pts[a].y + dy * f }; });
+  return out;
+}
+
+/** Объекты плана этажа и карты (помещения, стены, колонны, деревья, ряды) — сдвигом целиком на равные промежутки. */
+function distributeIndoorObjects(fs: IndoorFeature[]) {
+  // Локальные метры вокруг первого объекта — Меркатором: работает и на карте, где нет сцены здания
+  const ref = fs[0].point ?? fs[0].polygons[0]?.outer[0] ?? ([0, 0] as LonLat);
+  const local = (c: LonLat) => mercLocal(c, ref);
+  const lnglat = (x: number, y: number) => mercLngLat(x, y, ref);
+  const refOf = (f: IndoorFeature): { x: number; y: number } => {
+    if (f.point) return local(f.point);
+    const ring = f.polygons[0].outer;
+    let x = 0, y = 0;
+    for (const c of ring) { const p = local(c); x += p.x; y += p.y; }
+    return { x: x / (ring.length || 1), y: y / (ring.length || 1) };
+  };
+  const refs = fs.map(refOf);
+  const targets = distributePlan(refs);
+  if (typeof targets === 'string') return setStatus(targets, true);
+  const vertices: IndoorVertex[] = [], to: LonLat[] = [];
+  for (let i = 0; i < fs.length; i++) {
+    const dx = targets[i].x - refs[i].x, dy = targets[i].y - refs[i].y;
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) continue;
+    const f = fs[i];
+    f.polygons.forEach((p, poly) => [p.outer, ...p.inners].forEach((ring, ri) => ring.forEach((c, k) => {
+      const q = local(c);
+      vertices.push({ key: f.key, poly, ring: ri, i: k });
+      to.push(lnglat(q.x + dx, q.y + dy));
+    })));
+  }
+  if (!vertices.length) return setStatus(tr('Элементы уже распределены.'));
+  if (applyIndoorGeometry({ type: 'move', vertices, delta: [0, 0], to }, true)) {
+    setStatus(tr('Распределено объектов: {n}', { n: fs.length }) + tr('. Отменить — Ctrl+Z.'));
+  }
+}
+
+/** Объекты карты (деревья, ряды, ограждения) — сдвигом целиком; правки строим напрямую, как commitFlora. */
+function distributeMapObjects(fs: IndoorFeature[]) {
+  const ref = fs[0].point ?? fs[0].polygons[0]?.outer[0] ?? ([0, 0] as LonLat);
+  const local = (c: LonLat) => mercLocal(c, ref);
+  const lnglat = (x: number, y: number) => mercLngLat(x, y, ref);
+  const refOf = (f: IndoorFeature): { x: number; y: number } => {
+    if (f.point) return local(f.point);
+    const ring = f.polygons[0].outer;
+    let x = 0, y = 0;
+    for (const c of ring) { const p = local(c); x += p.x; y += p.y; }
+    return { x: x / (ring.length || 1), y: y / (ring.length || 1) };
+  };
+  const refs = fs.map(refOf);
+  const targets = distributePlan(refs);
+  if (typeof targets === 'string') return setStatus(targets, true);
+  const edits: ObjectEdit[] = [];
+  for (let i = 0; i < fs.length; i++) {
+    const dx = targets[i].x - refs[i].x, dy = targets[i].y - refs[i].y;
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) continue;
+    const f = fs[i];
+    trackIndoor(f.key, f);
+    const move = (c: LonLat): LonLat => { const q = local(c); return lnglat(q.x + dx, q.y + dy); };
+    if (f.point) {
+      edits.push({ key: f.key, polygons: [{ outer: [move(f.point)], outerIds: f.polygons[0].outerIds, inners: [], innerIds: [] }] });
+    } else if (f.line) {
+      edits.push({ key: f.key, line: { ids: f.polygons[0].outerIds!, coords: f.polygons[0].outer.map(move) } });
+    } else {
+      edits.push({ key: f.key, polygons: f.polygons.map((p) => ({ ...p, outer: p.outer.map(move), inners: p.inners.map((r) => r.map(move)) })) });
+    }
+  }
+  if (!edits.length) return setStatus(tr('Элементы уже распределены.'));
+  session.editMany(edits);
+  setStatus(tr('Распределено объектов: {n}', { n: fs.length }) + tr('. Отменить — Ctrl+Z.'));
+}
+
+/** Окна и входы на фасаде (узлы контура или отдельные узлы) — на равные расстояния по прямой (вдоль стены). */
+function distributeEntrances(ids: number[]) {
+  const coords = new Map<number, LonLat>();
+  for (const g of liveFeatures()) {
+    for (const p of g.polygons) {
+      p.outerIds?.forEach((id, i) => coords.set(id, p.outer[i]));
+      p.inners.forEach((r, j) => p.innerIds?.[j]?.forEach((id, i) => coords.set(id, r[i])));
+    }
+  }
+  for (const l of session.lineEntities()) l.line!.ids.forEach((id, i) => { if (!coords.has(id)) coords.set(id, l.line!.coords[i]); });
+  // Отдельные узлы на фасаде (не в контуре): их место — at
+  const loose = new Set<number>();
+  for (const g of liveFeatures()) for (const e of [...(g.entrances ?? []), ...(g.windows ?? [])]) if (e.at && !coords.has(e.id)) { coords.set(e.id, e.at); loose.add(e.id); }
+  const pts = ids.map((id) => coords.get(id));
+  if (pts.some((p) => !p)) return setStatus(tr('Не хватает данных узлов. Перезагрузите здание.'), true);
+  const ref = pts[0]!;
+  const local = (c: LonLat) => mercLocal(c, ref);
+  const lnglat = (x: number, y: number) => mercLngLat(x, y, ref);
+  const lp = (pts as LonLat[]).map(local);
+  const targets = distributePlan(lp);
+  if (typeof targets === 'string') return setStatus(targets, true);
+  const moves = new Map<number, LonLat>();
+  const pointEdits: ObjectEdit[] = [];
+  ids.forEach((id, i) => {
+    if (Math.hypot(targets[i].x - lp[i].x, targets[i].y - lp[i].y) < 1e-6) return;
+    const at = lnglat(targets[i].x, targets[i].y);
+    if (loose.has(id)) pointEdits.push({ key: `node/${id}`, polygons: [{ outer: [at], outerIds: [id], inners: [], innerIds: [] }] });
+    else moves.set(id, at);
+  });
+  if (!moves.size && !pointEdits.length) return setStatus(tr('Элементы уже распределены.'));
+  const edits = moves.size ? nodeMoveEdits(moves) : [];
+  if (typeof edits === 'string') return setStatus(edits, true);
+  for (const e of pointEdits) if (!session.has(e.key)) session.track({ key: e.key, version: 0, tags: { ...(entranceTags(Number(e.key.split('/')[1])) ?? {}) } });
+  session.editMany([...edits, ...pointEdits]);
+  const windows = ids.every(isWindowNode);
+  setStatus((windows ? tr('Распределено окон: {n}', { n: ids.length }) : tr('Распределено входов: {n}', { n: ids.length })) + tr('. Отменить — Ctrl+Z.'));
+}
+
+/** Выбранные вершины «Формы» — на равные расстояния; indoor — своим путём, части — сдвигом узлов. */
+function distributeShapeVertices(verts: ShapeVert[]) {
+  const items = verts.map((v) => {
+    const p = overpassLayer.focusPolygons(v.key)?.[v.poly];
+    const ring = v.ring ? p?.inners[v.ring - 1] : p?.outer;
+    const at = ring?.[v.i];
+    return at ? { x: at[0], y: at[1] } : undefined;
+  });
+  if (items.some((p) => !p)) return setStatus(tr('Не хватает данных вершин. Перезагрузите здание.'), true);
+  const pts = items as { x: number; y: number }[];
+  const targets = distributePlan(pts);
+  if (typeof targets === 'string') return setStatus(targets, true);
+  const moved = verts.map((v, i) => ({ v, i })).filter((x) => Math.hypot(targets[x.i].x - pts[x.i].x, targets[x.i].y - pts[x.i].y) > 1e-6);
+  if (!moved.length) return setStatus(tr('Элементы уже распределены.'));
+  const indoor = verts.every((v) => buildingIndoorFor(v.key));
+  if (indoor) {
+    const vertices: IndoorVertex[] = moved.map(({ v }) => ({ key: v.key, poly: v.poly, ring: v.ring, i: v.i }));
+    const to: LonLat[] = moved.map(({ i }) => distLngLat(targets[i].x, targets[i].y));
+    if (applyIndoorGeometry({ type: 'move', vertices, delta: [0, 0], to }, true)) {
+      setStatus(tr('Распределено вершин: {n}', { n: verts.length }) + tr('. Отменить — Ctrl+Z.'));
+    }
+    return;
+  }
+  // Части здания: узел → новое место, соседи с общими узлами тянутся следом
+  const moves = new Map<number, LonLat>();
+  for (const { v, i } of moved) {
+    const r = shapeRing({ key: v.key, poly: v.poly, ring: v.ring, i: v.i, from: new THREE.Vector3() });
+    if (!r) return setStatus(tr('В кеше нет id узлов или путей этих объектов — нажмите «Обновить данные» в настройках.'), true);
+    moves.set(r.ids[v.i], distLngLat(targets[i].x, targets[i].y));
+  }
+  const edits = nodeMoveEdits(moves);
+  if (typeof edits === 'string') return setStatus(edits, true);
+  session.editMany(edits);
+  shapeTool.refresh();
+  setStatus(tr('Распределено вершин: {n}', { n: verts.length }) + tr('. Отменить — Ctrl+Z.'));
+}
+
+/** Части здания (3D) — сдвигом целиком на равные промежутки; первый и последний остаются на месте. */
+function distributeParts(features: Feature3D[]) {
+  const refs = features.map((f) => {
+    const ring = f.polygons[0].outer;
+    let x = 0, y = 0;
+    for (const c of ring) { const p = distLocal(c); x += p[0]; y += p[1]; }
+    return { x: x / (ring.length || 1), y: y / (ring.length || 1) };
+  });
+  const targets = distributePlan(refs);
+  if (typeof targets === 'string') return setStatus(targets, true);
+  const moves = new Map<number, LonLat>();
+  for (let i = 0; i < features.length; i++) {
+    const dx = targets[i].x - refs[i].x, dy = targets[i].y - refs[i].y;
+    if (Math.abs(dx) < 1e-9 && Math.abs(dy) < 1e-9) continue;
+    const f = features[i];
+    if (f.type === 'relation' && !relWays(f)) return setStatus(tr('В кеше нет id узлов или путей этих объектов — нажмите «Обновить данные» в настройках.'), true);
+    if (!nodeIds(f)) return setStatus(tr('В кеше нет id узлов или путей этих объектов — нажмите «Обновить данные» в настройках.'), true);
+    f.polygons.forEach((p) => {
+      [[p.outer, p.outerIds] as const, ...p.inners.map((r, j) => [r, p.innerIds?.[j]] as const)].forEach(([ring, ids]) => {
+        (ids as number[] | undefined)?.forEach((id, k) => {
+          const q = distLocal((ring as LonLat[])[k]);
+          moves.set(id, distLngLat(q[0] + dx, q[1] + dy));
+        });
+      });
+    });
+  }
+  if (!moves.size) return setStatus(tr('Части уже распределены.'));
+  const edits = nodeMoveEdits(moves);
+  if (typeof edits === 'string') return setStatus(edits, true);
+  session.editMany(edits);
+  const neighbours = edits.filter((e) => e.polygons && !features.some((f) => f.key === e.key)).length;
+  setStatus(tr('Распределено частей: {n}', { n: features.length })
+    + (neighbours ? tr(', соседи с общими узлами подтянуты следом: {n}', { n: neighbours }) : '') + tr('. Отменить — Ctrl+Z.'));
+}
+
+/** «Распределить» (Shift+B / контекстное меню): вершины в «Форме», окна/входы или выделенные объекты — по контексту. */
+function distributeSelected() {
+  // 1. Вершины, выбранные в «Форме» (Shift+клик или рамка)
+  if (shapeTool.active && !shapeTool.filleting && shapeTool.state === 'pick') {
+    const verts = shapeTool.pickedVertices();
+    if (verts.length >= 3) return distributeShapeVertices(verts);
+  }
+  // 2. Окна и входы на фасаде (Shift+клик — их узлы)
+  const entrances = selectedEntrances();
+  if (entrances.length >= 3) {
+    moveTool.stop(); shapeTool.stop(); pushTool.stop(); splitTool.stop(); measureTool.stop(); rotateTool.stop(); scaleTool.stop(); paintTool.stop(); offsetTool.stop(); drawTool.stop();
+    return distributeEntrances(entrances);
+  }
+  // Объекты: останавливаем инструменты
+  moveTool.stop(); shapeTool.stop(); pushTool.stop(); splitTool.stop(); measureTool.stop(); rotateTool.stop(); scaleTool.stop(); paintTool.stop(); offsetTool.stop(); drawTool.stop();
+  // 3. Деревья, ряды, ограждения на карте
+  if (!focus) {
+    const fs = floraEditable(indoorSelection.filter(mapMovable)).filter((f) => !(f.flora && isRel(f.key)));
+    if (fs.length >= 3) return distributeMapObjects(fs);
+    return setStatus(tr('Сначала выберите не меньше трёх деревьев, рядов или ограждений (Shift+клик), затем «Распределить».'), true);
+  }
+  // 4. Объекты плана этажа
+  if (shownLevel && !selection.length && indoorSelection.length) {
+    const fs = indoorSelection.filter(editableIndoorGeometry);
+    if (fs.length >= 3) return distributeIndoorObjects(fs);
+    return setStatus(tr('Сначала выберите не меньше трёх объектов плана этажа (Shift+клик), затем «Распределить».'), true);
+  }
+  // 5. Части здания
+  const keys = selection.filter((k) => focus!.members.includes(k) && !hiddenInFocus(k));
+  const features = keys.map((k) => entity(k) as Feature3D | undefined).filter((f): f is Feature3D => !!f?.polygons?.length);
+  if (features.length >= 3) return distributeParts(features);
+  return setStatus(features.length ? tr('Нужно не меньше трёх элементов, чтобы распределить их.')
+    : tr('Сначала выберите в здании части (или несколько с Shift), затем «Распределить».'), true);
 }
 
 /** Цвет и материал: при объединении частей не заданный у части берётся у той, где задан. */
@@ -11696,6 +11951,14 @@ document.addEventListener('keydown', (e) => {
     startMapUnderlayTool(underlayKeys[e.code]);
     return;
   }
+  // Shift+B — «Распределить» (вершины в «Форме» или выделенные объекты), на карте и в режиме здания
+  if (e.code === 'KeyB' && e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (moveTool.state === 'move' || pushTool.state === 'push' || shapeTool.state === 'drag') return;
+    e.preventDefault();
+    closeCtxMenu();
+    distributeSelected();
+    return;
+  }
   // Шорткаты режима здания — по физической клавише (e.code), чтобы работали и в русской раскладке
   // Работают и посреди другого инструмента: запуск нового выключает текущий
   // X — добавить часть к выбранному целому (ворота к забору, вход к зданию); ничего не выбрано — «Точка»
@@ -14636,7 +14899,7 @@ function selectTree(tree: TreePoint) {
   if (!tree.key) return;
   select(undefined);
   clearTileHighlight();
-  overpassLayer.setTreeSelection(tree.key);
+  overpassLayer.setTreeSelection(tree.key ? [tree.key] : undefined);
   selectedTreeKey = tree.key;
   infoEl.innerHTML = objectHeading(tr('Дерево'), `${server().web}/${tree.key}`, esc(tree.key))
     + `<p class="hint">${tr('только просмотр')}</p><details class="all-tags" open><summary>${tr('Все теги')}</summary>${tagTable(tree.tags ?? {})}</details>`;
@@ -19129,6 +19392,8 @@ window.addEventListener('pointerup', (e) => {
     if (freeArea && ll && pointInRing(ll, freeArea.polygon.outer)) return openCtxMenu(e.clientX, e.clientY, 'indoor');
   }
   if (selection.length && overpassLayer.pickAll(at).some((k) => selection.includes(k))) return openCtxMenu(e.clientX, e.clientY, 'scene');
+  // Выбраны окна/входы на фасаде — меню для них, не перевыбирая здание
+  if (selectedEntrances().length) return openCtxMenu(e.clientX, e.clientY, 'scene');
   if (shownLevel) {
     const point: [number, number] = [e.clientX - rect.left, e.clientY - rect.top];
     const wall = roomWallAt(point);
@@ -19162,7 +19427,10 @@ window.addEventListener('pointerup', (e) => {
 function openCtxMenu(x: number, y: number, where: 'list' | 'scene' | 'empty' | 'indoor' | 'map') {
   const yandex = `<li class="ctx-sep"></li><li><button type="button" data-ctx="yandex-pano">${tr('Открыть Яндекс Панорамы здесь')}</button></li>`;
   if (where === 'map') {
-    ctxMenu.innerHTML = yandex.replace('<li class="ctx-sep"></li>', '');
+    const fs = floraEditable(indoorSelection.filter(mapMovable)).filter((f) => !(f.flora && isRel(f.key)));
+    const distribute = fs.length >= 3
+      ? `<li><button type="button" data-ctx="distribute">${tr('Распределить объекты')} (${fs.length})<kbd>⇧B</kbd></button></li>` : '';
+    ctxMenu.innerHTML = distribute + yandex.replace('<li class="ctx-sep"></li>', '');
     return placeCtxMenu(x, y);
   }
   if (!focus) return;
@@ -19171,8 +19439,15 @@ function openCtxMenu(x: number, y: number, where: 'list' | 'scene' | 'empty' | '
   if (where === 'indoor') {
     const count = indoorSelection.length + selectedRoomWalls.length;
     const n = count > 1 ? ` (${count})` : '';
+    const verts = shapeTool.active && !shapeTool.filleting && shapeTool.state === 'pick' ? shapeTool.pickedVertices() : [];
+    const distObjects = indoorSelection.filter(editableIndoorGeometry).length;
+    const distribute = verts.length >= 3
+      ? `<li><button type="button" data-ctx="distribute">${tr('Распределить вершины')} (${verts.length})<kbd>⇧B</kbd></button></li>`
+      : distObjects >= 3
+        ? `<li><button type="button" data-ctx="distribute">${tr('Распределить объекты')} (${distObjects})<kbd>⇧B</kbd></button></li>` : '';
     ctxMenu.innerHTML = `<li><button type="button" data-ctx="indoor-hide"${indoorSelection.length ? '' : ' disabled'}>${tr('Скрыть объекты')}${n}<kbd>H</kbd></button></li>`
       + showAll
+      + distribute
       + (indoorSelection.length > 1 && indoorSelection.every(isIndoorUnionPolygon)
         ? `<li><button type="button" data-ctx="indoor-merge">${tr('Объединить')}${n}<kbd>J</kbd></button></li>` : '')
       + (levelShapeSources() ? `<li><button type="button" data-ctx="indoor-level-hole">${tr('Вырезать из контура этажа')}${n}</button></li><li><button type="button" data-ctx="indoor-level-add">${tr('Добавить площадь в контур этажа')}${n}</button></li>` : '')
@@ -19192,14 +19467,24 @@ function openCtxMenu(x: number, y: number, where: 'list' | 'scene' | 'empty' | '
     ? `<li><button type="button" data-ctx="join-skillion">${tr('Состыковать скаты')}</button></li>` : '';
   const anyShown = keys.some((k) => !focusHidden.has(k)), anyHidden = keys.some((k) => focusHidden.has(k));
   const n = keys.length > 1 ? ` (${keys.length})` : '';
+  const verts = shapeTool.active && !shapeTool.filleting && shapeTool.state === 'pick' ? shapeTool.pickedVertices() : [];
+  const parts = keys.filter((k) => !!(entity(k) as Feature3D | undefined)?.polygons?.length).length;
+  const ents = selectedEntrances();
+  const windows = ents.length && ents.every(isWindowNode);
+  const distribute = verts.length >= 3
+    ? `<li><button type="button" data-ctx="distribute">${tr('Распределить вершины')} (${verts.length})${kbd('⇧B')}</button></li>`
+    : ents.length >= 3
+      ? `<li><button type="button" data-ctx="distribute">${windows ? tr('Распределить окна') : tr('Распределить входы')} (${ents.length})${kbd('⇧B')}</button></li>`
+      : parts >= 3
+        ? `<li><button type="button" data-ctx="distribute">${tr('Распределить объекты')} (${parts})${kbd('⇧B')}</button></li>` : '';
   ctxMenu.innerHTML = where === 'empty' ? `
-    ${showAll}${snaps}${yandex}${exit}` : `
+    ${distribute}${showAll}${snaps}${yandex}${exit}` : `
     <li><button type="button" data-ctx="hide"${anyShown ? '' : ' disabled'}>${tr('Скрыть объекты')}${n}${kbd('H')}</button></li>
     <li><button type="button" data-ctx="isolate"${keys.length && focus.members.some((k) => !keys.includes(k) && !focusHidden.has(k)) ? '' : ' disabled'}>${tr('Изолировать')}${n}${kbd('I')}</button></li>
     ${inScene
       ? showAll
       : `<li><button type="button" data-ctx="show"${anyHidden ? '' : ' disabled'}>${tr('Показать объекты')}${n}</button></li>`}
-    ${fitOutlineItem(keys)}${joinRoofs}<li><button type="button" data-ctx="exclude"${keys.length ? '' : ' disabled'}>${tr('Исключить из модели')}${n}</button></li>
+    ${fitOutlineItem(keys)}${joinRoofs}${distribute}<li><button type="button" data-ctx="exclude"${keys.length ? '' : ' disabled'}>${tr('Исключить из модели')}${n}</button></li>
     <li><button type="button" data-ctx="delete"${keys.length ? '' : ' disabled'}>${tr('Удалить')}${n}${kbd('Del')}</button></li>${inScene ? '' : showAll}${snaps}${exit}`;
   placeCtxMenu(x, y);
 }
@@ -19318,6 +19603,7 @@ ctxMenu.addEventListener('click', (e) => {
     if (ctxLngLat) openYandexPanorama(ctxLngLat);
     return;
   }
+  if (action === 'distribute') { closeCtxMenu(); distributeSelected(); return; }
   if (!action || !focus) return;
   closeCtxMenu();
   if (action === 'join-skillion') return joinSelectedSkillionRoofs(ctxSkillionPoint);
@@ -19361,6 +19647,7 @@ const HELP: Record<string, HelpTopic> = {
     tr('Перетаскивание правой или средней кнопкой (или Ctrl+левой) — облёт вокруг точки под курсором.'),
     tr('M — переместить, Q — повернуть, A — выровнять углы (90°), P — вытянуть, K — рассечь, J — объединить, R / L / C / N — новая часть (прямоугольник, полигон, круг, многоугольник), O — отступ, T — рулетка, B — заливка.'),
     tr('Пробел — выключить инструмент. G — сетка, S — привязки, D — направление ската, H — скрыть часть, I — изолировать выделенные, Shift+H — показать все, Shift+N — окружение.'),
+    tr('Shift+B — распределить выделенные вершины (в «Форме») или объекты на равные расстояния по прямой между первым и последним.'),
     tr('Ctrl+C / Ctrl+V — копировать и вставить части, Delete — удалить, Ctrl+Z — отменить.'),
     tr('Двойной клик по части — изолировать её (остальные скрыты); двойной клик мимо здания — показать все части, а если скрытых нет — назад к карте.'),
     tr('Esc — снять выделение, ещё раз — назад к карте.'),

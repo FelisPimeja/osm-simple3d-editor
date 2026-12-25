@@ -273,6 +273,11 @@ export class ShapeTool {
     return !!arc && (!arc.saved || arc.saved.sagitta !== this.arcSagitta(arc) || arc.saved.count !== this.arcCount(arc));
   }
 
+  /** Вершины, выбранные Shift+кликом или рамкой (для «Распределить»), в порядке выбора. */
+  pickedVertices(): ShapeVert[] {
+    return [...this.picked.values()];
+  }
+
   cancelArc() {
     if (!this.arc) return;
     this.clearArc();

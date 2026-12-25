@@ -614,11 +614,10 @@ export class TreeGroup {
     }
   }
 
-  /** Подсветка кроны и ствола, плюс кружок на земле в исходной точке. */
-  select(key: string | undefined) {
+  /** Подсветка кроны и ствола выбранных деревьев, плюс кружок на земле в исходной точке. */
+  select(keys: ReadonlySet<string> | undefined) {
     this.clearSelection();
-    const selected = key && this.selectedInstances.get(key);
-    if (!selected) return;
+    if (!keys?.size) return;
     const group = new THREE.Group();
     const material = new THREE.MeshBasicMaterial({ color: 0x2563eb, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
     const addMesh = (source: THREE.InstancedMesh, index: number) => {
@@ -628,12 +627,17 @@ export class TreeGroup {
       mesh.renderOrder = 1000;
       group.add(mesh);
     };
-    addMesh(selected.crown, selected.crownIndex);
-    if (selected.trunkIndex !== undefined) addMesh(this.trunks, selected.trunkIndex);
-    const circle = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.48, 32), new THREE.MeshBasicMaterial({ color: 0x2563eb, depthTest: false, depthWrite: false, side: THREE.DoubleSide }));
-    circle.position.set(selected.x, selected.y, (selected.z ?? 0) + 0.08);
-    circle.renderOrder = 1001;
-    group.add(circle);
+    for (const key of keys) {
+      const selected = this.selectedInstances.get(key);
+      if (!selected) continue;
+      addMesh(selected.crown, selected.crownIndex);
+      if (selected.trunkIndex !== undefined) addMesh(this.trunks, selected.trunkIndex);
+      const circle = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.48, 32), material);
+      circle.position.set(selected.x, selected.y, (selected.z ?? 0) + 0.08);
+      circle.renderOrder = 1001;
+      group.add(circle);
+    }
+    if (!group.children.length) { material.dispose(); return; }
     this.scene.add(group);
     this.selectedOverlay = group;
   }

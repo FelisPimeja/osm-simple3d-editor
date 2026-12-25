@@ -1067,7 +1067,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     // иначе деревья и всё своё рисуются поверх них, пока здания тайла не пришли из API
     return this.plainDepth() || !this.focused ? new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]) : depthMain(options);
   }
-  private selectedTreeKey?: string;
+  private selectedTreeKeys: ReadonlySet<string> = new Set();
   private ghostTrees: ReadonlySet<string> = new Set();
   /** Локальная система координат здания в режиме одного здания (в метрах сцены режима). */
   focusAxes?: LocalFrame;
@@ -8075,7 +8075,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const old = this.trees.get(key);
     if (old === trees) return;
     old?.dispose();
-    if (trees) { trees.applyLighting(this.graphics.hemisphere); trees.select(this.selectedTreeKey); trees.ghost(this.ghostTrees); this.trees.set(key, trees); } else this.trees.delete(key);
+    if (trees) { trees.applyLighting(this.graphics.hemisphere); trees.select(this.selectedTreeKeys); trees.ghost(this.ghostTrees); this.trees.set(key, trees); } else this.trees.delete(key);
     this.map?.triggerRepaint();
   }
 
@@ -8096,10 +8096,11 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
-  setTreeSelection(key: string | undefined) {
-    if (this.selectedTreeKey === key) return;
-    this.selectedTreeKey = key;
-    for (const group of this.trees.values()) group.select(key);
+  setTreeSelection(keys: string[] | undefined) {
+    const next = new Set(keys ?? []);
+    if (next.size === this.selectedTreeKeys.size && [...next].every((k) => this.selectedTreeKeys.has(k))) return;
+    this.selectedTreeKeys = next;
+    for (const group of this.trees.values()) group.select(next);
     this.map?.triggerRepaint();
   }
 

@@ -38,6 +38,22 @@ export function arcAngle(sagitta: number, length: number): number {
   return length > 0 ? 4 * Math.atan2(Math.abs(sagitta), length / 2) : 0;
 }
 
+/** Fit a circle through the points (same centre as detectArc, returned in world coordinates). */
+export function fitArcCircle(points: Point[]): { center: Point; radius: number } | undefined {
+  if (points.length < 3) return;
+  const { length, x, y, mid } = arcFrame(points[0], points[points.length - 1]);
+  if (length < 1e-9) return;
+  const half = length / 2;
+  const local = points.slice(1, -1).map(([px, py]) => {
+    const dx = (px - mid[0]) / half, dy = (py - mid[1]) / half;
+    return [x * dx + y * dy, -y * dx + x * dy] as Point;
+  });
+  const sumV2 = local.reduce((sum, [, v]) => sum + v * v, 0);
+  if (sumV2 < 1e-12) return;
+  const v = local.reduce((sum, [u, w]) => sum + w * (u * u + w * w - 1), 0) / (2 * sumV2);
+  return { center: [mid[0] - y * v * half, mid[1] + x * v * half], radius: Math.hypot(v, 1) * half };
+}
+
 /** Signed sagitta for a central angle magnitude; sign chooses the side of the chord. */
 export function arcSagittaFromAngle(angle: number, length: number, sign = 1): number | undefined {
   if (!(length > 0) || !Number.isFinite(angle) || angle < 0 || angle >= 2 * Math.PI) return undefined;

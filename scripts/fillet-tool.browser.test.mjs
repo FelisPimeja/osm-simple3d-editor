@@ -107,9 +107,9 @@ const run = async () => {
   await waitFor(() => radiusInput().value === '2.50', 'ручной радиус не применился');
   check(lastPreview().points.length !== 7, 'превью не пересчиталось для нового радиуса');
 
-  // Курсор: проекция на биссектрису, упоры в минимум и максимум.
+  // Курсор: проекция на биссектрису (центр — под курсором), упоры в минимум и максимум.
   shapeTool.move([175, 125]);
-  await waitFor(() => Math.abs(Number(radiusInput().value) - 2.12) < 0.011, 'курсор не задал радиус');
+  await waitFor(() => Math.abs(Number(radiusInput().value) - 1.5) < 0.011, 'курсор не задал радиус');
   shapeTool.move([700, -200]);
   await waitFor(() => Math.abs(Number(radiusInput().value) - 3.97) < 0.011, 'радиус не остановился на максимуме');
   shapeTool.move([110, 190]);

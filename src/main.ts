@@ -5976,6 +5976,7 @@ shapeTool.previewArc = previewShapeArc;
 shapeTool.commitFillet = commitShapeFillet;
 shapeTool.previewFillet = previewShapeFillet;
 shapeTool.moveInnerRing = startInnerRingMove;
+shapeTool.removeCircle = removeShapeCircle;
 // Ширина марша с полигоном пары: ручки на серединах боковых сторон (на полу этажа)
 shapeTool.widthHandles = (key) => {
   // Арка: ручки ширины проёма — на середине самого длинного отрезка оси, на земле
@@ -11344,23 +11345,79 @@ function commitShapeFillet(edge: ShapeArc, points: Pt[], options?: FilletOptions
     tr('Угол скруглён. Отменить — Ctrl+Z.'));
 }
 
+/** Удалить окружность: внутреннее кольцо — дыру, внешнее — весь контур (здание/часть). */
+function removeShapeCircle(edge: ShapeArc): boolean {
+  if (!edge.circle) return false;
+  const f = entity(edge.key) as Feature3D | undefined;
+  const p = f?.polygons?.[edge.poly];
+  const ids = edge.ring ? p?.innerIds?.[edge.ring - 1] : p?.outerIds;
+  if (!f || !p || !ids) { setStatus(tr('В кеше нет id узлов этого объекта — нажмите «Обновить данные» в настройках.'), true); return false; }
+  const tagged = (id: number) => Object.keys(session.get(`node/${id}`)?.tags ?? sessionNodeTags.get(id)
+    ?? dataEntrances.get(id) ?? entranceTags(id) ?? {}).length;
+  if (ids.some(tagged)) { setStatus(tr('На окружности есть узел с тегами.'), true); return false; }
+  if (!edge.ring) return deleteShapeFeature(edge.key);
+  const edits: ObjectEdit[] = [{ key: edge.key, polygons: f.polygons.map((pg, pi) => pi !== edge.poly ? pg
+    : { ...pg, inners: pg.inners.filter((_, j) => j !== edge.ring! - 1), innerIds: pg.innerIds?.filter((_, j) => j !== edge.ring! - 1) }) }];
+  pruneMembers(edits, f);
+  // Осиротевшие узлы удалённого кольца — удалить, если их нет ни в одном оставшемся кольце.
+  const kept = new Set<number>();
+  const polys = edits[0].polygons?.[edge.poly];
+  for (const g of liveFeatures()) {
+    for (const pg of (g.key === edge.key && polys ? [polys] : g.polygons)) {
+      pg.outerIds?.forEach((id) => kept.add(id));
+      pg.innerIds?.forEach((r) => r.forEach((id) => kept.add(id)));
+    }
+  }
+  for (const id of ids) if (!kept.has(id) && !tagged(id)) edits.push({ key: `node/${id}`, delete: true });
+  session.editMany(edits);
+  setStatus(tr('Окружность удалена. Отменить — Ctrl+Z.'));
+  return true;
+}
+
+function deleteShapeFeature(key: string): boolean {
+  if (!key.startsWith('way/') && entity(key)?.tags.type !== 'multipolygon') { setStatus(tr('{key}: удалять можно только пути и мультиполигоны.', { key }), true); return false; }
+  if (focus && !isSolo(focus)) {
+    if (!inFocus(key)) { setStatus(tr('{key} не входит в это здание.', { key }), true); return false; }
+    if (focus.roles[focus.members.indexOf(key)] === 'outline') { setStatus(tr('Контур здания (outline) удалить нельзя — только части.'), true); return false; }
+  }
+  const edits: ObjectEdit[] = [{ key, delete: true }];
+  const parents = new Map<string, Tagged>();
+  if (focus && !isSolo(focus)) { const g = entity(focus.key); if (g) parents.set(g.key, g); }
+  for (const pr of session.parentsOf(key)) parents.set(pr.key, pr);
+  for (const pr of parents.values()) {
+    if (pr.key === key || !pr.relMembers) continue;
+    const members = pr.relMembers.filter((m) => `${m.type}/${m.ref}` !== key);
+    if (members.length < pr.relMembers.length) edits.push({ key: pr.key, members });
+  }
+  select(undefined);
+  session.editMany(edits);
+  setStatus(tr('Окружность удалена. Отменить — Ctrl+Z.'));
+  return true;
+}
+
 function startInnerRingMove(edge: ShapeArc, from: THREE.Vector3) {
   if (!edge.circle || !edge.ring || !focus) return;
   moveSelectedByClick = false;
   shapeTool.stop();
   const translated = (offset: THREE.Vector3): Pt[] => edge.chain.map(([x, y]) => [x + offset.x, y + offset.y]);
   const highlight = (points?: Pt[]) => overpassLayer.setShapeHighlight(points?.map(([x, y]) => new THREE.Vector3(x, y, from.z)), true);
+  let updated: ShapeArc = edge;
+  const resume = (e: ShapeArc) => { if (focus?.members.includes(edge.key)) { startFillet(); shapeTool.selectCircle(e); } };
   moveTool.drag([edge.key], from,
     tr('Перемещение кольца: стрелки или Shift — зафиксировать ось, клик — применить, число + Enter — расстояние, Esc — отменить.'),
-    () => { if (focus?.members.includes(edge.key)) shapeTool.start(); },
-    () => {}, true, {
+    () => resume(updated),
+    () => resume(edge), true, {
       preview(offset, glue) {
         const points = offset && translated(offset);
         previewShapeArc(edge, points, glue);
         highlight(points);
         return shapePreviewed.filter((key) => key !== edge.key).length;
       },
-      commit(offset, glue) { return !!commitShapeArc(edge, translated(offset), glue); },
+      commit(offset, glue) {
+        const next = commitShapeArc(edge, translated(offset), glue);
+        if (next) updated = next;
+        return !!next;
+      },
     });
   highlight(edge.chain);
 }

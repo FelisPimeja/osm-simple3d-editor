@@ -158,3 +158,25 @@ test('reconstructs the original corner from a detected fillet arc', () => {
   assert.ok(detected);
   assert.equal(fillet.filletCornerFromArc([-1, -2], detected.chain, [5, -2], detected.sagitta), undefined);
 });
+
+test('fillet between two arcs is tangent to the arcs, not to their chords', () => {
+  const V = [4, 0];
+  const arc1 = arc.arcPolyline([0, 4], V, 1, 6);
+  const arc2 = arc.arcPolyline(V, [8, 4], 1, 6);
+  const c1 = arc.fitArcCircle(arc1), c2 = arc.fitArcCircle(arc2);
+  const tangentDir = (circle, toward) => {
+    const r = [V[0] - circle.center[0], V[1] - circle.center[1]];
+    const d = [toward[0] - V[0], toward[1] - V[1]];
+    const norm = (p) => { const l = Math.hypot(p[0], p[1]); return [p[0] / l, p[1] / l]; };
+    const a = norm([-r[1], r[0]]), b = norm([r[1], -r[0]]);
+    return (a[0] * d[0] + a[1] * d[1]) >= (b[0] * d[0] + b[1] * d[1]) ? a : b;
+  };
+  const prev = { kind: 'arc', corner: V, dir: tangentDir(c1, arc1[arc1.length - 2]), center: c1.center, radius: c1.radius };
+  const next = { kind: 'arc', corner: V, dir: tangentDir(c2, arc2[1]), center: c2.center, radius: c2.radius };
+  const curve = fillet.filletBetween(prev, next, 0.3);
+  assert.ok(curve, 'филе между дугами не построено');
+  assert.ok(Math.abs(Math.hypot(curve.start[0] - c1.center[0], curve.start[1] - c1.center[1]) - c1.radius) < 1e-6,
+    'точка касания не на первой дуге');
+  assert.ok(Math.abs(Math.hypot(curve.end[0] - c2.center[0], curve.end[1] - c2.center[1]) - c2.radius) < 1e-6,
+    'точка касания не на второй дуге');
+});

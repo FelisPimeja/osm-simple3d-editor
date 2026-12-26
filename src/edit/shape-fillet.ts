@@ -166,3 +166,146 @@ export function filletPolyline(prev: Point, corner: Point, next: Point, radius: 
   if (!arc || !Number.isInteger(count) || count < 1) return;
   return [prev, ...arcPolyline(arc.start, arc.end, arc.signedSagitta, count), next];
 }
+
+/**
+ * Сторона угла, который скругляется: прямая или дуга (окружность). dir — единичный касательный
+ * вектор в углу, направленный от угла внутрь стороны.
+ */
+export type FilletSide =
+  | { kind: 'line'; corner: Point; dir: Point }
+  | { kind: 'arc'; corner: Point; dir: Point; center: Point; radius: number };
+
+/** Геометрия скругления: точки касания, центр и стрелка дуги скругления. */
+export interface FilletCurve {
+  start: Point;
+  end: Point;
+  center: Point;
+  sagitta: number;
+  signedSagitta: number;
+}
+
+const unitV = (p: Point): Point => { const l = Math.hypot(p[0], p[1]); return l < 1e-12 ? [0, 0] : [p[0] / l, p[1] / l]; };
+const dotV = (a: Point, b: Point) => a[0] * b[0] + a[1] * b[1];
+const crossV = (a: Point, b: Point) => a[0] * b[1] - a[1] * b[0];
+const subV = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1]];
+const addV = (a: Point, b: Point): Point => [a[0] + b[0], a[1] + b[1]];
+const scaleV = (a: Point, s: number): Point => [a[0] * s, a[1] * s];
+
+type OffsetCurve = { type: 'line'; origin: Point; dir: Point } | { type: 'circle'; center: Point; radius: number };
+
+/**
+ * Скругление угла радиусом radius между двумя сторонами (прямыми или дугами).
+ * Точки касания лежат на самих сторонах (у дуг — на окружности), поэтому примыкающие
+ * дуги не «ломаются» при скруглении их общего угла.
+ */
+export function filletBetween(prev: FilletSide, next: FilletSide, radius: number): FilletCurve | undefined {
+  const corner = prev.corner;
+  const d1 = prev.dir, d2 = next.dir;
+  const b = unitV(addV(d1, d2));
+  if (b[0] === 0 && b[1] === 0) return;
+  const alpha = Math.acos(Math.max(-1, Math.min(1, dotV(d1, d2))));
+  if (alpha <= 1e-6) return;
+  // Внутренние нормали сторон: компоненты биссектрисы, перпендикулярные касательной.
+  const n1 = unitV(subV(b, scaleV(d1, dotV(b, d1))));
+  const n2 = unitV(subV(b, scaleV(d2, dotV(b, d2))));
+  const off1 = offsetCurve(prev, n1, radius);
+  const off2 = offsetCurve(next, n2, radius);
+  if (!off1 || !off2) return;
+  const centers = intersectOffsets(off1, off2);
+  if (!centers.length) return;
+  // Подсказка — центр скругления прямых сторон по касательным; по ней выбираем единственную дугу.
+  const hint = addV(corner, scaleV(b, radius / Math.sin(alpha / 2)));
+  let best: { center: Point; start: Point; end: Point; d: number } | undefined;
+  for (const center of centers) {
+    const start = tangentPoint(prev, center, radius);
+    const end = tangentPoint(next, center, radius);
+    if (!start || !end) continue;
+    if (dotV(subV(start, corner), d1) <= 0 || dotV(subV(end, corner), d2) <= 0) continue;
+    const d = Math.hypot(center[0] - hint[0], center[1] - hint[1]);
+    if (!best || d < best.d) best = { center, start, end, d };
+  }
+  if (!best) return;
+  const { center, start, end } = best;
+  const chord = Math.hypot(end[0] - start[0], end[1] - start[1]);
+  const sagitta = radius - Math.sqrt(Math.max(0, radius * radius - (chord / 2) * (chord / 2)));
+  return { start, end, center, sagitta, signedSagitta: (crossV(d1, d2) > 0 ? 1 : -1) * sagitta };
+}
+
+function offsetCurve(side: FilletSide, n: Point, radius: number): OffsetCurve | undefined {
+  if (side.kind === 'line') return { type: 'line', origin: addV(side.corner, scaleV(n, radius)), dir: side.dir };
+  const inward = dotV(subV(side.center, side.corner), n);
+  const r = inward < 0 ? side.radius + radius : Math.abs(side.radius - radius);
+  return r < 1e-9 ? undefined : { type: 'circle', center: side.center, radius: r };
+}
+
+function intersectOffsets(a: OffsetCurve, b: OffsetCurve): Point[] {
+  if (a.type === 'line') {
+    if (b.type === 'line') {
+      const d = crossV(a.dir, b.dir);
+      if (Math.abs(d) < 1e-12) return [];
+      const t = crossV(subV(b.origin, a.origin), b.dir) / d;
+      return [addV(a.origin, scaleV(a.dir, t))];
+    }
+    return lineCircleIntersect(a.origin, a.dir, b.center, b.radius);
+  }
+  if (b.type === 'line') return lineCircleIntersect(b.origin, b.dir, a.center, a.radius);
+  return circleCircleIntersect(a.center, a.radius, b.center, b.radius);
+}
+
+function lineCircleIntersect(origin: Point, dir: Point, center: Point, radius: number): Point[] {
+  const f = subV(origin, center);
+  const a = dotV(dir, dir), bb = 2 * dotV(f, dir), c = dotV(f, f) - radius * radius;
+  const disc = bb * bb - 4 * a * c;
+  if (disc < 0) return [];
+  const out: Point[] = [];
+  for (const s of [(-bb - Math.sqrt(disc)) / (2 * a), (-bb + Math.sqrt(disc)) / (2 * a)]) out.push(addV(origin, scaleV(dir, s)));
+  return out;
+}
+
+function circleCircleIntersect(a: Point, ra: number, b: Point, rb: number): Point[] {
+  const d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+  if (d < 1e-12 || d > ra + rb || d < Math.abs(ra - rb)) return [];
+  const ap = (ra * ra - rb * rb + d * d) / (2 * d);
+  const h2 = ra * ra - ap * ap;
+  const h = Math.sqrt(Math.max(0, h2));
+  const mx = a[0] + ap * (b[0] - a[0]) / d, my = a[1] + ap * (b[1] - a[1]) / d;
+  return [[mx + h * (b[1] - a[1]) / d, my - h * (b[0] - a[0]) / d],
+          [mx - h * (b[1] - a[1]) / d, my + h * (b[0] - a[0]) / d]];
+}
+
+function tangentPoint(side: FilletSide, center: Point, radius: number): Point | undefined {
+  if (side.kind === 'line') {
+    const s = dotV(subV(center, side.corner), side.dir);
+    return addV(side.corner, scaleV(side.dir, s));
+  }
+  const u = unitV(subV(center, side.center));
+  if (u[0] === 0 && u[1] === 0) return;
+  const t = addV(side.center, scaleV(u, side.radius));
+  return Math.abs(Math.hypot(t[0] - center[0], t[1] - center[1]) - radius) < 1e-6
+    ? t : subV(side.center, scaleV(u, side.radius));
+}
+
+/** Наибольший радиус, при котором точки касания ещё остаются в пределах сторон (комнаты — длины хорд сторон). */
+export function filletMaxRadiusFor(prev: FilletSide, next: FilletSide, prevRoom: number, nextRoom: number): number | undefined {
+  const alpha = Math.acos(Math.max(-1, Math.min(1, dotV(prev.dir, next.dir))));
+  if (alpha <= 1e-6) return;
+  const room = Math.min(prevRoom, nextRoom) - FILLET_EDGE_GAP;
+  if (room <= 1e-6) return;
+  const radius = room * Math.tan(alpha / 2);
+  return radius > 1e-9 ? radius : undefined;
+}
+
+/** Стартовый радиус скругления между сторонами (прямыми или дугами). */
+export function filletDefaultRadiusFor(prev: FilletSide, next: FilletSide, prevRoom: number, nextRoom: number): number | undefined {
+  const max = filletMaxRadiusFor(prev, next, prevRoom, nextRoom);
+  if (max === undefined) return;
+  return Math.min(FILLET_DEFAULT_RADIUS, Math.min(prevRoom, nextRoom) / 2, max);
+}
+
+/** Авто-число промежуточных вершин дуги скругления: по точности и чтобы дуга распознавалась. */
+export function filletAutoCountFor(curve: FilletCurve, sweep: number): number {
+  const chord = Math.hypot(curve.end[0] - curve.start[0], curve.end[1] - curve.start[1]);
+  const fit = arcVertexCount(chord, curve.sagitta);
+  const detected = Math.max(2, Math.ceil(4 * sweep / Math.PI + 1e-9) - 1);
+  return Math.min(MAX_ARC_VERTICES, Math.max(fit, detected));
+}

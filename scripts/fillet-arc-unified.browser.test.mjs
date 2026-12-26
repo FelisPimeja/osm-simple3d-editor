@@ -127,13 +127,17 @@ const run = async () => {
   shapeTool.move(genericPoint);
   check(shapeTool.filletEdgeHover?.kind === 'arc', 'обычная дуга не распознана как дуга');
   check(highlights.at(-1) === genericChain.length, 'обычная дуга подсвечена не полностью');
-  check(shapeTool.click(genericPoint), 'клик по дуге не открыл редактор');
-  check(shapeTool.editingArc && !shapeTool.editingFillet, 'дуга открылась не как дуга');
+  check(shapeTool.click(genericPoint), 'клик по дуге не выделил её');
+  check(shapeTool.editingArc && !shapeTool.editingFillet, 'дуга не выделилась');
   check(visibleLabels().length === 2 && visibleInput(/Angle|Угол/) && !visibleInput(/Radius|Радиус/),
-    'у обычной дуги должны быть угол и число вершин');
-  check(shapeTool.arc?.locked === false && shapeTool.arc?.grab !== undefined,
-    'клик по распознанной дуге должен включить управление углом курсором');
+    'у выделенной дуги должны быть угол и число вершин');
+  check(shapeTool.arc?.locked === true, 'выделенная дуга не зафиксирована');
+  const arcHandle = container.querySelector('.shape-arc-handle');
+  check(arcHandle, 'у дуги нет ручки изменения угла');
+  arcHandle.click();
+  check(shapeTool.arc?.locked === false, 'клик по ручке не включил правку угла');
   const genericSagitta = shapeTool.arc.sagitta;
+  shapeTool.move(project([4, 2]));
   shapeTool.move(project([4, 3]));
   check(Math.abs(shapeTool.arc.sagitta - genericSagitta) > 1e-6, 'курсор не меняет угол распознанной дуги');
   shapeTool.key(new KeyboardEvent('keydown', { key: 'Enter' }));
@@ -159,17 +163,17 @@ const run = async () => {
   shapeTool.move(filletEnd);
   check(shapeTool.filletEdgeHover === undefined && shapeTool.hover?.index !== undefined,
     'концевая вершина филе не выбирается как вершина');
+  const before180 = hints.length;
   shapeTool.click(filletEnd);
-  check(shapeTool.editingFillet && !shapeTool.editingArc && shapeTool.fillet?.applied === false,
-    'клик по концевой вершине филе не включил режим филе');
-  escape();
+  check(!shapeTool.editingFillet && !shapeTool.editingArc && /180/.test(hints.at(-1).hint) && hints.at(-1).error,
+    'точка касания филе должна быть гладкой (180°), без нового филе');
   const filletPoint = midScreen(filletChain[1], filletChain[2]);
   shapeTool.move(filletPoint);
   check(shapeTool.filletEdgeHover?.kind === 'fillet', 'филе не распознано как филе');
   check(highlights.at(-1) === filletChain.length, 'филе должно подсвечиваться без соседних сторон');
   check(visibleLabels().length === 0, 'поля показались до клика по филе');
-  check(shapeTool.click(filletPoint), 'клик по филе не открыл редактор');
-  check(shapeTool.editingFillet && !shapeTool.editingArc, 'филе открылось не как филе');
+  check(shapeTool.click(filletPoint), 'клик по филе не выделил его');
+  check(shapeTool.editingFillet && !shapeTool.editingArc, 'филе не выделилось');
   const filletLabels = visibleLabels().map((label) => label.textContent.trim());
   check(filletLabels.length === 2, 'у филе должно быть два поля');
   check(!filletLabels.some((text) => /Angle|Угол/.test(text)), 'у филе не должно быть угла');
@@ -177,9 +181,13 @@ const run = async () => {
   check(filletLabels.some((text) => /Radius|Радиус/.test(text)), 'у филе нет радиуса');
   check(visibleInput(/Vertices|Число вершин/)?.value === '3', 'у филе не 3 вершины');
   check(Math.abs(shapeTool.fillet?.radius - 3) < 1e-9, 'у филе не восстановлен радиус');
-  check(shapeTool.fillet?.base[1][0] === 0 && shapeTool.fillet?.base[1][1] === 0, 'у филе не восстановлен исходный угол');
+  check(shapeTool.fillet?.corner[0] === 0 && shapeTool.fillet?.corner[1] === 0, 'у филе не восстановлен исходный угол');
   check(shapeTool.fillet?.edge.chain.length === filletChain.length + 2, 'в филе не вся цепочка с точками касания');
-  check(shapeTool.fillet?.adjusting === true, 'клик по распознанному филе должен включить изменение радиуса курсором');
+  check(shapeTool.fillet?.adjusting === false, 'выделенное филе не должно сразу включать режим курсора');
+  const filletCenter = container.querySelector('.shape-fillet-center-handle');
+  check(filletCenter, 'у филе нет ручки изменения радиуса');
+  filletCenter.click();
+  check(shapeTool.fillet?.adjusting === true, 'клик по ручке не включил режим изменения радиуса');
   shapeTool.move(project([2, 2]));
   check(shapeTool.fillet && Math.abs(shapeTool.fillet.radius - 3) > 1e-6, 'курсор не меняет радиус распознанного филе');
   check(shapeTool.fillet?.draft === true, 'изменение радиуса курсором не стало черновиком');
@@ -194,11 +202,10 @@ const run = async () => {
   radiusInput.value = '2';
   radiusInput.dispatchEvent(new Event('input', { bubbles: true }));
   check(shapeTool.fillet?.draft === true, 'смена радиуса не стала черновиком');
-  radiusInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  check(filletCommits.length === 2, 'радиус филе не применён');
+  await wait(500);
+  check(filletCommits.length === 2, 'радиус филе не применён после паузы ввода');
   check(visibleLabels().length === 2, 'поля филе скрылись после применения радиуса');
   check(shapeTool.fillet && Math.abs(shapeTool.fillet.radius - 2) < 1e-9, 'радиус филе не обновился');
-  await wait(30);
 
   // При открытой панели филе наведение на соседнее прямое ребро подсвечивает его,
   // а клик переключает на редактор дуги.
@@ -233,28 +240,22 @@ const run = async () => {
     'без выбранной части филе на другой части не подсвечивается');
   shapeTool.click(w2Point);
   check(selection.length === 1 && selection[0] === 'w2', 'клик по филе без выделения не выбрал часть');
-  check(shapeTool.editingFillet && shapeTool.fillet?.edge.key === 'w2', 'клик по филе без выделения не открыл филе');
-  shapeTool.move(project([22, 2]));
-  check(shapeTool.fillet?.draft === true, 'радиус филе другой части не меняется курсором');
-  shapeTool.click(project([22, 2]));
-  check(shapeTool.fillet?.draft === false && shapeTool.fillet?.adjusting === false,
-    'филе другой части не завершило правку');
+  check(shapeTool.editingFillet && shapeTool.fillet?.edge.key === 'w2' && shapeTool.fillet?.adjusting === false,
+    'клик по филе без выделения не выделил филе');
 
   shapeTool.move(w1ArcPoint);
   check(shapeTool.filletEdgeHover?.kind === 'arc' && shapeTool.filletEdgeHover.edge.key === 'w1',
     'после филе не подсвечивается дуга другой части');
   shapeTool.click(w1ArcPoint);
   check(selection.length === 1 && selection[0] === 'w1', 'переключение с филе на дугу не выбрало её часть');
-  check(shapeTool.editingArc && shapeTool.arc?.edge.key === 'w1', 'переключение с филе не открыло дугу');
-  shapeTool.move(project([4, 3]));
-  shapeTool.click(project([4, 3]));
-  check(shapeTool.arc?.locked === true, 'дуга другой части не завершила правку');
+  check(shapeTool.editingArc && shapeTool.arc?.edge.key === 'w1' && shapeTool.arc?.locked === true,
+    'переключение с филе не выделило дугу');
   shapeTool.move(w2Point);
   check(shapeTool.filletEdgeHover?.kind === 'fillet' && shapeTool.filletEdgeHover.edge.key === 'w2',
     'после дуги не подсвечивается филе другой части');
   shapeTool.click(w2Point);
   check(selection.length === 1 && selection[0] === 'w2', 'переключение с дуги на филе не выбрало его часть');
-  check(shapeTool.editingFillet && shapeTool.fillet?.edge.key === 'w2', 'переключение с дуги не открыло филе');
+  check(shapeTool.editingFillet && shapeTool.fillet?.edge.key === 'w2', 'переключение с дуги не выделило филе');
   escape();
   shapeTool.move(w1ArcPoint);
   check(shapeTool.filletEdgeHover === undefined, 'после выбора части цели других частей не подсвечиваются');

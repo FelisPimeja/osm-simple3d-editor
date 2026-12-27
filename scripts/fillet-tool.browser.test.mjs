@@ -189,6 +189,27 @@ const run = async () => {
     'нет пояснения для угла 180°');
   check(!shapeTool.editingFillet && labels().every((label) => label.hidden), 'угол 180° открыл режим радиуса');
 
+  shapeTool.stop();
+  ring = [[0, 0], [40, 0], [40, 40], [0, 40]];
+  open = false;
+  shapeTool.startFillet();
+  check(shapeTool.click([100, 200]), 'первичное филе не началось');
+  check(shapeTool.key(new KeyboardEvent('keydown', { key: '1', cancelable: true })), 'цифра не обработана');
+  check(document.activeElement === radiusInput() && radiusInput().value === '1', 'ввод не направлен в радиус');
+  input(radiusInput(), '10');
+  shapeTool.move([175, 125]);
+  check(shapeTool.fillet.radius === 10, 'курсор изменил набранный радиус');
+  const typedCommits = commits.length;
+  await wait(450);
+  check(commits.length === typedCommits, 'первичный ввод филе применился без подтверждения');
+  radiusInput().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
+  check(!shapeTool.fillet && shapeTool.filleting, 'пробел в поле должен отменить филе, сохранив инструмент');
+  check(commits.length === typedCommits, 'отмена пробелом применила филе');
+  check(shapeTool.click([100, 200]), 'повторное филе не началось');
+  check(shapeTool.key(new KeyboardEvent('keydown', { key: ' ', code: 'Space' })), 'пробел без поля не обработан');
+  check(!shapeTool.fillet && shapeTool.filleting, 'пробел при перетаскивании не равнозначен Esc');
+  shapeTool.stop();
+
   return 'PASS: филе — без превью по наведению, подсветка при правке, поля после применения, ручное число вершин, теги, клик/Enter и пояснения для концов и 180°';
 };
 

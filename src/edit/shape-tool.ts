@@ -39,6 +39,7 @@ type FilletEdit = {
   /** Угол (первое применение) или текущая дуга скругления — середина заменяемого участка. */
   middle: Pt[];
   /** Номера первых вершин prevChain/nextChain в кольце. */
+  ringSize: number;
   prevStart: number;
   nextStart: number;
   /** Текущие якоря (индексы в prevChain/nextChain), которые остаются при замене. */
@@ -153,6 +154,7 @@ export class ShapeTool {
   private locked?: Dir;
   private shiftLock = false;
   private typed = '';
+  private roundKeyboardInput?: HTMLInputElement;
   /** Почему текущее положение нельзя применить (самопересечение и т. п.). */
   private problem?: string;
   /** Под курсором: номер вершины или точка на стороне (новая вершина). */
@@ -727,6 +729,17 @@ export class ShapeTool {
     this.updateVcb();
   }
 
+  /** First digit while drawing edits the primary parameter instead of invoking a shortcut. */
+  private beginRoundNumber(event: KeyboardEvent, input: HTMLInputElement | undefined): boolean {
+    if (!input || event.ctrlKey || event.metaKey || event.altKey || !/^\d$/.test(event.key)) return false;
+    event.preventDefault();
+    this.roundKeyboardInput = input;
+    input.focus();
+    input.value = event.key;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  }
+
   /** true — клавиша обработана инструментом. */
   key(e: KeyboardEvent): boolean {
     if (!this.active) return false;
@@ -740,6 +753,7 @@ export class ShapeTool {
     if (this.arc) {
       if (e.key === 'Shift') { this.setArcSemicircle(e.type !== 'keyup'); return true; }
       if (e.type === 'keyup') return false;
+      if (!this.arc.edge.circle && !this.arc.locked && this.beginRoundNumber(e, this.angleInput)) return true;
       if (e.key === 'Enter') { this.applyArc(); return true; }
       if (isGlueKey(e)) { this.setGlue(!this.glue); return true; }
       if (e.key === 'Escape') { this.cancelArc(); return true; }
@@ -749,11 +763,12 @@ export class ShapeTool {
     if (this.filletMode) {
       if (e.type === 'keyup') return false;
       if (isGlueKey(e)) { this.setGlue(!this.glue); return true; }
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' || (e.key === ' ' && this.fillet && !this.fillet.applied)) {
         if (this.fillet) this.cancelFillet(); else this.stop();
         return true;
       }
       if (this.fillet) {
+        if (!this.fillet.applied && this.beginRoundNumber(e, this.filletRadiusInput)) return true;
         if (e.key === 'Enter') { this.applyFillet(); return true; }
         if (e.key === 'Delete' || e.key === 'Backspace') { this.deleteSelected(); return true; }
       }
@@ -1945,6 +1960,7 @@ export class ShapeTool {
 
   /** Применить дугу после короткой паузы ввода (одна запись в историю на серию правок). */
   private scheduleArcApply() {
+    if (this.roundKeyboardInput) return;
     if (this.arcApplyTimer !== undefined) clearTimeout(this.arcApplyTimer);
     this.arcApplyTimer = window.setTimeout(() => {
       this.arcApplyTimer = undefined;
@@ -1966,6 +1982,7 @@ export class ShapeTool {
     const count = edge.circle ? edge.chain.length : edge.chain.length - 2;
     arc.edge = { ...edge, arcTop: arc.edge.arcTop };
     arc.problem = undefined;
+    this.roundKeyboardInput = undefined;
     arc.saved = { sagitta: arc.sagitta, count };
     arc.count = count;
     this.arcInput.defaultValue = this.arcInput.value = String(count);
@@ -1984,6 +2001,7 @@ export class ShapeTool {
   }
 
   private clearArc() {
+    this.roundKeyboardInput = undefined;
     this.snap = undefined;
     this.arcOverlay?.replaceChildren();
     this.arcButtons = [];
@@ -2323,7 +2341,7 @@ export class ShapeTool {
       edge: { key: v.key, poly: v.poly, ring: v.ring, i: 0, chain: [], arcTop: v.arcTop },
       corner, prevSide, nextSide,
       prevChain: before.chain, nextChain: after.chain, middle: [corner],
-      prevStart: before.start, nextStart: after.start, prevAnchor: 0, nextAnchor: 0,
+      ringSize: n, prevStart: before.start, nextStart: after.start, prevAnchor: 0, nextAnchor: 0,
       radius: initial, min: Math.min(MIN_FILLET_RADIUS, initial), max, tagged, points: [], applied: false, draft: false,
     };
     if (!this.updateFilletPoints(f)) return tr('Недостаточно места на сторонах для скругления.');
@@ -2579,7 +2597,7 @@ export class ShapeTool {
       edge: { ...edge, i: prevIdx, chain },
       corner, prevSide, nextSide,
       prevChain: [prev], nextChain: [next], middle: [...edge.chain],
-      prevStart: prevIdx, nextStart: nextIdx, prevAnchor: 0, nextAnchor: 0,
+      ringSize: n, prevStart: prevIdx, nextStart: nextIdx, prevAnchor: 0, nextAnchor: 0,
       radius: fit.radius,
       min: Math.min(fit.radius, MIN_FILLET_RADIUS),
       max: Math.max(fit.radius, geomMax ?? fit.radius),
@@ -2641,7 +2659,10 @@ export class ShapeTool {
     const filletArc = arcPolyline(curve.start, curve.end, curve.signedSagitta, count);
     const chain = [...f.prevChain.slice(prevAnchor), ...f.middle, ...f.nextChain.slice(0, nextAnchor + 1)];
     const points: Pt[] = [f.prevChain[prevAnchor], curve.start, ...filletArc.slice(1, -1), curve.end, f.nextChain[nextAnchor]];
-    f.edge = { ...f.edge, i: f.prevStart + prevAnchor, chain };
+    // Use the source size: the displayed ring may already contain preview vertices.
+    // A neighbouring arc may cross the stored seam of a closed ring.
+    const start = f.prevStart + prevAnchor;
+    f.edge = { ...f.edge, i: this.isOpen?.(f.edge.key) ? start : start % f.ringSize, chain };
     f.prevAnchor = prevAnchor;
     f.nextAnchor = nextAnchor;
     f.points = points;
@@ -2809,7 +2830,11 @@ export class ShapeTool {
     countInput.addEventListener('change', () => { this.applyFillet(); });
     countInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') { event.preventDefault(); this.applyFillet(); }
-      if (event.key === 'Escape') { event.preventDefault(); this.cancelFillet(); }
+      if (event.key === 'Escape' || (event.key === ' ' && this.fillet && !this.fillet.applied)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelFillet();
+      }
     });
 
     const radius = this.filletRadiusField = this.options.add(document.createElement('label'));
@@ -2836,12 +2861,17 @@ export class ShapeTool {
     radiusInput.addEventListener('change', () => { this.applyFillet(); });
     radiusInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') { event.preventDefault(); this.applyFillet(); }
-      if (event.key === 'Escape') { event.preventDefault(); this.cancelFillet(); }
+      if (event.key === 'Escape' || (event.key === ' ' && this.fillet && !this.fillet.applied)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.cancelFillet();
+      }
     });
   }
 
   /** Применить филе после короткой паузы ввода (одна запись в историю на серию правок). */
   private scheduleFilletApply() {
+    if (this.roundKeyboardInput) return;
     if (this.filletApplyTimer !== undefined) clearTimeout(this.filletApplyTimer);
     this.filletApplyTimer = window.setTimeout(() => {
       this.filletApplyTimer = undefined;
@@ -2880,11 +2910,14 @@ export class ShapeTool {
     const ring = this.arcRing(f.edge);
     if (ring) {
       const n = ring.length;
+      f.ringSize = n;
+      f.prevStart = (f.edge.i - f.prevAnchor + n) % n;
       f.prevChain = f.prevChain.slice(0, f.prevAnchor + 1);
       f.nextChain = f.nextChain.slice(f.nextAnchor);
       f.middle = f.points.slice(1, -1);
       f.nextStart = (f.edge.i + f.points.length - 1) % n;
     }
+    this.roundKeyboardInput = undefined;
     f.applied = true;
     this.snap = undefined;
     f.draft = false;
@@ -2909,8 +2942,11 @@ export class ShapeTool {
   }
 
   private clearFilletState() {
+    this.roundKeyboardInput = undefined;
     this.snap = undefined;
     const f = this.fillet;
+    // Blur may emit change; cancelled edits must already be detached.
+    this.fillet = undefined;
     if (this.filletFrameRequest !== undefined) {
       cancelAnimationFrame(this.filletFrameRequest);
       this.filletFrameRequest = undefined;
@@ -2925,7 +2961,6 @@ export class ShapeTool {
     this.filletEdgeHover = undefined;
     this.layer.setShapeHighlight?.(undefined);
     if (!f) return;
-    this.fillet = undefined;
     this.clearFilletMarkers();
     this.previewFillet?.(f.edge);
   }

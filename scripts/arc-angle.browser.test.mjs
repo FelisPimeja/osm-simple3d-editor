@@ -106,6 +106,21 @@ const run = async () => {
   check(angleInput().parentElement.hidden, 'у окружности должно быть скрыто поле угла');
   check(!radiusInput().parentElement.hidden, 'у окружности должно быть поле радиуса');
 
+  shapeTool.cancelArc();
+  shapeTool.beginArc({ ...edge, chain: [chain[0], chain.at(-1)] }, 0, [200, 200]);
+  check(shapeTool.key(new KeyboardEvent('keydown', { key: '6', cancelable: true })), 'первая цифра не обработана');
+  check(document.activeElement === angleInput() && angleInput().value === '6', 'ввод не направлен в угол');
+  input(angleInput(), '60');
+  const typedSagitta = shapeTool.arc.sagitta;
+  shapeTool.move([200, 100]);
+  check(shapeTool.arc.sagitta === typedSagitta, 'курсор изменил набранный угол');
+  const typedCommits = commits.length;
+  await wait(450);
+  check(commits.length === typedCommits, 'первичный ввод применился без подтверждения');
+  angleInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  check(commits.length === typedCommits + 1, 'Enter в поле не применил набранный угол');
+  shapeTool.cancelArc();
+
   return 'PASS: дуга — поле угла, ручной ввод, полукруг, окружность без угла';
 };
 

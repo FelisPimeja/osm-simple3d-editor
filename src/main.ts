@@ -12033,6 +12033,8 @@ document.addEventListener('keydown', (e) => {
   if (field && !(e.code === 'Space' && field.closest('.draw-opts'))) return;
   if (e.key === 'Escape' && popupEl.childElementCount) { showPopup(''); e.stopImmediatePropagation(); return; }
   if (e.code === 'Space' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    // While creating a fillet, Space cancels only the operation, just like Escape.
+    if (shapeTool.key(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
     // Кнопка инструмента в фокусе (её только что нажали): пробел «нажал» бы её снова на отпускании — снимаем фокус
     const btn = (e.target as HTMLElement).closest<HTMLElement>('#toolbars button, .draw-opts input');
     if (btn) { e.preventDefault(); btn.blur(); }
@@ -12048,6 +12050,7 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && wallSplitKey) { e.preventDefault(); e.stopImmediatePropagation(); stopWallSplit(); return; }
   if (e.key === 'Escape' && pointPick) { e.preventDefault(); e.stopImmediatePropagation(); stopPoint(); return; }
   if (e.key === 'Escape' && copyPick) { e.preventDefault(); e.stopImmediatePropagation(); cancelCopyPick(); return; }
+  if (shapeTool.adjustingRound && /^\d$/.test(e.key) && shapeTool.key(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
   if (moveTool.state !== 'move' && trackKey(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
   if (moveTool.key(e) || pushTool.key(e) || shapeTool.key(e) || splitTool.key(e) || drawTool.key(e) || measureTool.key(e) || rotateTool.key(e) || scaleTool.key(e) || paintTool.key(e) || offsetTool.key(e)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
   // S — привязки вкл/выкл, в том числе посреди перемещения или вытягивания

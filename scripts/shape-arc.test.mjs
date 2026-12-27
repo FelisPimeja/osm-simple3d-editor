@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { createServer } from 'vite';
 
@@ -82,4 +83,60 @@ test('finds an arc in an unselected outline, including across the stored seam', 
     assert.deepEqual(found.map(({ chain }) => chain), [chain]);
   }
   assert.deepEqual(arc.detectRingArcs([[0, 0], [10, 0], [10, 10], [0, 10]]), []);
+});
+
+
+test('a tangent fillet overlapping a neighbouring fit does not hide the rest of that arc', () => {
+  // Local coordinates from the failing outline, translated to remove its map location.
+  const ring = JSON.parse(readFileSync(new URL('./fixtures/contour-tangent-overlap.json', import.meta.url), 'utf8'));
+  for (const direction of [ring, ring.toReversed()]) {
+    for (const offset of [0, 53, 77, 100]) {
+      const rotated = [...direction.slice(offset), ...direction.slice(0, offset)];
+      const found = arc.detectRingArcs(rotated);
+      const neighbour = found.find(({ chain }) => chain.includes(ring[60]));
+      assert.ok(neighbour, 'the long arc next to the fillet must remain selectable');
+      assert.ok(neighbour.chain.length >= 24, 'retain the circular run, not just a few vertices');
+      assert.ok(Math.abs(arc.fitArcCircle(neighbour.chain).radius - 44.3794) < 0.001);
+      assert.ok(found.some(({ fillet }) => fillet), 'keep the fillet selectable too');
+      const occupied = new Set();
+      for (const { start, chain } of found) {
+        for (let i = 0; i < chain.length - 1; i++) {
+          const edge = (start + i) % ring.length;
+          assert.ok(!occupied.has(edge), 'recognized arcs must not share edges');
+          occupied.add(edge);
+        }
+      }
+    }
+  }
+});
+
+
+test('automatic recognition stops before a long adjacent chord even if its endpoint is on the circle', () => {
+  const point = (angle) => [30 * Math.cos(angle), 30 * Math.sin(angle)];
+  const curve = Array.from({ length: 21 }, (_, i) => point(-0.4 + i * 0.04));
+  const before = point(-1), after = point(1);
+  for (const ring of [
+    [...curve, after, [0, 50], [-50, 0], [0, -50]],
+    [before, ...curve, [0, 50], [-50, 0], [0, -50]],
+    [before, ...curve, after, [0, 50], [-50, 0], [0, -50]],
+  ]) {
+    for (const direction of [ring, ring.toReversed()]) {
+      for (const offset of [0, 5, 20]) {
+        const rotated = [...direction.slice(offset), ...direction.slice(0, offset)];
+        const found = arc.detectRingArcs(rotated);
+        const detected = found.find(({ chain }) => chain.includes(curve[10]));
+        assert.ok(detected, 'keep the densely sampled circular run');
+        assert.deepEqual(detected.chain, direction === ring ? curve : curve.toReversed());
+        assert.ok(!found.some(({ chain }) => chain.includes(before) || chain.includes(after)),
+          'neighbouring straight chords must not become part of an arc');
+      }
+    }
+  }
+});
+
+test('automatic recognition keeps short terminal edges after trimming a circular run', () => {
+  const point = (angle) => [30 * Math.cos(angle), 30 * Math.sin(angle)];
+  const curve = [point(-0.8005), ...Array.from({ length: 21 }, (_, i) => point(-0.8 + i * 0.08)), point(0.8005)];
+  const ring = [...curve, [0, 50], [-50, 0], [0, -50]];
+  assert.deepEqual(arc.detectRingArcs(ring).map(({ chain }) => chain), [curve]);
 });

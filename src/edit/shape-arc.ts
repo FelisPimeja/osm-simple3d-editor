@@ -157,6 +157,16 @@ export function detectRingArcs(ring: Point[]): { start: number; chain: Point[]; 
     return tangent(ring[(start - 1 + size) % size], chain[0])
       && tangent(ring[(start + chain.length) % size], chain[chain.length - 1]);
   };
+  const sampledArc = (chain: Point[]): number | undefined => {
+    // Points on a circle are not enough: a long chord to another corner can
+    // have its endpoint on that circle too. Automatic recognition must stop
+    // when an edge is much coarser than the sampling of the circular run.
+    // Short end segments remain valid after trimming an arc with a fillet.
+    const lengths = chain.slice(1).map((p, i) => Math.hypot(p[0] - chain[i][0], p[1] - chain[i][1])).sort((a, b) => a - b);
+    const typical = lengths[Math.floor(lengths.length / 2)];
+    if (lengths[lengths.length - 1] > 3 * typical) return;
+    return detectArc(chain);
+  };
   const smoothTurn = ([ax, ay]: Point, [bx, by]: Point, [cx, cy]: Point) => {
     const ux = bx - ax, uy = by - ay, vx = cx - bx, vy = cy - by;
     return ux * vx + uy * vy >= Math.SQRT1_2 * Math.hypot(ux, uy) * Math.hypot(vx, vy);
@@ -164,14 +174,14 @@ export function detectRingArcs(ring: Point[]): { start: number; chain: Point[]; 
   for (let start = 0; start < size && max >= 4; start++) {
     const chain = Array.from({ length: 4 }, (_, i) => ring[(start + i) % size]);
     if (!smoothTurn(chain[0], chain[1], chain[2]) || !smoothTurn(chain[1], chain[2], chain[3])) continue;
-    let sagitta = detectArc(chain);
+    let sagitta = sampledArc(chain);
     if (sagitta === undefined) continue;
     if (tangentEnds(start, chain, sagitta)) candidates.push({ start, chain: [...chain], sagitta, tangent: true });
     while (chain.length < max) {
       const nextPoint = ring[(start + chain.length) % size];
       if (!smoothTurn(chain[chain.length - 2], chain[chain.length - 1], nextPoint)) break;
       chain.push(nextPoint);
-      const next = detectArc(chain);
+      const next = sampledArc(chain);
       if (next === undefined) { chain.pop(); break; }
       sagitta = next;
       if (tangentEnds(start, chain, sagitta)) candidates.push({ start, chain: [...chain], sagitta, tangent: true });
@@ -179,10 +189,25 @@ export function detectRingArcs(ring: Point[]): { start: number; chain: Point[]; 
     candidates.push({ start, chain, sagitta, tangent: false });
   }
   const occupied = new Set<number>();
-  return candidates.sort((a, b) => a.tangent !== b.tangent ? (a.tangent ? -1 : 1) : b.chain.length - a.chain.length).filter(({ start, chain }) => {
-    const edges = chain.slice(1).map((_, i) => (start + i) % size);
-    if (edges.some((i) => occupied.has(i))) return false;
-    edges.forEach((i) => occupied.add(i));
-    return true;
-  }).map(({ start, chain, sagitta, tangent }) => ({ start, chain, sagitta, fillet: tangent }));
+  const found: ReturnType<typeof detectRingArcs> = [];
+  for (const candidate of candidates.sort((a, b) => a.tangent !== b.tangent ? (a.tangent ? -1 : 1) : b.chain.length - a.chain.length)) {
+    // A fitted run can extend a little past a tangent junction within the fit
+    // tolerance. Keep the unoccupied circular remainder instead of discarding
+    // the whole neighbouring arc because just one of its edges overlaps.
+    let first = 0;
+    for (let edge = 0; edge < candidate.chain.length; edge++) {
+      if (edge < candidate.chain.length - 1 && !occupied.has((candidate.start + edge) % size)) continue;
+      const chain = candidate.chain.slice(first, edge + 1);
+      if (chain.length >= 4) {
+        const sagitta = sampledArc(chain);
+        if (sagitta !== undefined) {
+          const start = (candidate.start + first) % size;
+          found.push({ start, chain, sagitta, fillet: candidate.tangent && tangentEnds(start, chain, sagitta) });
+          for (let i = first; i < edge; i++) occupied.add((candidate.start + i) % size);
+        }
+      }
+      first = edge + 1;
+    }
+  }
+  return found;
 }

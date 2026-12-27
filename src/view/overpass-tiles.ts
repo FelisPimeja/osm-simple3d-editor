@@ -435,7 +435,14 @@ export class OverpassTiles {
     for (const [tile, e] of this.cache) {
       if (e.state === 'ready' && visible.has(tile) && e.features.some((f) => want.has(f.key))) tiles.add(tile);
     }
-    const current = [...this.allFeatures(), ...this.extras()].filter((f) => want.has(f.key) && f.polygons.length);
+    // Deleted/undone creations no longer occur in the data or extras. Their last
+    // rendered position still identifies the tile whose mesh must be removed.
+    // It also covers the former tile when a created building moves across tiles.
+    const previous = [...want].flatMap((key) => {
+      const feature = this.rendered.get(key)?.feature;
+      return feature ? [feature] : [];
+    });
+    const current = [...previous, ...this.allFeatures(), ...this.extras()].filter((f) => want.has(f.key) && f.polygons.length);
     for (const f of current) {
       const [x, y] = centroid(f.polygons[0].outer);
       const [tx, ty] = lngLatToTile(x, y, OVERPASS_TILE_ZOOM);

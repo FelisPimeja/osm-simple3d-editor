@@ -74,6 +74,45 @@ const run = async () => {
   check(detected.some((a) => !a.fillet && a.chain[0][0] === T2[0] && a.chain[0][1] === T2[1]),
     'вторая дуга не распознана после скругления');
 
+  // Concave circular side -> straight side; its trimmed anchor can wrap
+  // across the stored seam. The topology planner requires a real ring index.
+  const concave = arc.arcPolyline([8, 8], [8, 0], -2, 12);
+  const outline = [...concave, [0, 0], [0, 8]];
+  const corner = concave.at(-1);
+  shapeTool.commitFillet = (edge, points) => {
+    check(edge.i >= 0 && edge.i < ring.length, 'индекс начала филе вышел за пределы кольца');
+    check(edge.chain.every((p, i) => p === ring[(edge.i + i) % ring.length]), 'индекс не соответствует цепочке');
+    const next = arc.replaceArcChain(ring, edge.chain, points.slice(1, -1));
+    check(next, 'не удалось применить цепочку через начало кольца');
+    ring = next;
+    return { ...edge, chain: points };
+  };
+  let seamCrossings = 0;
+  for (const reversed of [false, true]) {
+    const original = reversed ? outline.toReversed() : outline;
+    for (let offset = 0; offset < original.length; offset++) {
+      shapeTool.stop();
+      ring = [...original.slice(offset), ...original.slice(0, offset)];
+      shapeTool.startFillet();
+      check(shapeTool.click(project(corner)), 'филе вогнутой дуги не началось');
+      const fillet = shapeTool.fillet;
+      check(fillet && (fillet.prevSide.kind === 'arc' || fillet.nextSide.kind === 'arc'), 'дуга не распознана');
+      fillet.radius = 2;
+      check(shapeTool.updateFilletPoints(fillet), 'не удалось обрезать вогнутую дугу');
+      if (fillet.prevStart + fillet.prevAnchor >= ring.length) seamCrossings++;
+      check(fillet.edge.i < ring.length, 'якорь через шов не нормализован');
+      const sourceRing = ring;
+      ring = [...ring, [100, 100]]; // preview geometry can have a different size
+      check(shapeTool.updateFilletPoints(fillet), 'повторный пересчёт превью не удался');
+      ring = sourceRing;
+      check(fillet.edge.chain[0] === ring[fillet.edge.i], 'превью изменило индекс исходного кольца');
+      shapeTool.key(new KeyboardEvent('keydown', { key: 'Enter' }));
+      check(fillet.applied, 'филе не применилось');
+    }
+  }
+  check(seamCrossings > 0, 'тест не пересёк начало кольца');
+  shapeTool.stop();
+
   return 'PASS: филе между дугами касается дуг и не ломает их';
 };
 

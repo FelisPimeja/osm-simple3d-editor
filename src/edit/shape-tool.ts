@@ -207,6 +207,7 @@ export class ShapeTool {
   private filletRadiusInput?: HTMLInputElement;
   private arcOverlay?: HTMLDivElement;
   private arcPointer?: HTMLButtonElement;
+  private arcHandleEditing = false;
   private hoveredRoundEdge?: ShapeArc;
   private arcApplyTimer?: number;
   private filletApplyTimer?: number;
@@ -751,7 +752,10 @@ export class ShapeTool {
       return false;
     }
     if (this.arc) {
-      if (e.key === 'Shift') { this.setArcSemicircle(e.type !== 'keyup'); return true; }
+      if (e.key === 'Shift' && this.arcHandleEditing && !this.arc.locked && !this.arc.edge.circle) {
+        this.setArcSemicircle(e.type !== 'keyup');
+        return true;
+      }
       if (e.type === 'keyup') return false;
       if (!this.arc.edge.circle && !this.arc.locked && this.beginRoundNumber(e, this.angleInput)) return true;
       if (e.key === 'Enter') { this.applyArc(); return true; }
@@ -1363,10 +1367,14 @@ export class ShapeTool {
       const offset = this.arcCursorOffset(this.arc.edge, point);
       this.arc.grab = offset === undefined ? undefined : offset - this.arc.sagitta;
       this.arc.locked = false;
+      this.arcHandleEditing = true;
     };
     const wasDragged = this.attachHandleDrag(button,
       () => { this.arcPointer = button; },
-      (start) => { if (edge) this.beginArc(edge, sagitta, start); else resume(start); },
+      (start) => {
+        if (edge) this.beginArc(edge, sagitta, start); else resume(start);
+        this.arcHandleEditing = true;
+      },
       (point, event) => { this.moveArc(point, event.shiftKey); },
       (dragged) => {
         this.arcPointer = undefined;
@@ -1388,6 +1396,7 @@ export class ShapeTool {
         if (point) resume(point);
         else { this.arc.grab = undefined; this.arc.locked = false; }
       }
+      this.arcHandleEditing = true;
       this.setArcSemicircle(event.shiftKey);
     });
     this.arcOverlay.appendChild(button);
@@ -1656,6 +1665,7 @@ export class ShapeTool {
   }
 
   private beginArc(edge: ShapeArc, sagitta: number, point?: Pt) {
+    this.arcHandleEditing = false;
     const offset = point && this.arcCursorOffset(edge, point);
     const count = edge.circle ? edge.chain.length : edge.chain.length > 2 ? edge.chain.length - 2 : undefined;
     this.arc = { edge, sagitta, count, grab: offset === undefined ? undefined : offset - sagitta, locked: !point,
@@ -1846,7 +1856,7 @@ export class ShapeTool {
     arc.sagitta = this.roundSnap(point, arc.edge, [...arc.edge.chain.slice(1, -1), ...this.arcPoints(arc).slice(1, -1)], raw,
       p => -(p.x - frame.mid[0]) * frame.y + (p.y - frame.mid[1]) * frame.x,
       value => [frame.mid[0] - frame.y * value, frame.mid[1] + frame.x * value]) ?? raw;
-    if (semicircle !== undefined) arc.semicircle = semicircle;
+    if (semicircle !== undefined) arc.semicircle = this.arcHandleEditing && semicircle;
     this.queueArcPreview();
   }
 
@@ -1878,12 +1888,13 @@ export class ShapeTool {
   }
 
   private setArcSemicircle(on: boolean) {
-    if (!this.arc || this.arc.edge.circle || !!this.arc.semicircle === on) return;
+    if (!this.arc || !this.arcHandleEditing || this.arc.edge.circle || !!this.arc.semicircle === on) return;
     this.arc.semicircle = on;
     this.queueArcPreview();
   }
 
   private lockArc() {
+    this.arcHandleEditing = false;
     this.snap = undefined;
     if (!this.arc) return;
     this.arc.sagitta = this.arcSagitta(this.arc);
@@ -2001,6 +2012,7 @@ export class ShapeTool {
   }
 
   private clearArc() {
+    this.arcHandleEditing = false;
     this.roundKeyboardInput = undefined;
     this.snap = undefined;
     this.arcOverlay?.replaceChildren();

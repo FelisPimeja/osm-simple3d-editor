@@ -87,8 +87,14 @@ const run = async () => {
   check(commits[0].points.length === 5, 'применена не та дуга');
   check(angleInput().value === '60.00', 'после применения поле угла не обновилось');
 
-  shapeTool.key(new KeyboardEvent('keydown', { key: 'Shift' }));
+  check(!shapeTool.key(new KeyboardEvent('keydown', { key: 'Shift' })), 'Shift без ручки перехвачен дугой');
+  await wait();
+  check(angleInput().value === '60.00', 'Shift при выборе изменил угол дуги');
+  container.querySelector('.shape-arc-handle').click();
+  check(shapeTool.key(new KeyboardEvent('keydown', { key: 'Shift' })), 'Shift при работе ручкой не обработан');
   await waitFor(() => angleInput().value === '180.00', 'полукруг не показал 180°');
+  shapeTool.key(new KeyboardEvent('keyup', { key: 'Shift' }));
+  await waitFor(() => angleInput().value === '60.00', 'отпускание Shift не сняло привязку');
 
   shapeTool.cancelArc();
   const negativeChain = arcPolyline([0, 0], [4, 0], -1, 3);

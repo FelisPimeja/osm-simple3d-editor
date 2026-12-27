@@ -4712,18 +4712,22 @@ const deletedKeys = new Set<string>();
 
 /**
  * Удалить выделенные объекты одним шагом истории (отменяется Ctrl+Z). В режиме здания — части (контур нельзя:
- * без него отношение сломается), они же убираются из отношения; на карте — отдельные здания-пути вне отношений.
+ * без него отношение сломается), они же убираются из отношения; на карте — отдельные здания и отношения type=building вместе с контурами и частями.
  * При отправке путь уходит в <delete> вместе с узлами без тегов, которые больше никому не нужны.
  */
 function deleteSelected() {
-  const keys = [...selection];
+  const roots = [...selection];
+  const buildings = new Set(roots.filter((key) => !focus && entity(key)?.tags.type === 'building'));
+  const keys = [...new Set(roots.flatMap((key) => buildings.has(key)
+    ? [key, ...(entity(key)?.relMembers ?? []).filter((m) => m.type !== 'node').map((m) => `${m.type}/${m.ref}`)]
+    : [key]))];
   const why = (k: string): string | undefined => {
     // Мультиполигон удаляется вместе со своими путями без тегов (при отправке)
-    if (!k.startsWith('way/') && entity(k)?.tags.type !== 'multipolygon') return tr('{key}: удалять можно только пути и мультиполигоны.', { key: k });
+    if (!buildings.has(k) && !k.startsWith('way/') && entity(k)?.tags.type !== 'multipolygon') return tr('{key}: удалять можно только пути и мультиполигоны.', { key: k });
     if (focus && !isSolo(focus)) {
       if (!inFocus(k)) return tr('{key} не входит в это здание.', { key: k });
       if (focus.roles[focus.members.indexOf(k)] === 'outline') return tr('Контур здания (outline) удалить нельзя — только части.');
-    } else if (!focus && groupOf(k)) return tr('{key} входит в здание type=building — удалите его в режиме здания (двойной клик).', { key: k });
+    } else if (!focus && groupOf(k) && !buildings.has(groupOf(k)!.key)) return tr('{key} входит в здание type=building — удалите его в режиме здания (двойной клик).', { key: k });
     return;
   };
   const err = keys.map(why).find(Boolean);

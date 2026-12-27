@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { LngLat } from 'maplibre-gl';
 import type { BuildingsLayer, FocusHit, SnapHit } from '../render/buildings-layer';
 import { tr } from '../i18n';
+import {polygonCutPaths} from './multi-cut';
 
 type Pt = [number, number];
 
@@ -52,6 +53,7 @@ export class SplitTool {
   /** Привязка последнего пересчёта точки разреза — для маркера. */
   snap?: SnapHit;
   private z = 0;
+  private cutKeys: string[] = [];
   /** Оси от начала разреза: x — вдоль начального ребра, y — перпендикуляр к нему. */
   private axes?: { x: Pt; y: Pt };
   private axis?: 0 | 1;
@@ -73,11 +75,13 @@ export class SplitTool {
     /** Разрез по высоте: диапазон стен объекта (строка — почему нельзя) и сам разрез на высоте z сцены. */
     private readonly level: { range: (key: string) => SideRange | string; split: (key: string, z: number) => string | undefined },
     private readonly onState: (hint: string, error?: boolean) => void,
+    private readonly multi?: { selected: () => string[]; split: (keys: string[], path: Pt[]) => string | undefined },
   ) {}
 
   get active() { return this.state !== 'off'; }
 
   begin() {
+    this.cutKeys = this.multi?.selected().filter(key => !this.eligible(key)) ?? [];
     this.state = 'pick';
     this.onState(tr('Рассечь: кликните по ребру верхней грани — начало разреза, внутри грани — замкнутое кольцо (двор, башня), по боковому ребру — разрез по высоте. Esc — выйти.'));
   }
@@ -103,7 +107,8 @@ export class SplitTool {
       // Плоский контур здания (outline под частями) — тоже: в нём вырезают кольцо
       const hits = [...this.layer.focusRayHits(point), ...this.layer.focusFlatHits(point)].sort((a, b) => a.t - b.t);
       const preferred = this.selected();
-      const keys = [...new Set([...(preferred ? [preferred] : []), ...hits.map((h) => h.key), ...this.members()])];
+      const keys = [...new Set([...(preferred ? [preferred] : []), ...hits.map((h) => h.key), ...this.members()])]
+        .filter(key => this.cutKeys.length < 2 || this.cutKeys.includes(key));
       if (!keys.length) return false;
       const candidates: Candidate[] = [];
       let reason: string | undefined;
@@ -163,7 +168,7 @@ export class SplitTool {
       const { end: c, q } = this.cutEnd(point);
       if (!c) {
         const polygon = this.layer.focusPolygons(this.target)?.[this.start.poly];
-        if (q && polygon && insideRing(q, polygon.outer) && !polygon.inners.some((hole) => insideRing(q, hole))
+        if (q && polygon && (this.cutKeys.length > 1 || (insideRing(q, polygon.outer) && !polygon.inners.some((hole) => insideRing(q, hole))))
           && Math.hypot(q[0] - (this.bends.at(-1) ?? this.start.p)[0], q[1] - (this.bends.at(-1) ?? this.start.p)[1]) > 0.05) {
           this.bends.push(q);
           this.axis = this.locked = undefined;
@@ -172,7 +177,9 @@ export class SplitTool {
         } else this.onState(tr('Точка разреза должна быть внутри верхней грани.'), true);
         return true;
       }
-      const err = this.split(this.target, this.start, c, this.bends);
+      const err = this.cutKeys.length > 1 && this.multi
+        ? this.multi.split(this.cutKeys, [this.start.p, ...this.bends, c.p])
+        : this.split(this.target, this.start, c, this.bends);
       if (err) { this.onState(err, true); return true; }
       this.cancel();
       this.begin();
@@ -213,6 +220,15 @@ export class SplitTool {
    * (с привязками и осью Shift) доходит до стороны контура или пересекает её, — иначе q, следующий изгиб.
    */
   private cutEnd(point: [number, number]): { end?: CutPoint; q?: Pt } {
+    if (this.cutKeys.length > 1 && this.start) {
+      const q = this.pointAt(point);
+      if (!q) return {};
+      const prev = this.bends.at(-1) ?? this.start.p;
+      const hits = this.cutKeys.flatMap(key => (this.layer.focusPolygons(key) ?? []).flatMap((polygon, poly) =>
+        polygonCutPaths(polygon.outer, [prev, q], poly).map(job => job.b)));
+      const end = hits.sort((a,b) => Math.hypot(b.p[0]-prev[0],b.p[1]-prev[1])-Math.hypot(a.p[0]-prev[0],a.p[1]-prev[1]))[0];
+      return {end, q};
+    }
     const c = this.shift ? undefined : this.cutPointAt(point);
     if (c) return { end: c, q: c.p };
     const q = this.pointAt(point);

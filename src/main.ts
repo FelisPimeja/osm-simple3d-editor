@@ -21,6 +21,7 @@ import { indoorWorkerDetached, indoorWorkerComplexes } from './view/indoor-worke
 import { levelDetachNodes } from './edit/level-detach';
 import { prepareIndoorUnion, connectedIndoorUnion, indoorUnionMultiEdits, isIndoorCutPolygon, isIndoorUnionPolygon, indoorUnionSignature, indoorUnionGeometry, indoorUnionHoleEdits } from './edit/indoor-union';
 import { finiteCutPieces } from './edit/finite-cut';
+import {polygonCutPaths} from './edit/multi-cut';
 import { SHELL_LEVEL, editIndoorGeometry, type IndoorOperation, type IndoorVertex } from './edit/indoor-geometry';
 import { flightWidthTargets, pairHalfWidth, pairedArea, stairsPartner, withStairsPartners } from './edit/stairs-pair';
 import { renderOtherTags, renderMultiOtherTags, multiTagValues, bindOtherTags } from './edit/other-tags';
@@ -6072,7 +6073,7 @@ const splitTool = new SplitTool(overpassLayer, () => selectedKey, () => focus?.m
   splitBtn.classList.toggle('active', splitTool.active);
   syncCursor();
   toolHint(hint, error);
-});
+}, {selected: () => [...selection], split: splitSelectedFeatures});
 splitBtn.addEventListener('click', () => (wallSplitKey ? stopWallSplit() : splitTool.active ? splitTool.stop() : drawTool.active && drawTool.shape === 'line' ? drawTool.stop() : startSplit()));
 
 /** Рассечение на плане ограничено этими объектами (выделенными при запуске); undefined — все. */
@@ -7723,6 +7724,38 @@ function splitFeature(key: string, a: CutPoint, b: CutPoint, bends: [number, num
   return result;
 }
 
+/** One finite cut across the parts selected when the tool was started. */
+function splitSelectedFeatures(keys: string[], path: [number, number][]): string | undefined {
+  const before = [...selection];
+  const results = new Set(keys);
+  const error = session.combineEdits(() => {
+    for (const key of keys) {
+      const f = entity(key) as Feature3D | undefined;
+      if (!f) return tr('Объект не найден.');
+      const jobs = f.polygons.flatMap((p, i) => polygonCutPaths(p.outer.map(c => overpassLayer.focusToLocal(c)!), path, i));
+      const descendants = new Set([key]);
+      for (const job of jobs.reverse()) {
+        // Shared boundaries gain nodes after each split. Recompute indices in both resulting parts.
+        for (const currentKey of [...descendants]) {
+          const current = entity(currentKey) as Feature3D;
+          const updated = current.polygons.flatMap((p, i) => polygonCutPaths(p.outer.map(c => overpassLayer.focusToLocal(c)!), [job.a.p, ...job.bends, job.b.p], i));
+          for (const cut of updated) {
+            const why = splitFeature(currentKey, cut.a, cut.b, cut.bends);
+            if (why) return why;
+            if (selectedKey) { results.add(selectedKey); descendants.add(selectedKey); }
+          }
+        }
+      }
+    }
+    return;
+  });
+  selection = error ? before : [...results];
+  selectedKey = selection.at(-1);
+  paintSelection();
+  renderSelected();
+  return error;
+}
+
 /** Горизонтальный разрез с бокового ребра: высоты стен объекта в сцене и отметки привязки; строка — почему нельзя. */
 function sideCutRange(key: string): SideRange | string {
   if (isSolo(focus) && key !== focus!.members[0] && focus!.roles[focus!.members.indexOf(key)] !== 'part') return tr('Копию режьте отдельно: выйдите и откройте её двойным кликом.');
@@ -7874,12 +7907,6 @@ function splitFeatureIn(key: string, a: CutPoint, b: CutPoint, bends: [number, n
     const mid: [number, number] = [(u[0] + v[0]) / 2, (u[1] + v[1]) / 2];
     if (!inLocalRing(mid, local)) return tr('Разрез проходит снаружи контура.');
     for (let i = 0; i < n; i++) if (segCross(u, v, local[i], local[(i + 1) % n])) return tr('Разрез пересекает стороны контура.');
-    for (const hole of poly.inners) {
-      const h = hole.map((c) => overpassLayer.focusToLocal(c)!);
-      if (inLocalRing(mid, h) || h.some((p, i) => segCross(u, v, p, h[(i + 1) % h.length])
-        || segDist2(p, u, v) < 0.05 || segDist2(u, p, h[(i + 1) % h.length]) < 0.05
-        || segDist2(v, p, h[(i + 1) % h.length]) < 0.05)) return tr('Разрез пересекает внутреннее кольцо.');
-    }
     for (let i = 0; i < j - 1; i++) if (segCross(u, v, path[i], path[i + 1])) return tr('Разрез пересекает сам себя.');
   }
 
@@ -7916,12 +7943,47 @@ function splitFeatureIn(key: string, a: CutPoint, b: CutPoint, bends: [number, n
   for (const x of interior) coord.set(x.id, lngLat(x.p));
   const toPoly = (vs: V[]): Polygon => ({ outer: vs.map((v) => coord.get(v.id)!), inners: [], outerIds: vs.map((v) => v.id), innerIds: [] });
   let keepPoly = toPoly(keep), partPoly = toPoly(part);
-  for (let j = 0; j < poly.inners.length; j++) {
-    const h = poly.inners[j], hp = overpassLayer.focusToLocal(h[0])!;
-    const dst = inLocalRing(hp, keep.map((v) => v.p)) ? keepPoly : inLocalRing(hp, part.map((v) => v.p)) ? partPoly : undefined;
-    if (!dst) return tr('Внутреннее кольцо пересекает разрез.');
-    dst.inners.push(h);
-    dst.innerIds!.push(poly.innerIds![j]);
+  if (poly.inners.length) {
+    const face = [local, ...poly.inners.map(h => h.map(c => overpassLayer.focusToLocal(c)!))];
+    let clipped: ReturnType<typeof polygonClipping.intersection>[];
+    try { clipped = [keep, part].map(side => polygonClipping.intersection(face, [side.map(v => v.p)])); }
+    catch { return tr('Не удалось разрезать грань.'); }
+    // A concave courtyard can disconnect a side into several islands. Never silently discard them.
+    if (clipped.some(p => p.length !== 1)) return tr('Не удалось разрезать грань.');
+    const known = [...coord].map(([id, c]) => ({ id, p: overpassLayer.focusToLocal(c)! }));
+    const nodeAt = (p: [number, number]) => {
+      const existing = known.find(v => Math.hypot(v.p[0] - p[0], v.p[1] - p[1]) < 1e-6);
+      if (existing) return existing.id;
+      const id = nextNewId--;
+      coord.set(id, lngLat(p));
+      known.push({ id, p });
+      for (let r = 0; r < face.length; r++) {
+        const ringIds = r ? poly.innerIds![r - 1] : ids;
+        for (let i = 0; i < face[r].length; i++) {
+          if (segDist2(p, face[r][i], face[r][(i + 1) % face[r].length]) < 1e-6) {
+            fresh.push({ id, p, u: ringIds[i], v: ringIds[(i + 1) % ringIds.length] });
+            return id;
+          }
+        }
+      }
+      return id;
+    };
+    const mapped = clipped.map(p => p[0].map(r => r.slice(0, -1).map(nodeAt)));
+    // Clipping removes collinear vertices; retain source nodes so shared topology stays intact.
+    const restore = (ring: number[]) => ring.flatMap((id, i) => {
+      const a = overpassLayer.focusToLocal(coord.get(id)!)!, b = overpassLayer.focusToLocal(coord.get(ring[(i + 1) % ring.length])!)!;
+      const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+      return [{ id, t: 0 }, ...known.filter(v => v.id !== id && v.id !== ring[(i + 1) % ring.length])
+        .map(v => ({ ...v, t: ((v.p[0] - a[0]) * dx + (v.p[1] - a[1]) * dy) / len2 }))
+        .filter(v => v.t > 1e-8 && v.t < 1 - 1e-8 && segDist2(v.p, a, b) < 1e-6)]
+        .sort((x, y) => x.t - y.t).map(v => v.id);
+    });
+    const toClippedPoly = (rings: number[][]): Polygon => {
+      const restored = rings.map(restore);
+      return { outerIds: restored[0], outer: restored[0].map(id => coord.get(id)!),
+        innerIds: restored.slice(1), inners: restored.slice(1).map(r => r.map(id => coord.get(id)!)) };
+    };
+    [keepPoly, partPoly] = mapped.map(toClippedPoly);
   }
   const netArea = (p: Polygon) => ringArea(p.outer.map((c) => overpassLayer.focusToLocal(c)!))
     - p.inners.reduce((sum, h) => sum + ringArea(h.map((c) => overpassLayer.focusToLocal(c)!)), 0);
@@ -8386,7 +8448,9 @@ function splitMultipolygon(f: Feature3D, group: EditGroup | undefined, polyIndex
   if (solo) {
     // Отдельное здание остаётся контуром; две новые части получают собственные отношения.
     const inserted = insertInRing(original.outerIds!, original.outer, insertions, at);
-    const whole = inserted ? { ...original, outer: inserted.coords, outerIds: inserted.ids } : original;
+    const inner = original.inners.map((r, i) => insertInRing(original.innerIds![i], r, insertions, at));
+    const whole = { ...original, outer: inserted?.coords ?? original.outer, outerIds: inserted?.ids ?? original.outerIds,
+      inners: original.inners.map((r, i) => inner[i]?.coords ?? r), innerIds: original.innerIds!.map((r, i) => inner[i]?.ids ?? r) };
     put({ key: f.key, polygons: f.polygons.map((p, i) => i === polyIndex ? whole : p) });
     const first = createPart(keep, keepInnerGroups.flat());
     const second = createPart(part, partInner);
@@ -8406,7 +8470,9 @@ function splitMultipolygon(f: Feature3D, group: EditGroup | undefined, polyIndex
     return;
   }
 
-  const sourceWays: RingWay[] = oldOuter.map((m) => ({ id: m.ref, role: m.role,
+  const remainingInner = new Set([...partInnerGroups, ...keepInnerGroups].flat().map(m => m.ref));
+  const openedInner = original.innerIds!.flatMap(ids => onRing(ids, 'inner')).filter(m => !remainingInner.has(m.ref));
+  const sourceWays: RingWay[] = [...oldOuter, ...openedInner].map((m) => ({ id: m.ref, role: 'outer',
     nodes: insertInLine(lineNodes.get(m.ref)!, insertions) ?? lineNodes.get(m.ref)!,
     tags: session.get(`way/${m.ref}`)?.tags ?? f.ways?.find((w) => w.id === m.ref)?.tags }));
   for (const w of sourceWays) lineNodes.set(w.id, w.nodes);
@@ -8451,7 +8517,7 @@ function splitMultipolygon(f: Feature3D, group: EditGroup | undefined, polyIndex
   if (!validRing(keep, keepWays.members) || !validRing(part, partWays.members))
     return tr('Не удалось собрать пути разрезанного мультиполигона.');
   const created = createPart(part, partInner, partWays.members.map((m) => ({ type: 'way' as const, ref: m.id, role: m.role })));
-  const removed = new Set([...oldOuter, ...partInner].map((m) => m.ref));
+  const removed = new Set([...oldOuter, ...openedInner, ...partInner].map((m) => m.ref));
   const nextMembers = [...members.filter((m) => m.type !== 'way' || !removed.has(m.ref)),
     ...keepWays.members.map((m) => ({ type: 'way' as const, ref: m.id, role: m.role }))];
   put({ key: f.key, polygons: f.polygons.map((p, i) => i === polyIndex ? keep : p), members: nextMembers });

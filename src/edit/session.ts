@@ -525,6 +525,25 @@ export class EditSession {
     return step[0].key;
   }
 
+  /** Apply successive geometry edits as one undo step; an error rolls the entire operation back. */
+  combineEdits(edit: () => string | undefined): string | undefined {
+    const depth = this.undoStack.length, redo = this.redoStack.slice();
+    const rollback = () => {
+      while (this.undoStack.length > depth) this.undo();
+      this.redoStack = redo;
+      this.onChange([]);
+    };
+    try {
+      const error = edit();
+      if (error) { rollback(); return error; }
+      const steps = this.undoStack.slice(depth);
+      if (steps.some(isView)) throw new Error('combineEdits requires data edits');
+      this.undoStack.splice(depth, steps.length, ...(steps.length ? [(steps as Entry[][]).flat()] : []));
+      this.onChange([]);
+      return;
+    } catch (error) { rollback(); throw error; }
+  }
+
   /** Сколько шагов данных (не вида) можно отменить: глубина истории для фоновой проверки пакета. */
   editDepth() { return this.undoStack.filter((s) => !isView(s)).length; }
   canUndo() { return this.undoStack.length > 0; }

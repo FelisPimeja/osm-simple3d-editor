@@ -4513,7 +4513,7 @@ async function refreshFocusedBuilding(g: BuildingGroup, requestId: number, manua
     const parsed = parseBuildings(elements);
     if (api !== server().api) return;
     const freshGroup = solo ? { ...g } : parsed.groups.find((item) => item.key === root);
-    if (!freshGroup) throw new Error(`OSM: ${g.key} отсутствует в ответе API`);
+    if (!freshGroup) throw new Error(tr('OSM: {key} отсутствует в ответе API', { key: g.key }));
     // fetchBuildingElements checks the download, including nested relations and way nodes.
     // Parsing may legitimately omit members that are not building volumes.
     // A standalone outline only fetches its own data; inferred parts are refreshed via tiles.
@@ -4521,7 +4521,7 @@ async function refreshFocusedBuilding(g: BuildingGroup, requestId: number, manua
       ? { features: parsed.features.filter((f) => freshGroup.members.includes(f.key)), unrendered: [] }
       : buildingRefreshMembers(freshGroup, parsed, elements);
     const warning = unrendered.length ? tr('Загружены, но не отображаются члены {building}: {members}', {
-      building: g.key, members: unrendered.map((m) => `${m.key} (role=${m.role || '—'}${m.type ? `, type=${m.type}` : ''}${m.reason ? `, ${tr(m.reason)}` : ''})`).join('; '),
+      building: g.key, members: unrendered.map((m) => `${m.key} (role=${m.role || '—'}${m.type ? `, type=${m.type}` : ''}${m.reason ? `, ${localizeGeometryMessage(m.reason)}` : ''})`).join('; '),
     }) : undefined;
     if (warning) console.warn('[building refresh]', warning, unrendered);
     const changed = features.filter((f) => {
@@ -6026,7 +6026,7 @@ moveTool.validate = (keys, offset, glue) => {
       const at=local(door.point!),restored=restoreSolidDoor(binding,local),face=nearestSolidFace(restored,[at[0]+offset.x,at[1]+offset.y]);
       if(face)cutSolidWall(restored,face.at,face.face,openingDoorWidth(door.tags));
     }
-  } catch (err) { return tr((err as Error).message); }
+  } catch (err) { return localizeGeometryMessage((err as Error).message); }
 };
 moveTool.objectAnchor = (point, keys) => {
   const f = indoorAt(point);
@@ -11133,7 +11133,7 @@ function previewShape(t: ShapeTarget, offset: THREE.Vector3 | undefined): string
     const f = buildingIndoorFor(t.key), w = offset && shapeWidth(t, offset);
     if (f?.passage) { previewPassageWidth(t, f, w || undefined); return; }
     if (!f || !w) { overpassLayer.setOutline(undefined); return; }
-    try { drawIndoorGeometryPreview(pairWidthEdits(f, w, true, widthShift(t, w))); } catch (err) { return tr((err as Error).message); }
+    try { drawIndoorGeometryPreview(pairWidthEdits(f, w, true, widthShift(t, w))); } catch (err) { return localizeGeometryMessage((err as Error).message); }
     return;
   }
   if (buildingIndoorFor(t.key)) return previewIndoorShape(t, offset);
@@ -12408,6 +12408,24 @@ function linkReloadAdvice(text: string) {
   button.textContent = m[0].replace(/[«»“”]/g, '');
   button.addEventListener('click', () => tilesReload.click());
   statusEl.replaceChildren(text.slice(0, m.index), button, text.slice(m.index + m[0].length));
+}
+
+/** Translate raw geometry/parser diagnostics at the UI boundary; other errors may already be localized. */
+function localizeGeometryMessage(message: string): string {
+  switch (message) {
+    case 'Контур не должен пересекать сам себя.': return tr('Контур не должен пересекать сам себя.');
+    case 'Контур не должен вырождаться в линию.': return tr('Контур не должен вырождаться в линию.');
+    case 'Не хватает данных узлов indoor-объекта. Перезагрузите здание.': return tr('Не хватает данных узлов indoor-объекта. Перезагрузите здание.');
+    case 'Для мультиполигона доступно перемещение вершин с соседями; изменение состава узлов пока не поддерживается.': return tr('Для мультиполигона доступно перемещение вершин с соседями; изменение состава узлов пока не поддерживается.');
+    case 'У открытой стены нет замыкающего ребра.': return tr('У открытой стены нет замыкающего ребра.');
+    case 'Общие узлы используются на другом этаже. Сначала разделите геометрию этажей.': return tr('Общие узлы используются на другом этаже. Сначала разделите геометрию этажей.');
+    case 'Узел общий с частью здания и мультиполигоном этажа. Сначала разделите их геометрию.': return tr('Узел общий с частью здания и мультиполигоном этажа. Сначала разделите их геометрию.');
+    case 'После изменения останется слишком мало узлов.': return tr('После изменения останется слишком мало узлов.');
+    case 'незамкнутый путь': return tr('незамкнутый путь');
+    case 'неполный мультиполигон (члены вне области)': return tr('неполный мультиполигон (члены вне области)');
+    case 'нет узлов': return tr('нет узлов');
+    default: return message;
+  }
 }
 
 /** Подсказка инструмента в строке состояния; undefined — инструмент закончил. */
@@ -14353,7 +14371,7 @@ function indoorRelationTopology(edits: ObjectEdit[], inserts: Insert[] = []): Ob
   const removedFrom = new Map<number, Set<number>>();
   const items = changed.map(e => {
     const f = context.find(f => f.key === e.key)!;
-    if (!f?.ways) throw new Error('Не хватает данных путей indoor-мультиполигона. Перезагрузите здание.');
+    if (!f?.ways) throw new Error(tr('Не хватает данных путей indoor-мультиполигона. Перезагрузите здание.'));
     trackIndoor(f.key, current.find(g => g.key === f.key));
     session.track({ key: f.key, version: f.version, tags: f.tags, relMembers: f.ways.map(w => ({type:'way',ref:w.id,role:w.role})) });
     const members = new Set(f.ways.map(w => `way/${w.id}`));
@@ -14482,7 +14500,7 @@ function previewIndoorShape(t: ShapeTarget, offset: THREE.Vector3 | undefined): 
     // Арка: вырез в объёме — по оси превью, сразу
     if (focus && passageFeatures(focus).some((f) => f.key === t.key)) previewPassageEdits(edits);
   }
-  catch (err) { return tr((err as Error).message); }
+  catch (err) { return localizeGeometryMessage((err as Error).message); }
 }
 function applyIndoorGeometry(op: IndoorOperation, glue: boolean): boolean {
   try {
@@ -14507,7 +14525,7 @@ function applyIndoorGeometry(op: IndoorOperation, glue: boolean): boolean {
     // Удаление — после правок соседей: оно сверяет состояние сессии
     if (gone.length) void deleteIndoorSpaces(gone);
     return true;
-  } catch (err) { console.warn('[indoor-geometry]', err); setStatus(tr((err as Error).message), true); return false; }
+  } catch (err) { console.warn('[indoor-geometry]', err); setStatus(localizeGeometryMessage((err as Error).message), true); return false; }
 }
 
 /** Начать отслеживать indoor-объект в сессии (у точки — с её узлом: дверь можно и сдвинуть). */
@@ -21497,7 +21515,7 @@ function setPassageWidth(t: ShapeTarget, f: IndoorFeature, w: number): boolean {
     shapeTool.refresh();
     setStatus(tr('Ширина арки: {w} м.', { w: w.toFixed(2) }));
     return true;
-  } catch (err) { setStatus(tr((err as Error).message), true); return false; }
+  } catch (err) { setStatus(localizeGeometryMessage((err as Error).message), true); return false; }
 }
 
 /** Правка пути арки: объёмы здания по новой оси (вырез) и подсветка. */
@@ -23892,7 +23910,7 @@ function setFlightWidth(f: IndoorFeature, width: number, shift = 0): boolean {
     renderLevels();
     setStatus(tr('Ширина марша: {w} м.', { w: width.toFixed(2) }));
     return true;
-  } catch (err) { setStatus(tr((err as Error).message), true); return false; }
+  } catch (err) { setStatus(localizeGeometryMessage((err as Error).message), true); return false; }
 }
 
 function escalatorWidth(f: IndoorFeature): number {

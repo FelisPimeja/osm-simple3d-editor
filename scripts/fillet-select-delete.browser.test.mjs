@@ -82,6 +82,29 @@ const run = async () => {
     && commits[1].points[1][0] === 0 && commits[1].points[1][1] === 0,
     'восстановление угла не вернуло исходную вершину (0,0)');
 
+  ring = [[0, 10], ...filletChain, [12, 0]];
+  shapeTool.startFillet();
+  shapeTool.click(filletPoint);
+  const radiusHandle = container.querySelector('.shape-fillet-center-handle');
+  const rect = container.getBoundingClientRect();
+  const center = project([3, 3]);
+  radiusHandle.dispatchEvent(new MouseEvent('click', {
+    bubbles: true, clientX: rect.left + center[0], clientY: rect.top + center[1],
+  }));
+  const initialRadius = shapeTool.fillet.radius;
+  for (let dx = 1; dx <= 5; dx++) {
+    radiusHandle.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, clientX: rect.left + center[0] + dx, clientY: rect.top + center[1], buttons: 0,
+    }));
+    check(Math.abs(shapeTool.fillet.radius - (initialRadius + dx / 100)) < 1e-9,
+      'радиус филе не обновился при движении над иконкой');
+  }
+  radiusHandle.dispatchEvent(new PointerEvent('pointermove', {
+    bubbles: true, clientX: rect.left + center[0] - 250, clientY: rect.top + center[1], buttons: 0,
+  }));
+  check(Math.abs(shapeTool.fillet.radius - 0.5) < 1e-9, 'ручка не уменьшила радиус филе до 0,5 м');
+  check(shapeTool.updateFilletPoints(shapeTool.fillet), 'филе радиусом 0,5 м не построилось');
+
   return 'PASS: выделение не включает правку; Del спрямляет дугу и восстанавливает угол филе';
 };
 

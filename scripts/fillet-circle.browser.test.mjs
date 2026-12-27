@@ -81,6 +81,19 @@ const run = async () => {
     'внешняя окружность не открылась как круг');
   check(!container.querySelector('.shape-ring-handle'), 'у внешней окружности не должно быть ручки перемещения');
 
+  // Два клика: события над иконкой не доходят до карты, но радиус должен
+  // обновляться на каждом маленьком движении, пока курсор ещё внутри ручки.
+  const radiusHandle = container.querySelector('.shape-circle-radius-handle');
+  const rect = container.getBoundingClientRect();
+  radiusHandle.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: rect.left + 350, clientY: rect.top + 200 }));
+  for (let dx = 1; dx <= 5; dx++) {
+    radiusHandle.dispatchEvent(new PointerEvent('pointermove', {
+      bubbles: true, clientX: rect.left + 350 + dx, clientY: rect.top + 200, buttons: 0,
+    }));
+    check(Math.abs(shapeTool.arc.sagitta - (5 + dx / 50)) < 1e-9,
+      'радиус не обновился при движении над иконкой');
+  }
+
   return 'PASS: окружности — в инструменте Arc/Fillet, редактор радиуса и ручка перемещения внутреннего кольца';
 };
 

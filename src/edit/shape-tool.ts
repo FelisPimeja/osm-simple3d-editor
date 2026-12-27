@@ -14,6 +14,7 @@ type Pt = [number, number];
 export type ShapeArc = ShapeVert & { chain: Pt[]; circle?: CircleProfile };
 
 type ArcEdit = {
+  problem?: string;
   edge: ShapeArc;
   sagitta: number;
   count?: number;
@@ -76,6 +77,7 @@ const ARC_HANDLE_OFFSET_PX = 16;
 const AXIS_SNAP_DEG = 15;
 /** Курсор ближе к точке захвата — направление ещё не определено. */
 const MIN_DRAG_PX = 6;
+const MIN_FILLET_RADIUS = 1e-6;
 /** Как близко (px) к вертикальному ребру стены курсор берёт вершину. */
 const GRAB_PX = 12;
 /** Радиус, в котором вершина остаётся надёжной целью даже рядом с ребром. */
@@ -94,16 +96,17 @@ const EDGE_END = 0.02;
  * width — захвачена ручка ширины марша (середина боковой стороны полигона лестницы): -1 / 1 — сторона от оси;
  * сдвиг только поперёк оси, обе стороны расходятся симметрично. oneSide (Alt) — едет только эта сторона, ось марша
  * смещается на половину сдвига (остаётся посередине).
+ * arcTop — Arc/Fillet захвачен на верхней крышке; меняется общий контур, ручки остаются наверху.
  */
-export interface ShapeTarget { key: string; poly: number; ring: number; i: number; from: THREE.Vector3; insert?: number; roof?: boolean; eave?: boolean; width?: -1 | 1; oneSide?: boolean; also?: ShapeVert[] }
+export interface ShapeTarget { arcTop?: boolean; key: string; poly: number; ring: number; i: number; from: THREE.Vector3; insert?: number; roof?: boolean; eave?: boolean; width?: -1 | 1; oneSide?: boolean; also?: ShapeVert[] }
 
 /** Ручки ширины марша: середины боковых сторон (a — сторона -1, b — сторона 1), dir — единичный от a к b, ширина, м. */
 export interface WidthHandles { a: THREE.Vector3; b: THREE.Vector3; dir: THREE.Vector3; width: number; /** Ширина проёма арки (свои подсказки), иначе марша. */ passage?: boolean; /** Сам марш и его полигон — не привязки. */ own: string[] }
 /** Уже этого марш ручкой ширины не сужается, м. */
 const MIN_FLIGHT_WIDTH = 0.3;
 
-/** Вершина кольца: объект, полигон, кольцо (0 — внешнее), номер. */
-export interface ShapeVert { key: string; poly: number; ring: number; i: number }
+/** Вершина кольца: объект, полигон, кольцо (0 — внешнее), номер; arcTop — высота правки Arc/Fillet. */
+export interface ShapeVert { arcTop?: boolean; key: string; poly: number; ring: number; i: number }
 const vertKey = (v: ShapeVert) => `${v.key}:${v.poly}:${v.ring}:${v.i}`;
 /** Оси, по которым ходят ручки: вершины основания — в плане, верх стен и крыша — по вертикали. */
 const PLAN = [0, 1] as const, VERTICAL = [2] as const;
@@ -274,6 +277,11 @@ export class ShapeTool {
   get editingArc() { return !!this.arc; }
   get filleting() { return this.filletMode; }
   get editingFillet() { return !!this.fillet; }
+  get adjustingRound() {
+    return !!(this.arc && !this.arc.locked || this.fillet && (!this.fillet.applied || this.fillet.adjusting));
+  }
+  /** Обновить общие маркеры и откладывание при движении над DOM-ручкой. */
+  onRoundPointer?: (point: Pt) => void;
   get arcDraft() {
     const arc = this.arc;
     return !!arc && (!arc.saved || arc.saved.sagitta !== this.arcSagitta(arc) || arc.saved.count !== this.arcCount(arc));
@@ -1030,8 +1038,16 @@ export class ShapeTool {
     }
     // Будущая новая вершина под курсором
     if (!t && this.hover?.point) { active.push(pts.length); pts.push(this.hover.point.clone()); }
-    // Филе работает только с вершинами основания: ручки крыши и ширины не показываем
-    if (this.filletMode) { this.layer.setHandles(pts, active, undefined, undefined, undefined, dim); return; }
+    // У верхней крышки тот же контур; отдельные маркеры позволяют выбрать высоту правки.
+    if (this.filletMode) {
+      for (const v of this.verts()) {
+        if (dimKeys?.has(vertKey(v))) dim.push(pts.length);
+        if (this.hover?.index === pts.length) active.push(pts.length);
+        pts.push(new THREE.Vector3(v.x, v.y, v.top));
+      }
+      this.layer.setHandles(pts, active, undefined, undefined, undefined, dim);
+      return;
+    }
     // Ручки крыши — по текущей (в том числе предварительной) геометрии; захваченная или под курсором — выделена
     const roofs = keys.flatMap((key) => this.layer.focusRoofTop(key).map((p) => ({ key, p })));
     const roof = roofs.map((r) => r.p);
@@ -1118,7 +1134,20 @@ export class ShapeTool {
   /** Вершина выделенной части под курсором: ближайшее на экране вертикальное ребро стены (низ — верх). */
   private vertexAt(point: [number, number], keys = this.selected()): { target: ShapeTarget; index: number; d: number } | undefined {
     let best: { target: ShapeTarget; index: number; d: number } | undefined;
-    this.verts(keys).forEach(({ key, poly, ring, i, x, y, z, top }, n) => {
+    const vertices = this.verts(keys);
+    vertices.forEach(({ key, poly, ring, i, x, y, z, top }, n) => {
+      if (this.filletMode) {
+        const count = vertices.length;
+        for (const arcTop of [false, true]) {
+          const from = new THREE.Vector3(x, y, arcTop ? top : z);
+          const p = this.layer.focusProject(from);
+          const d = p ? Math.hypot(point[0] - p[0], point[1] - p[1]) : Infinity;
+          if (d <= GRAB_PX && (!best || d < best.d)) {
+            best = { target: { key, poly, ring, i, from, arcTop }, index: n + (arcTop ? count : 0), d };
+          }
+        }
+        return;
+      }
       const a = this.layer.focusProject(new THREE.Vector3(x, y, z));
       const b = this.layer.focusProject(new THREE.Vector3(x, y, top));
       if (!a || !b) return;
@@ -1202,8 +1231,9 @@ export class ShapeTool {
     return ring ? p?.inners[ring - 1] : p?.outer;
   }
 
-  private arcPoint(key: string, [x, y]: Pt): THREE.Vector3 {
-    return new THREE.Vector3(x, y, (this.walls(key)?.min ?? 0) + (this.groundZ?.(x, y) ?? 0));
+  private arcPoint(edge: ShapeVert, [x, y]: Pt): THREE.Vector3 {
+    const walls = this.walls(edge.key);
+    return new THREE.Vector3(x, y, (edge.arcTop ? walls?.top ?? 0 : walls?.min ?? 0) + (this.groundZ?.(x, y) ?? 0));
   }
 
   private showArcButtons() {
@@ -1259,7 +1289,7 @@ export class ShapeTool {
       button.addEventListener('click', (event) => {
         event.stopPropagation();
         const target = this.arc?.edge ?? edge;
-        this.moveInnerRing?.(target, this.arcPoint(target.key, ring.center));
+        this.moveInnerRing?.(target, this.arcPoint(target, ring.center));
       });
       this.arcOverlay.appendChild(button);
       return button;
@@ -1308,20 +1338,21 @@ export class ShapeTool {
     return button;
   }
 
-  private arcHandleLocation({ chain, key }: ShapeArc, sagitta: number): Pt | undefined {
+  private arcHandleLocation(edge: ShapeArc, sagitta: number): Pt | undefined {
+    const { chain } = edge;
     const frame = arcFrame(chain[0], chain[chain.length - 1]);
-    return this.layer.focusProject(this.arcPoint(key, [frame.mid[0] - frame.y * sagitta, frame.mid[1] + frame.x * sagitta]));
+    return this.layer.focusProject(this.arcPoint(edge, [frame.mid[0] - frame.y * sagitta, frame.mid[1] + frame.x * sagitta]));
   }
 
-  private ringHandleLocation(key: string, center: Pt): Pt | undefined {
-    return this.layer.focusProject(this.arcPoint(key, center));
+  private ringHandleLocation(edge: ShapeArc, center: Pt): Pt | undefined {
+    return this.layer.focusProject(this.arcPoint(edge, center));
   }
 
   private positionArcHandle() {
     const arc = this.arc;
     if (!arc || (arc.edge.circle && arc.edge.ring === 0)) return;
     const circle = arc.edge.circle;
-    const p = circle ? this.ringHandleLocation(arc.edge.key, circle.center)
+    const p = circle ? this.ringHandleLocation(arc.edge, circle.center)
       : this.arcHandleLocation(arc.edge, this.arcSagitta(arc));
     if (!p) {
       if (this.activeArcHandle) this.activeArcHandle.hidden = true;
@@ -1331,6 +1362,7 @@ export class ShapeTool {
     button.hidden = false;
     button.style.left = `${p[0]}px`;
     button.style.top = `${p[1] + (circle ? 0 : ARC_HANDLE_OFFSET_PX)}px`;
+    this.syncRoundValidity();
   }
 
   /** Точка плана под курсором на отметке z. */
@@ -1341,8 +1373,7 @@ export class ShapeTool {
   }
 
   /**
-   * Перетаскивание ручки через window-слушатели, а не pointer capture: при сдвиге ручки
-   * курсор может оказаться вне её иконки, и capture «теряет» pointermove — отсюда рывки.
+   * Перетаскивание ручки через window-слушатели, независимо от элемента под курсором.
    * Возвращает функцию «был ли перетаск» для подавления клика после драга.
    */
   private attachHandleDrag(
@@ -1359,6 +1390,15 @@ export class ShapeTool {
     let start: Pt | undefined;
     let dragged = false;
     let justDragged = false;
+    // В режиме двух кликов ручка перекрывает события карты. Продолжаем вести
+    // редактирование над ней; при нажатой кнопке движение обработает window.
+    button.addEventListener('pointermove', (event) => {
+      if (!start && event.buttons === 0) {
+        const point = position(event);
+        if (this.onRoundPointer) this.onRoundPointer(point);
+        else this.move(point);
+      }
+    });
     const move = (event: PointerEvent) => {
       if (!start) return;
       const point = position(event);
@@ -1368,6 +1408,7 @@ export class ShapeTool {
         onBegin(start);
       }
       onMove(point, event);
+      this.onRoundPointer?.(point);
     };
     const up = () => {
       if (!start) return;
@@ -1413,12 +1454,13 @@ export class ShapeTool {
     const arc = this.arc;
     if (!arc?.edge.circle) return;
     const first = this.arcPoints(arc)[0];
-    const p = this.layer.focusProject(this.arcPoint(arc.edge.key, first));
+    const p = this.layer.focusProject(this.arcPoint(arc.edge, first));
     if (!p) { this.circleRadiusHandle?.remove(); this.circleRadiusHandle = undefined; return; }
     const button = this.circleRadiusHandle ??= this.createCircleRadiusHandle();
     button.hidden = false;
     button.style.left = `${p[0]}px`;
     button.style.top = `${p[1]}px`;
+    this.syncRoundValidity();
   }
 
   private createCircleRadiusHandle(): HTMLButtonElement {
@@ -1472,15 +1514,15 @@ export class ShapeTool {
   /** Ручка изменения радиуса филе — в центре дуги скругления. */
   private positionFilletCenterHandle() {
     const f = this.fillet;
-    const show = !!f && f.applied;
-    if (!show) { this.filletCenterHandle?.remove(); this.filletCenterHandle = undefined; return; }
+    if (!f) { this.filletCenterHandle?.remove(); this.filletCenterHandle = undefined; return; }
     const center = this.filletCenter(f);
-    const p = center && this.layer.focusProject(this.arcPoint(f.edge.key, center));
+    const p = center && this.layer.focusProject(this.arcPoint(f.edge, center));
     if (!p) { this.filletCenterHandle?.remove(); this.filletCenterHandle = undefined; return; }
     const button = this.filletCenterHandle ??= this.createFilletCenterHandle();
     button.hidden = false;
     button.style.left = `${p[0]}px`;
     button.style.top = `${p[1]}px`;
+    this.syncRoundValidity();
   }
 
   private createFilletCenterHandle(): HTMLButtonElement {
@@ -1523,7 +1565,7 @@ export class ShapeTool {
       if (wasDragged()) return;
       const f = this.fillet;
       if (!f) return;
-      if (f.adjusting) { this.applyFillet(); return; }
+      if (!f.applied || f.adjusting) { this.applyFillet(); return; }
       f.adjusting = true;
       const along = this.filletRadiusAlong(f, position(event));
       if (along !== undefined) f.grab = f.radius - along;
@@ -1532,18 +1574,26 @@ export class ShapeTool {
     return button;
   }
 
+  private syncRoundValidity() {
+    const invalid = !!(this.arc?.problem || this.fillet?.problem);
+    for (const button of [this.activeArcHandle, this.circleRadiusHandle, this.filletCenterHandle]) {
+      button?.classList.toggle('is-invalid', invalid);
+    }
+  }
+
   private updateRoundHighlight() {
+    this.syncRoundValidity();
     if (this.filletMode && !this.arc) return;
     const arc = this.arc;
     const edge = arc?.edge ?? this.hoveredRoundEdge;
     if (!edge) { this.layer.setShapeHighlight?.(undefined); return; }
     const points = arc && this.arcDraft ? this.arcPoints(arc) : edge.chain;
-    this.layer.setShapeHighlight?.(points.map((p) => this.arcPoint(edge.key, p)), !!edge.circle);
+    this.layer.setShapeHighlight?.(points.map((p) => this.arcPoint(edge, p)), !!edge.circle, !!arc?.problem);
   }
 
   private arcCursorOffset(edge: ShapeArc, point: Pt): number | undefined {
     const frame = arcFrame(edge.chain[0], edge.chain[edge.chain.length - 1]);
-    const mid = this.arcPoint(edge.key, frame.mid);
+    const mid = this.arcPoint(edge, frame.mid);
     const ray = this.layer.focusRay(point);
     const hit = ray?.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -mid.z), new THREE.Vector3());
     if (hit) return -(hit.x - mid.x) * frame.y + (hit.y - mid.y) * frame.x;
@@ -1679,6 +1729,55 @@ export class ShapeTool {
     });
   }
 
+  /** Общие привязки для одномерной правки. Точки проецируются на траекторию ручки;
+   * ось откладывания пересекается с ней точно, чтобы не терять выравнивание. */
+  private roundSnap(
+    point: Pt, edge: ShapeArc, moving: Pt[], raw: number,
+    valueAt: (p: THREE.Vector3) => number,
+    positionAt: (value: number) => Pt | undefined,
+    min = -Infinity, max = Infinity, borrowFilletRadius = false,
+  ): number | undefined {
+    this.snap = this.layer.snapAt(point, undefined, undefined, {
+      from: this.arcPoint(edge, edge.chain[0]),
+      skip: (p, key) => key === edge.key && moving.some(q => Math.hypot(p.x - q[0], p.y - q[1]) < 0.001),
+    });
+    const snap = this.snap;
+    if (!snap) return;
+    let value = borrowFilletRadius && snap.kind === 'center' && snap.filletRadius !== undefined
+      ? snap.filletRadius : valueAt(snap.local);
+    if (snap.kind === 'tracking' && snap.along) {
+      const anchor = snap.along;
+      const dx = snap.local.x - anchor.x, dy = snap.local.y - anchor.y;
+      const length = Math.hypot(dx, dy);
+      if (length < 1e-8) { this.snap = undefined; return; }
+      const error = (v: number) => {
+        const p = positionAt(v);
+        return p ? ((p[0] - anchor.x) * dy - (p[1] - anchor.y) * dx) / length : undefined;
+      };
+      value = Math.max(min, Math.min(max, raw));
+      for (let i = 0; i < 12; i++) {
+        const e = error(value);
+        if (e === undefined) break;
+        if (Math.abs(e) < 1e-7) break;
+        const step = Math.max(1e-4, Math.abs(value) * 1e-4);
+        const next = value + step <= max ? value + step : value - step;
+        const en = error(next);
+        if (en === undefined || Math.abs(en - e) < 1e-12) break;
+        value = Math.max(min, Math.min(max, value - e * (next - value) / (en - e)));
+      }
+      const e = error(value), p = positionAt(value);
+      const local = p && this.arcPoint(edge, p);
+      const px = local && this.layer.focusProject(local);
+      if (e === undefined || Math.abs(e) > 1e-5 || !local || !px || Math.hypot(px[0] - point[0], px[1] - point[1]) > 12) {
+        this.snap = undefined;
+        return;
+      }
+      this.snap = { ...snap, local, point: px, dist: local.distanceTo(anchor) * Math.sign(snap.dist ?? 1) };
+    }
+    if (!Number.isFinite(value) || value < min || value > max) { this.snap = undefined; return; }
+    return value;
+  }
+
   private moveArc(point: Pt, semicircle?: boolean) {
     const arc = this.arc;
     if (!arc || arc.locked || this.options.bar.contains(document.activeElement)) return;
@@ -1686,7 +1785,11 @@ export class ShapeTool {
     const offset = this.arcCursorOffset(arc.edge, point);
     if (offset === undefined) return;
     arc.grab ??= offset - arc.sagitta;
-    arc.sagitta = offset - arc.grab;
+    const frame = arcFrame(arc.edge.chain[0], arc.edge.chain[arc.edge.chain.length - 1]);
+    const raw = offset - arc.grab;
+    arc.sagitta = this.roundSnap(point, arc.edge, [...arc.edge.chain.slice(1, -1), ...this.arcPoints(arc).slice(1, -1)], raw,
+      p => -(p.x - frame.mid[0]) * frame.y + (p.y - frame.mid[1]) * frame.x,
+      value => [frame.mid[0] - frame.y * value, frame.mid[1] + frame.x * value]) ?? raw;
     if (semicircle !== undefined) arc.semicircle = semicircle;
     this.queueArcPreview();
   }
@@ -1696,7 +1799,7 @@ export class ShapeTool {
     const c = arc.edge.circle!.center;
     const first = arc.edge.chain[0];
     const dir = unitPt([first[0] - c[0], first[1] - c[1]]);
-    const z = this.arcPoint(arc.edge.key, c).z;
+    const z = this.arcPoint(arc.edge, c).z;
     const p = this.focusXY(point, z);
     if (!p) return undefined;
     return (p[0] - c[0]) * dir[0] + (p[1] - c[1]) * dir[1];
@@ -1707,7 +1810,13 @@ export class ShapeTool {
     const along = this.circleRadiusAlong(arc, point);
     if (along === undefined) return;
     arc.grab ??= along - arc.sagitta;
-    arc.sagitta = Math.max(0.05, along - arc.grab);
+    const c = arc.edge.circle!.center;
+    const first = arc.edge.chain[0];
+    const dir = unitPt([first[0] - c[0], first[1] - c[1]]);
+    const raw = Math.max(0.05, along - arc.grab);
+    arc.sagitta = this.roundSnap(point, arc.edge, arc.edge.chain, raw,
+      p => (p.x - c[0]) * dir[0] + (p.y - c[1]) * dir[1],
+      value => [c[0] + dir[0] * value, c[1] + dir[1] * value], 0.05) ?? raw;
     this.queueArcPreview();
     this.positionCircleRadiusHandle();
   }
@@ -1719,6 +1828,7 @@ export class ShapeTool {
   }
 
   private lockArc() {
+    this.snap = undefined;
     if (!this.arc) return;
     this.arc.sagitta = this.arcSagitta(this.arc);
     this.arc.semicircle = false;
@@ -1753,6 +1863,7 @@ export class ShapeTool {
       if (!arc) return;
       this.syncAngleField();
       if (!this.arcDraft) {
+        arc.problem = undefined;
         this.previewArc?.(arc.edge);
         this.clearArcMarkers();
         this.positionArcHandle();
@@ -1761,6 +1872,7 @@ export class ShapeTool {
       }
       const points = this.arcPoints(arc);
       const error = this.previewArc?.(arc.edge, points);
+      arc.problem = error;
       this.showArcMarkers(points);
       this.updateRoundHighlight();
       if (this.arcInput && arc.count === undefined && document.activeElement !== this.arcInput) {
@@ -1778,15 +1890,15 @@ export class ShapeTool {
   private showArcMarkers(outline: Pt[]) {
     const arc = this.arc;
     if (!arc) return;
-    const points = outline.map((p) => this.arcPoint(arc.edge.key, p));
+    const points = outline.map((p) => this.arcPoint(arc.edge, p));
     this.positionArcHandle();
     if (arc.edge.circle) {
-      this.layer.setDrawPreview(points, true, false, [], false, true);
+      this.layer.setDrawPreview(points, true, false, [], false, true, !!arc.problem);
       this.layer.setHandles(undefined);
       this.positionCircleRadiusHandle();
     } else {
       this.layer.setDrawPreview(points, false, true);
-      this.layer.setHandles([points[0], points[points.length - 1]], undefined, undefined, undefined, points.slice(1, -1));
+      this.layer.setHandles([points[0], points[points.length - 1]], undefined, undefined, undefined, points.slice(1, -1), undefined, !!arc.problem);
     }
   }
 
@@ -1809,9 +1921,10 @@ export class ShapeTool {
       return;
     }
     const edge = this.commitArc?.(arc.edge, this.arcPoints(arc));
-    if (!edge || this.arc !== arc) return;
+    if (!edge || this.arc !== arc) { this.queueArcPreview(); return; }
     const count = edge.circle ? edge.chain.length : edge.chain.length - 2;
-    arc.edge = edge;
+    arc.edge = { ...edge, arcTop: arc.edge.arcTop };
+    arc.problem = undefined;
     arc.saved = { sagitta: arc.sagitta, count };
     arc.count = count;
     this.arcInput.defaultValue = this.arcInput.value = String(count);
@@ -1830,6 +1943,7 @@ export class ShapeTool {
   }
 
   private clearArc() {
+    this.snap = undefined;
     this.arcOverlay?.replaceChildren();
     this.arcButtons = [];
     this.activeArcHandle = undefined;
@@ -1858,7 +1972,7 @@ export class ShapeTool {
   private filletEdgeKey(target: FilletEdgeHover | undefined): string | undefined {
     if (!target) return undefined;
     const { kind, edge, sagitta } = target;
-    return `${kind}|${edge.key}|${edge.poly}|${edge.ring}|${edge.i}|${edge.chain.length}|${sagitta.toFixed(4)}`;
+    return `${kind}|${edge.key}|${edge.poly}|${edge.ring}|${edge.i}|${edge.chain.length}|${edge.arcTop ? 1 : 0}|${sagitta.toFixed(4)}`;
   }
 
   /** Дуга закончена (второй клик/Enter), но остаётся выбранной для панели свойств. */
@@ -1941,13 +2055,17 @@ export class ShapeTool {
     if (!keys.length) return;
     let best: { target: FilletEdgeHover; d: number } | undefined;
     const consider = (target: FilletEdgeHover, segments: [Pt, Pt][]) => {
-      let d = Infinity;
-      for (const [a, b] of segments) {
-        const pa = this.layer.focusProject(this.arcPoint(target.edge.key, a));
-        const pb = this.layer.focusProject(this.arcPoint(target.edge.key, b));
-        if (pa && pb) d = Math.min(d, segDist(point, pa, pb).d);
+      for (const arcTop of [false, true]) {
+        if (arcTop && this.walls(target.edge.key)?.top === this.walls(target.edge.key)?.min) continue;
+        const edge = { ...target.edge, arcTop };
+        let d = Infinity;
+        for (const [a, b] of segments) {
+          const pa = this.layer.focusProject(this.arcPoint(edge, a));
+          const pb = this.layer.focusProject(this.arcPoint(edge, b));
+          if (pa && pb) d = Math.min(d, segDist(point, pa, pb).d);
+        }
+        if (d <= EDGE_PX && (!best || d < best.d)) best = { target: { ...target, edge }, d };
       }
-      if (d <= EDGE_PX && (!best || d < best.d)) best = { target, d };
     };
     for (const key of keys) {
       const polys = this.layer.focusPolygons(key) ?? [];
@@ -1987,7 +2105,7 @@ export class ShapeTool {
   private updateFilletHoverHighlight() {
     const target = this.filletEdgeHover;
     if (target) {
-      this.layer.setShapeHighlight?.(target.outline.map((p) => this.arcPoint(target.edge.key, p)), target.kind === 'circle');
+      this.layer.setShapeHighlight?.(target.outline.map((p) => this.arcPoint(target.edge, p)), target.kind === 'circle');
     } else if (this.arc) {
       this.updateRoundHighlight();
     } else if (this.fillet?.applied && !this.fillet.draft) {
@@ -2025,7 +2143,7 @@ export class ShapeTool {
 
   private sameFocusVertex(a?: ShapeTarget, b?: ShapeTarget): boolean {
     if (!a && !b) return true;
-    return !!a && !!b && a.key === b.key && a.poly === b.poly && a.ring === b.ring && a.i === b.i;
+    return !!a && !!b && a.key === b.key && a.poly === b.poly && a.ring === b.ring && a.i === b.i && a.arcTop === b.arcTop;
   }
 
   /** Наведение в режиме филе: вершина угла — филе, ребро — дуга/филе (или новая дуга на прямой). */
@@ -2161,11 +2279,11 @@ export class ShapeTool {
     if (max === undefined || initial === undefined) return tr('Недостаточно места на сторонах для скругления.');
     const tagged = !!this.vertexTagged?.(v);
     const f: FilletEdit = {
-      edge: { key: v.key, poly: v.poly, ring: v.ring, i: 0, chain: [] },
+      edge: { key: v.key, poly: v.poly, ring: v.ring, i: 0, chain: [], arcTop: v.arcTop },
       corner, prevSide, nextSide,
       prevChain: before.chain, nextChain: after.chain, middle: [corner],
       prevStart: before.start, nextStart: after.start, prevAnchor: 0, nextAnchor: 0,
-      radius: initial, min: initial, max, tagged, points: [], applied: false, draft: false,
+      radius: initial, min: Math.min(MIN_FILLET_RADIUS, initial), max, tagged, points: [], applied: false, draft: false,
     };
     if (!this.updateFilletPoints(f)) return tr('Недостаточно места на сторонах для скругления.');
     return f;
@@ -2213,7 +2331,6 @@ export class ShapeTool {
     const nextSide: FilletSide = { kind: 'line', corner, dir: unitPt([next[0] - corner[0], next[1] - corner[1]]) };
     const prevRoom = Math.hypot(prev[0] - corner[0], prev[1] - corner[1]);
     const nextRoom = Math.hypot(next[0] - corner[0], next[1] - corner[1]);
-    const geomDefault = filletDefaultRadiusFor(prevSide, nextSide, prevRoom, nextRoom);
     const geomMax = filletMaxRadiusFor(prevSide, nextSide, prevRoom, nextRoom);
     let tagged = false;
     for (let k = 1; k < edge.chain.length - 1; k++) {
@@ -2229,7 +2346,7 @@ export class ShapeTool {
       prevChain: [prev], nextChain: [next], middle: [...edge.chain],
       prevStart: prevIdx, nextStart: nextIdx, prevAnchor: 0, nextAnchor: 0,
       radius: fit.radius,
-      min: Math.min(fit.radius, geomDefault ?? fit.radius),
+      min: Math.min(fit.radius, MIN_FILLET_RADIUS),
       max: Math.max(fit.radius, geomMax ?? fit.radius),
       count,
       tagged,
@@ -2305,12 +2422,17 @@ export class ShapeTool {
     const corner = f.corner;
     const ray = this.layer.focusRay(point);
     if (!ray) return;
-    const z = this.arcPoint(f.edge.key, corner).z;
+    const z = this.arcPoint(f.edge, corner).z;
     const hit = ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), new THREE.Vector3());
     if (!hit) return;
+    return this.filletRadiusAt(f, hit);
+  }
+
+  private filletRadiusAt(f: FilletEdit, hit: THREE.Vector3): number {
+    const corner = f.corner;
     const bx = f.prevSide.dir[0] + f.nextSide.dir[0], by = f.prevSide.dir[1] + f.nextSide.dir[1];
     const bl = Math.hypot(bx, by);
-    if (bl < 1e-9) return;
+    if (bl < 1e-9) return NaN;
     // Проекция курсора на биссектрису — это расстояние до центра; переводим его в радиус (центр остаётся под курсором).
     const cross = f.prevSide.dir[0] * f.nextSide.dir[1] - f.prevSide.dir[1] * f.nextSide.dir[0];
     const sinHalf = Math.abs(cross) / bl;
@@ -2323,7 +2445,10 @@ export class ShapeTool {
     if (!f || (f.applied && !f.adjusting) || this.options.bar.contains(document.activeElement)) return;
     const along = this.filletRadiusAlong(f, point);
     if (along === undefined) return;
-    const radius = Math.min(f.max, Math.max(f.min, along + (f.grab ?? 0)));
+    const raw = Math.min(f.max, Math.max(f.min, along + (f.grab ?? 0)));
+    const radius = this.roundSnap(point, f.edge, [...f.middle, ...f.points.slice(1, -1), f.corner], raw,
+      p => this.filletRadiusAt(f, p),
+      value => filletBetween(f.prevSide, f.nextSide, value)?.center, f.min, f.max, true) ?? raw;
     if (Math.abs(radius - f.radius) < 1e-9) return;
     f.radius = radius;
     if (f.applied) f.draft = true;
@@ -2343,7 +2468,10 @@ export class ShapeTool {
     const f = this.fillet;
     if (!f || (f.applied && !f.draft)) return;
     if (!this.updateFilletPoints(f)) {
-      this.say(tr('Недостаточно места на сторонах для скругления.'), true);
+      f.problem = tr('Недостаточно места на сторонах для скругления.');
+      this.showFilletMarkers(f.points);
+      this.updateFilletHighlight(f);
+      this.say(f.problem, true);
       return;
     }
     const options: FilletOptions = f.tagIndex === undefined ? {} : { tagIndex: f.tagIndex };
@@ -2363,17 +2491,18 @@ export class ShapeTool {
   private showFilletMarkers(points: Pt[]) {
     const f = this.fillet;
     if (!f || !points.length) return;
-    const vectors = points.map((p) => this.arcPoint(f.edge.key, p));
+    const vectors = points.map((p) => this.arcPoint(f.edge, p));
     this.layer.setDrawPreview(vectors, false, true);
-    this.layer.setHandles([vectors[0], vectors[vectors.length - 1]], undefined, undefined, undefined, vectors.slice(1, -1));
+    this.layer.setHandles([vectors[0], vectors[vectors.length - 1]], undefined, undefined, undefined, vectors.slice(1, -1), undefined, !!f.problem);
   }
 
   /** Контур дуги — той же фиолетовой линией, что и в инструменте «Дуга». */
   private updateFilletHighlight(f: FilletEdit | undefined) {
+    this.syncRoundValidity();
     if (!f) { this.layer.setShapeHighlight?.(undefined); return; }
     const points = f.points.slice(1, -1);
     if (points.length < 2) { this.layer.setShapeHighlight?.(undefined); return; }
-    this.layer.setShapeHighlight?.(points.map((p) => this.arcPoint(f.edge.key, p)), false);
+    this.layer.setShapeHighlight?.(points.map((p) => this.arcPoint(f.edge, p)), false, !!f.problem);
   }
 
   private clearFilletMarkers() {
@@ -2486,7 +2615,10 @@ export class ShapeTool {
     if (this.filletRadiusInput) this.filletRadiusInput.value = showLength(f.radius);
     if (this.filletCount) this.filletCount.value = f.count === undefined ? '' : String(f.count);
     if (!this.updateFilletPoints(f)) {
-      this.say(tr('Недостаточно места на сторонах для скругления.'), true);
+      f.problem = tr('Недостаточно места на сторонах для скругления.');
+      this.showFilletMarkers(f.points);
+      this.updateFilletHighlight(f);
+      this.say(f.problem, true);
       return;
     }
     const options: FilletOptions = f.tagIndex === undefined ? {} : { tagIndex: f.tagIndex };
@@ -2501,7 +2633,7 @@ export class ShapeTool {
       cancelAnimationFrame(this.filletFrameRequest);
       this.filletFrameRequest = undefined;
     }
-    f.edge = edge;
+    f.edge = { ...edge, arcTop: f.edge.arcTop };
     f.points = edge.chain;
     // Зафиксировать текущие якоря и дугу скругления для следующей правки радиуса/числа вершин.
     const ring = this.arcRing(f.edge);
@@ -2513,6 +2645,7 @@ export class ShapeTool {
       f.nextStart = (f.edge.i + f.points.length - 1) % n;
     }
     f.applied = true;
+    this.snap = undefined;
     f.draft = false;
     f.adjusting = false;
     f.grab = undefined;
@@ -2535,6 +2668,7 @@ export class ShapeTool {
   }
 
   private clearFilletState() {
+    this.snap = undefined;
     const f = this.fillet;
     if (this.filletFrameRequest !== undefined) {
       cancelAnimationFrame(this.filletFrameRequest);

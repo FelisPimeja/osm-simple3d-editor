@@ -75,7 +75,7 @@ export function filletMaxRadius(prev: Point, corner: Point, next: Point): number
   return radius > 1e-9 ? radius : undefined;
 }
 
-/** Стартовый (и минимальный) радиус: 1 м, но не больше половины меньшей стороны и максимума. */
+/** Стартовый радиус: 1 м, но не больше половины меньшей стороны и максимума. */
 export function filletDefaultRadius(prev: Point, corner: Point, next: Point): number | undefined {
   const f = filletFrame(prev, corner, next);
   const max = filletMaxRadius(prev, corner, next);

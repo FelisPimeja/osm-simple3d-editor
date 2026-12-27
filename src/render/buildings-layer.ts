@@ -1,4 +1,7 @@
 import { indoorRoadLift, indoorRoadLiftShader, tramRailLift, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
+import { detectRingArcs, fitArcCircle } from '../edit/shape-arc';
+import { detectCircle } from '../edit/shape-circle';
+import { filletCornerFromArc } from '../edit/shape-fillet';
 import { wallHighlightOffsets } from './wall-highlight';
 import { cutIndoorWindows, windowOnWall, windowReveals, windowRevealEdges, windowRearEdges, type IndoorWindow, type LocalWindow } from './indoor-windows';
 import { roofOnlyPart } from '../osm/inherit';
@@ -5907,7 +5910,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (!best) return;
     const { s, px, along } = best;
     const merc = new MercatorCoordinate(g.origin.x + s.p.x * g.metersToMerc, g.origin.y - s.p.y * g.metersToMerc, 0);
-    return { kind: s.kind, key: s.key, local: s.p.clone(), lngLat: merc.toLngLat(), altitude: s.p.z, point: px, along, label: s.label, dist: s.dist };
+    return { kind: s.kind, key: s.key, local: s.p.clone(), lngLat: merc.toLngLat(), altitude: s.p.z, point: px, along, label: s.label, dist: s.dist, filletRadius: s.filletRadius };
   }
 
   /** Задержка курсора над вершиной с горизонтальными рёбрами взводит её якорем откладывания. */
@@ -6408,7 +6411,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const g = this.groups.get(FOCUS_GROUP);
     if (!g) return [];
     this.snaps ??= collectSnaps(g, this.floorMarks, this.level?.floor);
-    return this.snaps.points.filter((s) => s.key === key).map((s) => ({ kind: s.kind, key: s.key, p: s.p.clone(), label: s.label }));
+    return this.snaps.points.filter((s) => s.key === key).map((s) => ({ kind: s.kind, key: s.key, p: s.p.clone(), label: s.label, filletRadius: s.filletRadius }));
   }
 
   /** Метры сцены режима → координаты. */
@@ -7098,7 +7101,7 @@ export class BuildingsLayer implements CustomLayerInterface {
    * Заслонённые геометрией (в том числе стенами самого объекта) — полые и бледные. undefined — убрать.
    */
   setHandles(points: THREE.Vector3[] | undefined, active?: number | number[], roof?: { points: THREE.Vector3[]; active?: number },
-    eave?: { points: THREE.Vector3[]; active?: number }, arc?: THREE.Vector3[], dim?: number[]) {
+    eave?: { points: THREE.Vector3[]; active?: number }, arc?: THREE.Vector3[], dim?: number[], invalid = false) {
     const g = this.groups.get(FOCUS_GROUP);
     if (this.handles) {
       this.handles.parent?.remove(this.handles);
@@ -7149,7 +7152,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         ...(eave?.active !== undefined ? [eave.points[eave.active]] : [])].filter(Boolean);
       if (hot.length) marks(hot, 9, 0xf97316, 1007);
       if (arc) {
-        layer(arc, 5, 0x7c3aed, 1007, 0.55);
+        layer(arc, 5, invalid ? 0xdc2626 : 0x7c3aed, 1007, 0.55);
         layer(arc, 2, 0xffffff, 1008, 0.75);
       }
       g.scene.add(root);
@@ -7158,7 +7161,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
-  setShapeHighlight(points?: THREE.Vector3[], closed = false) {
+  setShapeHighlight(points?: THREE.Vector3[], closed = false, invalid = false) {
     if (!this.shapeHighlight && !points?.length) return;
     if (this.shapeHighlight) {
       this.toolOverlay.remove(this.shapeHighlight);
@@ -7171,7 +7174,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       const dpr = canvas.width / Math.max(1, canvas.clientWidth);
       const geometry = new LineGeometry();
       geometry.setPositions((closed ? [...points, points[0]] : points).flatMap(({ x, y, z }) => [x, y, z]));
-      const material = new LineMaterial({ color: 0x7c3aed, linewidth: 3 * dpr, depthTest: false, depthWrite: false, transparent: true });
+      const material = new LineMaterial({ color: invalid ? 0xdc2626 : 0x7c3aed, linewidth: 3 * dpr, depthTest: false, depthWrite: false, transparent: true });
       material.resolution.set(canvas.width, canvas.height);
       const line = new Line2(geometry, material);
       line.renderOrder = 1004;
@@ -7186,7 +7189,7 @@ export class BuildingsLayer implements CustomLayerInterface {
    * Набросок контура; open — просто ломаная (без замыкания и заливки: стороны угла поворота). gain — участки, которые
    * добавятся (метры сцены, кольца: внешнее и дыры), — ярче заливки.
    */
-  setDrawPreview(points: THREE.Vector3[] | undefined, closed = false, open = false, gain: [number, number][][][] = [], wall = false, vertices = false) {
+  setDrawPreview(points: THREE.Vector3[] | undefined, closed = false, open = false, gain: [number, number][][][] = [], wall = false, vertices = false, invalid = false) {
     const g = this.groups.get(FOCUS_GROUP);
     if (this.drawPreview) {
       this.drawPreview.parent?.remove(this.drawPreview);
@@ -7223,7 +7226,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         const canvas = this.map.getCanvas();
         const dpr = canvas.width / Math.max(1, canvas.clientWidth);
         const marks = new THREE.Points(new THREE.BufferGeometry().setFromPoints(points),
-          new THREE.PointsMaterial({ ...overlay, color: 0x7c3aed, opacity: 0.6, size: 5 * dpr, sizeAttenuation: false }));
+          new THREE.PointsMaterial({ ...overlay, color: invalid ? 0xdc2626 : 0x7c3aed, opacity: 0.6, size: 5 * dpr, sizeAttenuation: false }));
         marks.renderOrder = 1004;
         root.add(marks);
       }
@@ -8941,7 +8944,11 @@ export class BuildingsLayer implements CustomLayerInterface {
       const selected = focusGroup && strokeOnly(g, it) && this.selected.has(it.feature.key);
       const itemLines: number[] = [];
       for (const p of it.feature.polygons) {
-        for (const ring of [p.outer, ...p.inners]) {
+        // Части определяют видимые дворы. После отдельной правки части исходный
+        // inner контура здания может отличаться: не рисуем его как «старое ребро»
+        // на земле. При выборе самого контура показываем всю исходную геометрию.
+        const rings = it.feature.hasParts && !this.selected.has(it.feature.key) ? [p.outer] : [p.outer, ...p.inners];
+        for (const ring of rings) {
           const pts = ring.map(g.toLocal);
           for (let i = 0; i < pts.length; i++) {
             const a = pts[i], b = pts[(i + 1) % pts.length];
@@ -10136,7 +10143,7 @@ export type SnapKind = 'level' | 'vertex' | 'midpoint' | 'center' | 'shape' | 'g
 /** Ключ привязки к узлу сетки основания: фильтр snapAt пропускает его, если инструменту нужна и сетка. */
 export const GRID_SNAP_KEY = '@grid';
 /** axis, dist — у оси откладывания: номер оси якоря и расстояние от него со знаком. */
-interface SnapPoint { kind: SnapKind; key: string; p: THREE.Vector3; label?: string; axis?: number; dist?: number; /** Второй объект пересечения: точка — только если проходят оба. */ also?: string }
+interface SnapPoint { filletRadius?: number; kind: SnapKind; key: string; p: THREE.Vector3; label?: string; axis?: number; dist?: number; /** Второй объект пересечения: точка — только если проходят оба. */ also?: string }
 /**
  * Нарисованные вырезы под эскалаторы: внутренние кольца полов этажа, в которых лежит середина эскалатора.
  * Такие эскалаторы автовырез не получают (он — запасной), а кольцо прорезает плиту.
@@ -10166,11 +10173,12 @@ export interface SnapOpts {
   /** Направление линии от from (ось, зафиксированная Shift); без него — от from к курсору. */
   dir?: THREE.Vector3;
   skip?: (p: THREE.Vector3, key: string, kind: SnapKind) => boolean;
-  extra?: { kind: SnapKind; key: string; p: THREE.Vector3; label?: string }[];
+  extra?: { kind: SnapKind; key: string; p: THREE.Vector3; label?: string; filletRadius?: number }[];
   /** Свои рёбра инструмента (контур, который ведут): «на ребре», перпендикуляр, продолжения. */
   extraEdges?: { a: THREE.Vector3; b: THREE.Vector3; key: string }[];
 }
-export interface SnapHit { kind: SnapKind; key: string; local: THREE.Vector3; lngLat: LngLat; altitude: number; point: [number, number]; along?: THREE.Vector3; label?: string; /** У оси откладывания — расстояние от якоря со знаком. */ dist?: number }
+/** filletRadius — радиус распознанного филе у привязки к центру его окружности. */
+export interface SnapHit { filletRadius?: number; kind: SnapKind; key: string; local: THREE.Vector3; lngLat: LngLat; altitude: number; point: [number, number]; along?: THREE.Vector3; label?: string; /** У оси откладывания — расстояние от якоря со знаком. */ dist?: number }
 const SNAP_RADIUS_PX = 12;
 /** Длина стрелок осей в начале координат здания, м — одна клетка сетки. */
 const AXES_PX = 56;
@@ -10234,12 +10242,12 @@ function collectSnaps(g: MeshGroup, floors: number[] = [], planFloor?: number): 
     seen.add(id);
     edges.push({ key, a: new THREE.Vector3(ax, ay, az), b: new THREE.Vector3(bx, by, bz) });
   };
-  const add = (kind: SnapKind, key: string, x: number, y: number, z: number, label?: string) => {
+  const add = (kind: SnapKind, key: string, x: number, y: number, z: number, label?: string, filletRadius?: number) => {
     // Повтор точки у того же объекта — одна; общие вершины соседних частей — у каждой своя (см. addEdge)
     const id = `${kind}:${key}:${x.toFixed(2)}:${y.toFixed(2)}:${z.toFixed(2)}`;
     if (seen.has(id)) return;
     seen.add(id);
-    out.push({ kind, key, p: new THREE.Vector3(x, y, z), label });
+    out.push({ kind, key, p: new THREE.Vector3(x, y, z), label, filletRadius });
   };
   for (const it of g.items) {
     if (it.box.isEmpty() || g.hidden.has(it.feature.key)) continue;
@@ -10258,6 +10266,17 @@ function collectSnaps(g: MeshGroup, floors: number[] = [], planFloor?: number): 
     for (const p of it.feature.polygons) {
       for (const ring of [p.outer, ...p.inners]) {
         const pts = ring.map(g.toLocal);
+        // Тот же разбор, что в Arc/Fillet: центры окружностей распознанных
+        // дуг и скруглений доступны всем инструментам на обеих крышках.
+        const circle = detectCircle(pts);
+        const centers = circle ? [{ center: circle.center, filletRadius: undefined }] : detectRingArcs(pts).flatMap(({ start, chain, sagitta, fillet }) => {
+          const fit = fitArcCircle(chain);
+          if (!fit) return [];
+          const recognized = fillet && filletCornerFromArc(pts[(start - 1 + pts.length) % pts.length], chain,
+            pts[(start + chain.length) % pts.length], sagitta);
+          return [{ center: fit.center, filletRadius: recognized ? fit.radius : undefined }];
+        });
+        for (const { center: [x, y], filletRadius } of centers) for (const z of levels) add('center', key, x, y, z, undefined, filletRadius);
         for (let i = 0; i < pts.length; i++) {
           const [ax, ay] = pts[i], [bx, by] = pts[(i + 1) % pts.length];
           for (const z of levels) {

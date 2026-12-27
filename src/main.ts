@@ -4823,7 +4823,8 @@ let currentSnap: SnapHit | undefined;
 
 function updateSnap(point: [number, number] | undefined) {
   // Пока «Форма» тянет вершину, откладывание выключено: цифры — сдвигу вершины, а не оси якоря
-  const tracking = !!focus && toolActive() && shapeTool.state !== 'drag' && !shapeTool.editingArc && !shapeTool.editingFillet;
+  const tracking = !!focus && toolActive() && shapeTool.state !== 'drag'
+    && ((!shapeTool.editingArc && !shapeTool.editingFillet) || shapeTool.adjustingRound);
   if (!tracking && (overpassLayer.tracking || trackTyped)) { overpassLayer.clearTracking(); trackTyped = ''; trackAxis = undefined; }
   overpassLayer.trackingEnabled = tracking;
   overpassLayer.trackVertical = splitTool.state === 'pick';
@@ -4931,7 +4932,7 @@ function updateSnapMarker(point: [number, number] | undefined) {
     // Рассечение: подсвечиваем вершины и середины рёбер объектов (концы разреза)
     currentSnap = pushTool.active ? (pushTool.state === 'push' ? pushTool.snap : undefined)
       // «Форма» до захвата: общие привязки — задержка на вершине взводит откладывание от неё
-      : shapeTool.active ? (point && !shapeTool.editingArc && !shapeTool.editingFillet ? shapeTool.snap ?? (shapeTool.state === 'pick' ? overpassLayer.snapAt(point) : undefined) : undefined)
+      : shapeTool.active ? (point ? shapeTool.snap ?? (!shapeTool.editingArc && !shapeTool.editingFillet && shapeTool.state === 'pick' ? overpassLayer.snapAt(point) : undefined) : undefined)
       : drawTool.active ? (point ? drawTool.snap : undefined)
       : measureTool.active ? (point ? measureTool.snap : undefined)
       : rotateTool.active ? (point ? rotateTool.snap : undefined)
@@ -4940,7 +4941,6 @@ function updateSnapMarker(point: [number, number] | undefined) {
       : splitTool.state === 'cut' ? (point ? splitTool.snap : undefined)
       : splitTool.active ? (point ? splitTool.hover(point) ?? overpassLayer.snapAt(point) : undefined)
       : point ? overpassLayer.snapAt(point) : undefined;
-    if (currentSnap?.kind === 'center') currentSnap = undefined;
     // «Вход» / «Точка»: значок привязки места (в режиме здания и на карте одинаково), без привязки — «на ребре»
     const cursor = pointPick && !entranceGroup && !windowGroup ? (point ? pointCursor(point) : undefined) : currentSnap;
     snapEl.hidden = !cursor;
@@ -5152,7 +5152,7 @@ function startScale() {
   scaleTool.start(keys, underlaySelection);
 }
 
-// «Выровнять углы» (A): все углы выделенных частей — 90°, одним шагом истории
+// «Выровнять углы» (Shift+A): все углы выделенных частей — 90°, одним шагом истории
 const squareBtn = focusToolbar.querySelector<HTMLButtonElement>('[data-tool="square"]')!;
 squareBtn.addEventListener('click', () => squareSelected());
 
@@ -6000,6 +6000,7 @@ shapeTool.widthHandles = (key) => {
   return { a: mid.clone().addScaledVector(dir, -width / 2), b: mid.clone().addScaledVector(dir, width / 2), dir, width, own };
 };
 shapeTool.onTracked = () => { overpassLayer.clearTracking(); trackTyped = ''; trackAxis = undefined; updateSnap(lastPointer); };
+shapeTool.onRoundPointer = (point) => { lastPointer = point; updateSnap(point); };
 shapeTool.isOpen = key => { const f = buildingIndoorFor(key), ids = f?.polygons[0]?.outerIds; return !!f?.line && (!ids || ids[0] !== ids[ids.length-1]); };
 overpassLayer.indoorEditPolygons = key => {
   const f = buildingIndoorFor(key);
@@ -12101,7 +12102,7 @@ document.addEventListener('keydown', (e) => {
     : e.code === 'KeyO' && !e.shiftKey ? 'offset'
     : e.code === 'KeyQ' && !e.shiftKey ? 'rotate'
     : e.code === 'KeyE' && !e.shiftKey ? 'scale'
-    : e.code === 'KeyA' && !e.shiftKey ? 'square'
+    : e.code === 'KeyA' ? (e.shiftKey ? 'square' : 'fillet')
     : e.code === 'KeyJ' && !e.shiftKey ? 'merge'
     : e.code === 'KeyX' && !e.shiftKey ? 'point'
     : e.code === 'KeyF' && !e.shiftKey ? 'wall'
@@ -12119,6 +12120,7 @@ document.addEventListener('keydown', (e) => {
   if (action === 'move') moveSelected(); else if (action === 'push') startPush(); else if (action === 'shape') startShape(); else if (action === 'split') startSplit();
   else if (action === 'rotate') startRotate(); else if (action === 'scale') startScale(); else if (action === 'square') squareSelected(); else if (action === 'merge') mergeSelected(); else if (action === 'point') { if (pointPick) stopPoint(); else if(openingPreset!=='point')startAddOpening(openingPreset);else startPoint(); }
   else if (action === 'wall') startWall(); else if (action === 'measure') startMeasure(); else if (action === 'paint') startPaint(); else if (action === 'offset') startOffset();
+  else if (action === 'fillet') startFillet();
   else if (action === 'rect' || action === 'polygon' || action === 'circle' || action === 'ngon') startDraw(action);
   else if (action === 'context') toggleContext(); else focusAction(action);
 }, { capture: true });

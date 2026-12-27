@@ -88,6 +88,10 @@ const run = async () => {
   check(labels().length === 2, 'поля радиуса и числа вершин не показаны');
   check(countInput().value === '' && countInput().placeholder === '3', 'авто-число вершин не 3');
   check(Number(radiusInput().value) === 1, 'стартовый радиус не 1 м');
+  const radiusHandle = container.querySelector('.shape-fillet-center-handle');
+  check(radiusHandle && !radiusHandle.hidden, 'у нового филе нет ручки радиуса');
+  check(Number.parseFloat(radiusHandle.style.left) === 150 && Number.parseFloat(radiusHandle.style.top) === 150,
+    'ручка нового филе не в центре скругления');
   const first = lastPreview();
   check(first.edge.chain.length === 3
     && first.edge.chain[0][0] === 0 && first.edge.chain[0][1] === 4
@@ -110,14 +114,23 @@ const run = async () => {
   // Курсор: проекция на биссектрису (центр — под курсором), упоры в минимум и максимум.
   shapeTool.move([175, 125]);
   await waitFor(() => Math.abs(Number(radiusInput().value) - 1.5) < 0.011, 'курсор не задал радиус');
+  check(Number.parseFloat(radiusHandle.style.left) === 175 && Number.parseFloat(radiusHandle.style.top) === 125,
+    'ручка нового филе не следует за радиусом');
+  const rect = container.getBoundingClientRect();
+  radiusHandle.dispatchEvent(new PointerEvent('pointermove', {
+    bubbles: true, clientX: rect.left + 176, clientY: rect.top + 124, buttons: 0,
+  }));
+  check(Math.abs(shapeTool.fillet.radius - 1.52) < 1e-9, 'движение над ручкой нового филе потеряно');
   shapeTool.move([700, -200]);
   await waitFor(() => Math.abs(Number(radiusInput().value) - 3.97) < 0.011, 'радиус не остановился на максимуме');
   shapeTool.move([110, 190]);
-  await waitFor(() => Number(radiusInput().value) === 1, 'радиус опустился ниже минимума');
+  await waitFor(() => Math.abs(Number(radiusInput().value) - 0.2) < 0.011, 'радиус не уменьшился ниже 1 м');
+  shapeTool.move([150, 150]);
+  await waitFor(() => Number(radiusInput().value) === 1, 'радиус не вернулся к 1 м');
 
-  // Enter применяет; панель остаётся открытой для ручной правки числа вершин.
-  shapeTool.key(new KeyboardEvent('keydown', { key: 'Enter' }));
-  check(commits.length === 1, 'Enter не применил филе');
+  // Клик по ручке применяет новое филе, как клик по карте; панель остаётся открытой.
+  radiusHandle.click();
+  check(commits.length === 1, 'клик по ручке не применил новое филе');
   check(commits[0].points.length === 7 && commits[0].options.tagIndex === undefined, 'применены не те точки');
   check(shapeTool.filleting && shapeTool.editingFillet, 'после применения потерялось состояние филе');
   check(visibleLabels().length === 2, 'поля скрылись после применения');

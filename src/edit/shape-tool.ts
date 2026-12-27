@@ -5,13 +5,16 @@ import { linkedNote, glueClick, glueSwitch, isGlueKey, loadGlue, saveGlue } from
 import { tr, trn } from '../i18n';
 import { MIN_ROOF_HEIGHT } from './push-height';
 import { LEVEL_HEIGHT } from '../osm/heights';
-import { arcAngle, arcFrame, arcPolyline, arcSagittaFromAngle, arcVertexCount, detectRingArcs, fitArcCircle, MAX_ARC_VERTICES } from './shape-arc';
+import { arcAngle, arcFrame, detectArc, arcPolyline, arcSagittaFromAngle, arcVertexCount, detectRingArcs, fitArcCircle, MAX_ARC_VERTICES } from './shape-arc';
 import { circleRing, detectCircle, MIN_CIRCLE_VERTICES, MAX_CIRCLE_VERTICES, type CircleProfile } from './shape-circle';
 import { FILLET_STRAIGHT_TOLERANCE, filletAutoCountFor, filletBetween, filletCornerFromArc, filletCountForTags, filletDefaultRadiusFor, filletMaxRadiusFor, filletTagIndex, type FilletOptions, type FilletSide } from './shape-fillet';
 import { ToolOptions } from './tool-options';
 
 type Pt = [number, number];
 export type ShapeArc = ShapeVert & { chain: Pt[]; circle?: CircleProfile };
+
+type ContourJob = { edge: ShapeArc; points: Pt[]; fillet?: FilletOptions };
+type ContourPatch = { radius?: number; count?: number; angle?: number };
 
 type ArcEdit = {
   problem?: string;
@@ -226,6 +229,17 @@ export class ShapeTool {
   /** Удалить окружность (внутреннее кольцо — дыру, внешнее — весь контур). */
   removeCircle?: (edge: ShapeArc) => boolean;
 
+  previewContours?: (jobs?: ContourJob[]) => string | undefined;
+  commitContours?: (jobs: ContourJob[]) => boolean;
+  private contourSelection: FilletEdgeHover[] = [];
+  private contourPatch: ContourPatch = {};
+  private contourJobs: ContourJob[] = [];
+  private contourProblem?: string;
+  private contourPanel?: HTMLSpanElement;
+  private contourFields: Partial<Record<keyof ContourPatch, HTMLInputElement>> = {};
+  private contourApply?: HTMLButtonElement;
+  private contourCommitting = false;
+
   constructor(
     private readonly layer: BuildingsLayer,
     private readonly container: HTMLElement,
@@ -277,6 +291,7 @@ export class ShapeTool {
   get editingArc() { return !!this.arc; }
   get filleting() { return this.filletMode; }
   get editingFillet() { return !!this.fillet; }
+  get editingContours() { return this.contourSelection.length > 0; }
   get adjustingRound() {
     return !!(this.arc && !this.arc.locked || this.fillet && (!this.fillet.applied || this.fillet.adjusting));
   }
@@ -307,6 +322,7 @@ export class ShapeTool {
   }
 
   start() {
+    this.clearContourSelection();
     this.glue = loadGlue();
     this.clearArc();
     this.clearFilletState();
@@ -319,6 +335,7 @@ export class ShapeTool {
 
   /** Режим филе и дуг: вершина — филе, ребро — дуга/филе или новая дуга на прямой. */
   startFillet() {
+    this.clearContourSelection();
     this.glue = loadGlue();
     this.clearArc();
     this.cancelDrag();
@@ -334,6 +351,7 @@ export class ShapeTool {
   }
 
   stop() {
+    this.clearContourSelection();
     this.clearArc();
     this.clearFilletState();
     this.filletMode = false;
@@ -363,6 +381,10 @@ export class ShapeTool {
 
   /** Выделение или геометрия поменялись снаружи — перерисовать маркеры и подсказку. */
   refresh() {
+    if (this.contourSelection.length) {
+      if (this.contourCommitting) return;
+      this.clearContourSelection();
+    }
     if (this.arc) {
       if (!this.selected().includes(this.arc.edge.key) || !this.arcEnabled?.(this.arc.edge.key)) this.clearArc();
       else {
@@ -398,14 +420,14 @@ export class ShapeTool {
     this.updateVcb();
     if (this.filletMode) {
       this.say(keys.size
-        ? tr('Arc/Fillet: вершина — филе, ребро — дуга или филе, окружность — радиус. Esc — выйти.')
-        : tr('Arc/Fillet: наведите на вершину, ребро, дугу, филе или окружность любой части; клик выберет её. Esc — выйти.'));
+        ? tr('Контур: вершина — филе, ребро — дуга или филе, окружность — радиус. Esc — выйти.')
+        : tr('Контур: наведите на вершину, ребро, дугу, филе или окружность любой части; клик выберет её. Esc — выйти.'));
       return;
     }
     const keysSelected = this.selected();
     this.say(keysSelected.length
-      ? tr('Форма: кликните по вершине выделенной части (на любой высоте ребра стены), по стороне — новая вершина, по ручке крыши — её высота. Клик по другому объекту — выбрать его. Esc — выйти.')
-      : tr('Форма: выберите часть здания кликом, затем кликните по её вершине. Esc — выйти.'));
+      ? tr('Вершины: кликните по вершине выделенной части (на любой высоте ребра стены), по стороне — новая вершина, по ручке крыши — её высота. Клик по другому объекту — выбрать его. Esc — выйти.')
+      : tr('Вершины: выберите часть здания кликом, затем кликните по её вершине. Esc — выйти.'));
   }
 
   /** Рамку можно тянуть: инструмент ждёт захвата, часть выделена. */
@@ -457,6 +479,12 @@ export class ShapeTool {
 
   /** true — клик ушёл в инструмент; false — не по вершине (main выбирает объект под курсором). */
   click(point: [number, number], shift = false): boolean {
+    if (this.filletMode && shift && !this.adjustingRound && !this.arcDraft && !this.fillet?.draft) {
+      const target = this.filletEdgeAt(point)?.target;
+      if (target && (target.kind === 'arc' || target.kind === 'fillet')) this.toggleContour(target);
+      return true;
+    }
+    if (this.contourSelection.length) this.clearContourSelection();
     if (this.arc) {
       if (this.arc.edge.circle && this.arcDraft && this.arc.locked) return true;
       if (this.filletMode && this.arcFinished()) {
@@ -635,6 +663,11 @@ export class ShapeTool {
 
   move(point: [number, number]) {
     this.lastPoint = point;
+    if (this.contourSelection.length) {
+      this.filletEdgeHover = this.filletEdgeAt(point)?.target;
+      this.updateFilletHoverHighlight();
+      return;
+    }
     if (this.arc) {
       if (this.filletMode && this.arcFinished()) this.updateFilletHover(point);
       else this.moveArc(point);
@@ -697,6 +730,13 @@ export class ShapeTool {
   /** true — клавиша обработана инструментом. */
   key(e: KeyboardEvent): boolean {
     if (!this.active) return false;
+    if (this.contourSelection.length) {
+      if (e.type === 'keyup') return false;
+      if (e.key === 'Escape') { this.clearContourSelection(); this.refresh(); return true; }
+      if (e.key === 'Enter') { this.applyContourSelection(); return true; }
+      if (isGlueKey(e)) { this.setGlue(!this.glue); this.previewContourSelection(); return true; }
+      return false;
+    }
     if (this.arc) {
       if (e.key === 'Shift') { this.setArcSemicircle(e.type !== 'keyup'); return true; }
       if (e.type === 'keyup') return false;
@@ -814,6 +854,7 @@ export class ShapeTool {
   /** Перерисовать маркеры (камера повернулась — заслонённость поменялась). */
   redraw() {
     if (!this.active) return;
+    if (this.contourSelection.length) { this.drawContourSelection(); return; }
     if (this.filletMode && !this.arc) {
       const f = this.fillet;
       if (f) {
@@ -1992,7 +2033,7 @@ export class ShapeTool {
   private filletTargetKeys(): string[] {
     const enabled = (key: string) => !!this.arcEnabled?.(key);
     const selected = this.selected().filter(enabled);
-    const idle = !!((this.fillet?.applied && !this.fillet.draft && !this.fillet.adjusting)
+    const idle = this.contourSelection.length > 0 || !!((this.fillet?.applied && !this.fillet.draft && !this.fillet.adjusting)
       || this.arcFinished());
     if (selected.length && !idle) return selected;
     const all = (this.focusMembers?.() ?? []).filter(enabled);
@@ -2312,19 +2353,213 @@ export class ShapeTool {
   }
 
   /** Выделить найденное филе: восстановить исходный угол и загрузить радиус с числом вершин. */
-  private beginExistingFillet(target: FilletEdgeHover): boolean {
-    if (target.kind !== 'fillet') return false;
+  private sameContour(a: FilletEdgeHover, b: FilletEdgeHover) {
+    return a.edge.key === b.edge.key && a.edge.poly === b.edge.poly && a.edge.ring === b.edge.ring && a.edge.i === b.edge.i;
+  }
+
+  private clearContourSelection() {
+    if (this.contourSelection.length) this.previewContours?.();
+    this.contourSelection = [];
+    this.contourPatch = {};
+    this.contourJobs = [];
+    this.contourProblem = undefined;
+    if (this.contourPanel) this.contourPanel.hidden = true;
+    this.layer.setContourHighlights?.([]);
+    this.options.sync();
+  }
+
+  private toggleContour(target: FilletEdgeHover) {
+    // Include the single curve already open when starting a Shift selection.
+    if (!this.contourSelection.length) {
+      if (this.arc && !this.arc.edge.circle) this.contourSelection.push({
+        kind: 'arc', edge: this.arc.edge, sagitta: this.arc.sagitta, outline: this.arc.edge.chain,
+      });
+      else if (this.fillet?.applied) {
+        const f = this.fillet, ring = this.arcRing(f.edge);
+        const chain = f.points.slice(1, -1), sagitta = detectArc(chain);
+        if (ring && sagitta !== undefined) this.contourSelection.push({ kind: 'fillet',
+          edge: { ...f.edge, i: (f.edge.i + 1) % ring.length, chain }, sagitta, outline: chain });
+      }
+      this.clearArc();
+      this.clearFilletState();
+    }
+    this.previewContours?.(); // Restore the original geometry before computing new previews.
+    const index = this.contourSelection.findIndex(other => this.sameContour(other, target));
+    if (index >= 0) this.contourSelection.splice(index, 1);
+    else this.contourSelection.push(target);
+    this.contourPatch = {};
+    this.contourJobs = [];
+    this.contourProblem = undefined;
+    this.filletEdgeHover = undefined;
+    if (!this.contourSelection.length) { this.clearContourSelection(); this.refresh(); return; }
+    this.showContourPanel();
+    this.updateVcb();
+    this.drawContourSelection();
+    this.say(tr('Контур: Shift+клик — добавить или убрать участок. Задайте общие параметры и нажмите «Применить». Esc — снять выбор.'));
+  }
+
+  private contourValue(target: FilletEdgeHover, field: keyof ContourPatch): number | undefined {
+    if (field === 'count') return target.edge.chain.length - 2;
+    if (field === 'radius') return fitArcCircle(target.edge.chain)?.radius;
+    if (target.kind !== 'arc') return;
+    return arcAngle(target.sagitta, arcFrame(target.edge.chain[0], target.edge.chain.at(-1)!).length) * 180 / Math.PI;
+  }
+
+  private showContourPanel() {
+    if (!this.contourPanel) {
+      this.contourPanel = this.options.add(document.createElement('span'));
+      this.contourPanel.classList.add('contour-fields');
+      for (const [field, title] of [
+        ['radius', `${tr('Радиус')}, ${unitLabel()}`],
+        ['angle', `${tr('Угол')}, °`],
+        ['count', tr('Промежуточные вершины')],
+      ] as const) {
+        const label = document.createElement('label');
+        label.classList.add('tool-field');
+        label.textContent = title;
+        const input = this.contourFields[field] = document.createElement('input');
+        input.type = 'number';
+        input.step = field === 'count' ? '1' : 'any';
+        input.min = field === 'count' ? '1' : '0';
+        if (field === 'count') input.max = String(MAX_ARC_VERTICES);
+        if (field === 'angle') input.max = '359.99';
+        input.addEventListener('input', () => {
+          const value = input.valueAsNumber;
+          if (field === 'radius') delete this.contourPatch.angle;
+          if (field === 'angle') delete this.contourPatch.radius;
+          this.contourPatch[field] = field === 'radius' ? fromInputUnit(value) : value;
+          this.previewContourSelection();
+        });
+        input.addEventListener('keydown', event => {
+          if (event.key === 'Enter') { event.preventDefault(); this.applyContourSelection(); }
+          if (event.key === 'Escape') { event.preventDefault(); this.clearContourSelection(); this.refresh(); }
+        });
+        label.append(input);
+        this.contourPanel.append(label);
+      }
+      this.contourApply = document.createElement('button');
+      this.contourApply.type = 'button';
+      this.contourApply.textContent = tr('Применить');
+      this.contourApply.addEventListener('click', () => this.applyContourSelection());
+      this.contourPanel.append(this.contourApply);
+    }
+    this.contourPanel.hidden = false;
+    for (const field of ['radius', 'angle', 'count'] as const) {
+      const input = this.contourFields[field]!;
+      input.parentElement!.hidden = field === 'angle' && this.contourSelection.some(target => target.kind !== 'arc');
+      const values = this.contourSelection.map(target => this.contourValue(target, field));
+      const first = values[0];
+      const common = first !== undefined && values.every(value => value !== undefined && Math.abs(value - first) < 1e-6);
+      input.value = common ? (field === 'radius' ? showLength(first) : String(Number(first.toFixed(4)))) : '';
+      input.placeholder = common ? '' : tr('Разные');
+    }
+    this.contourApply!.disabled = true;
+    this.options.sync();
+  }
+
+  private buildContourJobs(): ContourJob[] | string {
+    const patch = this.contourPatch;
+    if (patch.count !== undefined && (!Number.isInteger(patch.count) || patch.count < 1 || patch.count > MAX_ARC_VERTICES)
+      || patch.radius !== undefined && (!Number.isFinite(patch.radius) || patch.radius <= 0)
+      || patch.angle !== undefined && (!Number.isFinite(patch.angle) || patch.angle <= 0 || patch.angle >= 360))
+      return tr('Задайте допустимые значения параметров.');
+    const jobs: ContourJob[] = [];
+    for (const target of this.contourSelection) {
+      if (target.kind === 'fillet') {
+        const f = this.existingFilletCandidate(target);
+        if (!f) return tr('Контур изменился. Выберите ребро заново.');
+        f.radius = patch.radius ?? f.radius;
+        f.count = patch.count ?? f.count;
+        if (f.radius > f.max || !this.updateFilletPoints(f)) return tr('Недостаточно места на сторонах для скругления.');
+        jobs.push({ edge: f.edge, points: f.points, fillet: f.tagIndex === undefined ? {} : { tagIndex: f.tagIndex } });
+      } else {
+        const { edge } = target, frame = arcFrame(edge.chain[0], edge.chain.at(-1)!);
+        let sagitta = target.sagitta;
+        if (patch.angle !== undefined) sagitta = arcSagittaFromAngle(patch.angle * Math.PI / 180, frame.length, sagitta < 0 ? -1 : 1)!;
+        if (patch.radius !== undefined) {
+          const radius = patch.radius, half = frame.length / 2;
+          if (radius < half) return tr('Радиус дуги не может быть меньше половины хорды.');
+          const root = Math.sqrt(Math.max(0, radius * radius - half * half));
+          sagitta = (sagitta < 0 ? -1 : 1) * (Math.abs(sagitta) > half ? radius + root : half * half / (radius + root));
+        }
+        jobs.push({ edge, points: arcPolyline(edge.chain[0], edge.chain.at(-1)!, sagitta, patch.count ?? edge.chain.length - 2) });
+      }
+    }
+    return jobs;
+  }
+
+  private previewContourSelection() {
+    this.previewContours?.();
+    const jobs = this.buildContourJobs();
+    this.contourJobs = typeof jobs === 'string' ? [] : jobs;
+    this.contourProblem = typeof jobs === 'string' ? jobs : this.previewContours?.(jobs);
+    if (!this.contourProblem && this.contourJobs.length) {
+      for (const field of ['radius', 'angle', 'count'] as const) {
+        const input = this.contourFields[field]!;
+        if (document.activeElement === input) continue;
+        const values = this.contourSelection.map((target, i) => {
+          const job = this.contourJobs[i], chain = job.fillet ? job.points.slice(1, -1) : job.points;
+          return this.contourValue({ ...target, edge: { ...target.edge, chain }, sagitta: detectArc(chain) ?? target.sagitta }, field);
+        });
+        const first = values[0];
+        const common = first !== undefined && values.every(value => value !== undefined && Math.abs(value - first) < 1e-6);
+        input.value = common ? (field === 'radius' ? showLength(first) : String(Number(first.toFixed(4)))) : '';
+        input.placeholder = common ? '' : tr('Разные');
+      }
+    }
+    this.contourApply!.disabled = !!this.contourProblem || !Object.keys(this.contourPatch).length;
+    this.drawContourSelection();
+    if (this.contourProblem) this.say(this.contourProblem, true);
+    else this.say(tr('Контур: общие параметры готовы. «Применить» или Enter — сохранить весь выбор.'));
+  }
+
+  private drawContourSelection() {
+    this.layer.setContourHighlights?.(this.contourSelection.map((target, i) => {
+      const job = this.contourJobs[i];
+      const chain = job ? job.fillet ? job.points.slice(1, -1) : job.points : target.edge.chain;
+      return { points: chain.map(point => this.arcPoint(target.edge, point)), invalid: !!this.contourProblem };
+    }));
+  }
+
+  private applyContourSelection() {
+    if (!Object.keys(this.contourPatch).length) return;
+    this.previewContourSelection();
+    if (this.contourProblem || !this.contourJobs.length) return;
+    const jobs = this.contourJobs;
+    this.contourCommitting = true;
+    let committed: boolean | undefined;
+    try { committed = this.commitContours?.(jobs); }
+    finally { this.contourCommitting = false; }
+    if (!committed) return;
+    this.previewContours?.();
+    this.contourSelection = this.contourSelection.flatMap((target, i) => {
+      const job = jobs[i], chain = job.fillet ? job.points.slice(1, -1) : job.points;
+      const ring = this.arcRing(target.edge), sagitta = detectArc(chain);
+      const start = ring?.findIndex(point => Math.hypot(point[0] - chain[0][0], point[1] - chain[0][1]) < 0.001) ?? -1;
+      return start < 0 || sagitta === undefined ? [] : [{ ...target, edge: { ...target.edge, i: start, chain }, sagitta, outline: chain }];
+    });
+    this.contourJobs = [];
+    this.contourPatch = {};
+    this.contourProblem = undefined;
+    if (!this.contourSelection.length) { this.clearContourSelection(); this.refresh(); return; }
+    this.showContourPanel();
+    this.drawContourSelection();
+    this.updateVcb();
+  }
+
+  private existingFilletCandidate(target: FilletEdgeHover): FilletEdit | undefined {
+    if (target.kind !== 'fillet') return undefined;
     const { edge, sagitta } = target;
     const p = this.layer.focusPolygons(edge.key)?.[edge.poly];
     const ring = edge.ring ? p?.inners[edge.ring - 1] : p?.outer;
-    if (!ring) return false;
+    if (!ring) return undefined;
     const n = ring.length;
     const prevIdx = (edge.i - 1 + n) % n;
     const nextIdx = (edge.i + edge.chain.length) % n;
     const prev = ring[prevIdx], next = ring[nextIdx];
-    if (!prev || !next) return false;
+    if (!prev || !next) return undefined;
     const fit = filletCornerFromArc(prev, edge.chain, next, sagitta);
-    if (!fit) return false;
+    if (!fit) return undefined;
     const count = edge.chain.length - 2;
     const corner = fit.base[1];
     const prevSide: FilletSide = { kind: 'line', corner, dir: unitPt([prev[0] - corner[0], prev[1] - corner[1]]) };
@@ -2356,6 +2591,12 @@ export class ShapeTool {
       draft: false,
       adjusting: false,
     };
+    return f;
+  }
+
+  private beginExistingFillet(target: FilletEdgeHover): boolean {
+    const f = this.existingFilletCandidate(target);
+    if (!f) return false;
     this.fillet = f;
     this.filletEdgeHover = undefined;
     this.focusVertexHover = undefined;
@@ -2718,6 +2959,12 @@ export class ShapeTool {
     if (!this.active) { this.vcb.hidden = true; return; }
     this.vcb.hidden = false;
     const glue = glueSwitch(this.glue, tr('Общие с соседями узлы: «с соседями» — соседи тянутся следом, «отдельно» — часть отделяется от них (D)'));
+    if (this.contourSelection.length) {
+      this.vcb.textContent = tr('Выбрано участков: {n}', { n: this.contourSelection.length });
+      this.vcb.insertAdjacentHTML('beforeend', glue);
+      this.options.sync();
+      return;
+    }
     if (this.arc) { this.vcb.innerHTML = glue; return; }
     if (this.filletMode) { this.hideRoundFields(); this.vcb.innerHTML = glue; return; }
     if (this.state !== 'drag') {

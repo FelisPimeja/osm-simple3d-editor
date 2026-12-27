@@ -1127,3 +1127,10 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .shape-arc-stroke { stroke: currentColor; stroke-width: 3; }
 .shape-arc-handle[hidden] { display: none; }
 .shape-ring-handle { cursor: pointer; }
+
+.contour-fields { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.contour-fields .tool-field[hidden] { display: none; }
+
+.tool-bar:has(.contour-fields:not([hidden])) { max-width: calc(100vw - 32px); flex-wrap: wrap; }
+.tool-options:has(.contour-fields:not([hidden])) { min-width: 0; }

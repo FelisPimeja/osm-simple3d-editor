@@ -113,6 +113,7 @@ import { MeasureTool } from './edit/measure-tool';
 import { OffsetTool, type OffsetTarget } from './edit/offset-tool';
 import { setToolCursor, type ToolCursor } from './view/cursors';
 import { ShapeTool, type ShapeArc, type ShapeTarget, type ShapeVert } from './edit/shape-tool';
+import { mergeContourRewrites } from './edit/contour-batch';
 import { arcRingsTouch, replaceArcChain } from './edit/shape-arc';
 import { sameCyclicRing } from './edit/shape-circle';
 import type { FilletOptions } from './edit/shape-fillet';
@@ -4933,7 +4934,7 @@ function updateSnapMarker(point: [number, number] | undefined) {
     // Рассечение: подсвечиваем вершины и середины рёбер объектов (концы разреза)
     currentSnap = pushTool.active ? (pushTool.state === 'push' ? pushTool.snap : undefined)
       // «Форма» до захвата: общие привязки — задержка на вершине взводит откладывание от неё
-      : shapeTool.active ? (point ? shapeTool.snap ?? (!shapeTool.editingArc && !shapeTool.editingFillet && shapeTool.state === 'pick' ? overpassLayer.snapAt(point) : undefined) : undefined)
+      : shapeTool.active ? (point ? shapeTool.snap ?? (!shapeTool.editingArc && !shapeTool.editingFillet && !shapeTool.editingContours && shapeTool.state === 'pick' ? overpassLayer.snapAt(point) : undefined) : undefined)
       : drawTool.active ? (point ? drawTool.snap : undefined)
       : measureTool.active ? (point ? measureTool.snap : undefined)
       : rotateTool.active ? (point ? rotateTool.snap : undefined)
@@ -5976,6 +5977,13 @@ shapeTool.commitArc = commitShapeArc;
 shapeTool.previewArc = previewShapeArc;
 shapeTool.commitFillet = commitShapeFillet;
 shapeTool.previewFillet = previewShapeFillet;
+shapeTool.previewContours = jobs => {
+  if (!jobs?.length) { previewShapeArcPlan({} as ShapeArc, undefined); return; }
+  return previewShapeArcPlan(jobs[0].edge, shapeContourBatchPlan(jobs));
+};
+shapeTool.commitContours = jobs => !!commitShapePlan(jobs[0].edge, shapeContourBatchPlan(jobs),
+  tr('Участки контура изменены. Отменить — Ctrl+Z.'));
+
 shapeTool.moveInnerRing = startInnerRingMove;
 shapeTool.removeCircle = removeShapeCircle;
 // Ширина марша с полигоном пары: ручки на серединах боковых сторон (на полу этажа)
@@ -6663,7 +6671,7 @@ window.addEventListener('blur', () => { pickModifier = false; syncCursor(); });
  * (перемещение в режиме здания включено всегда) — можно: иначе в режиме здания не доходили бы правки из JOSM.
  */
 function toolBusy(): boolean {
-  return moveTool.state === 'move' || pushTool.state === 'push' || shapeTool.state === 'drag' || shapeTool.arcDraft || shapeTool.editingFillet || rotateTool.state === 'ref' || rotateTool.state === 'rotate' || scaleTool.busy
+  return moveTool.state === 'move' || pushTool.state === 'push' || shapeTool.state === 'drag' || shapeTool.arcDraft || shapeTool.editingFillet || shapeTool.editingContours || rotateTool.state === 'ref' || rotateTool.state === 'rotate' || scaleTool.busy
     || offsetTool.state === 'offset' || splitTool.state === 'cut' || drawTool.active || measureTool.state === 'second' || !!copyPick;
 }
 
@@ -6814,8 +6822,8 @@ function syncCircleIcons() {
     btn.innerHTML = `${circleSvg(drawTool.circleMode)}<span class="flyout-arrow" data-flyout title="${tr('Способ построения')}"></span>`;
     const tool = CIRCLE_TITLES[drawTool.circleMode];
     btn.title = part
-      ? drawIndoorLevel !== undefined ? indoorDrawTitle(tool, 'C; Tab') : tr('{tool}: новая часть (C; Tab или стрелка в углу — способ построения)', { tool })
-      : tr('{tool}: новое здание (C; Tab или стрелка в углу — способ построения)', { tool });
+      ? drawIndoorLevel !== undefined ? indoorDrawTitle(tool, 'Shift+C; Tab') : tr('{tool}: новая часть (Shift+C; Tab или стрелка в углу — способ построения)', { tool })
+      : tr('{tool}: новое здание (Shift+C; Tab или стрелка в углу — способ построения)', { tool });
   }
   try { localStorage.setItem('circle-mode', drawTool.circleMode); } catch { /* нет хранилища */ }
 }
@@ -11186,7 +11194,7 @@ function shapeGlued(rings: ShapeRings): boolean {
   return rings.some((r) => r.ks.some((k) => entrances.has(r.ids[k])));
 }
 
-function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean, fillet?: FilletOptions) {
+function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean, fillet?: FilletOptions, batch?: { nextId: number }) {
   const source = shapeRing({ ...edge, from: new THREE.Vector3() });
   if (!source) return tr('В кеше нет id узлов или путей этого объекта — нажмите «Обновить данные» в настройках.');
   const chain = edge.chain.map((p, i) => {
@@ -11223,7 +11231,7 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean, fillet?: Fill
   const tagNode = tagIndex !== undefined ? taggedInterior[0] : undefined;
 
   const fresh = new Map<number, LonLat>();
-  let nextId = nextNewId;
+  let nextId = batch?.nextId ?? nextNewId;
   const newIds = (edge.circle ? points : points.slice(1, -1)).map(([x, y], i) => {
     const at = overpassLayer.focusToLngLat(x, y)!;
     if (tagNode !== undefined && i === tagIndex! + 1) {
@@ -11234,7 +11242,7 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean, fillet?: Fill
     fresh.set(id, at);
     return id;
   });
-  const newCount = nextNewId - nextId;
+  const newCount = (batch?.nextId ?? nextNewId) - nextId;
   const forward = { chain, ids: newIds };
   const backward = { chain: [...chain].reverse(), ids: [...newIds].reverse() };
   const touchesInterior = (ids: number[]) => ids.some((id) => interior.has(id));
@@ -11266,7 +11274,7 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean, fillet?: Fill
       }
     }
     if (!rewrites.length) continue;
-    for (const r of rewrites) {
+    for (const r of batch ? [] : rewrites) {
       const p = f.polygons[r.poly];
       const before = [p.outer, ...p.inners];
       const after = before.map((coords, ring) => rewrites.find((other) => other.poly === r.poly && other.ring === ring)?.coords ?? coords);
@@ -11355,6 +11363,58 @@ function shapeArcPlan(edge: ShapeArc, points: Pt[], glue: boolean, fillet?: Fill
   // A rewrite crossing the ring seam can rotate the stored ring.
   const i = (rewritten.ids.indexOf(newIds[0]) - (edge.circle ? 0 : 1) + rewritten.ids.length) % rewritten.ids.length;
   return { items, inserts, fresh, newCount, edge: { ...edge, i, chain: points } };
+}
+
+/** Plan every selected curve against the original geometry, then validate their combined result. */
+function shapeContourBatchPlan(jobs: { edge: ShapeArc; points: Pt[]; fillet?: FilletOptions }[]) {
+  type Plan = Exclude<ReturnType<typeof shapeArcPlan>, string>;
+  const plans: Plan[] = [];
+  let nextId = nextNewId;
+  for (const job of jobs) {
+    const plan = shapeArcPlan(job.edge, job.points, shapeTool.glue, job.fillet, { nextId });
+    if (typeof plan === 'string') return plan;
+    nextId -= plan.newCount;
+    plans.push(plan);
+  }
+  const fresh = new Map(plans.flatMap(p => [...p.fresh]));
+  const items = new Map<string, { f: Feature3D; rewrites: RingRewrite[] }>();
+  for (const plan of plans) for (const { f, rewrites } of plan.items) {
+    if (items.has(f.key)) continue;
+    const combined: RingRewrite[] = [];
+    f.polygons.forEach((polygon, poly) => [polygon.outer, ...polygon.inners].forEach((coords, ring) => {
+      const ids = ring ? polygon.innerIds?.[ring - 1] : polygon.outerIds;
+      if (!ids) return;
+      const changes = plans.flatMap(p => p.items.filter(item => item.f.key === f.key).flatMap(item =>
+        item.rewrites.filter(r => r.poly === poly && r.ring === ring).map(r => ({ ids: r.ids, fresh: new Set(p.fresh.keys()) }))));
+      if (!changes.length) return;
+      const merged = mergeContourRewrites(ids, changes);
+      // An empty sentinel is rejected below, before any topology or history is changed.
+      const original = new Map(ids.map((id, i) => [id, coords[i]]));
+      combined.push({ poly, ring, ids: merged ?? [], coords: (merged ?? []).map(id => fresh.get(id) ?? original.get(id)!) });
+    }));
+    items.set(f.key, { f, rewrites: combined });
+  }
+  for (const { f, rewrites } of items.values()) {
+    if (rewrites.some(r => r.ids.length < 3)) return tr('Выбранные участки перекрываются. Выберите их отдельно.');
+    for (let poly = 0; poly < f.polygons.length; poly++) {
+      if (!rewrites.some(r => r.poly === poly)) continue;
+      const p = f.polygons[poly];
+      const rings = [p.outer, ...p.inners].map((coords, ring) =>
+        (rewrites.find(r => r.poly === poly && r.ring === ring)?.coords ?? coords).map(c => overpassLayer.focusToLocal(c)!));
+      for (const ring of rings) {
+        if (ring.length > 1999) return tr('В контуре будет больше 2000 узлов с учётом замыкания.');
+        if (selfIntersects(ring) || ringArea(ring) < 0.001) return tr('Контур пересекает сам себя.');
+      }
+      for (let hole = 1; hole < rings.length; hole++) {
+        if (!pointInRing(rings[hole][0], rings[0]) || arcRingsTouch(rings[0], rings[hole]))
+          return tr('Кольцо должно оставаться внутри внешнего контура и не пересекать другие кольца.');
+        for (let other = 1; other < hole; other++) if (arcRingsTouch(rings[hole], rings[other]) ||
+          pointInRing(rings[hole][0], rings[other]) || pointInRing(rings[other][0], rings[hole]))
+          return tr('Дуга пересекает границу внутреннего кольца.');
+      }
+    }
+  }
+  return { items: [...items.values()], fresh, inserts: plans.flatMap(p => p.inserts), newCount: nextNewId - nextId, edge: jobs[0].edge };
 }
 
 function previewShapeArcPlan(edge: ShapeArc, plan: ReturnType<typeof shapeArcPlan> | undefined): string | undefined {
@@ -12101,11 +12161,11 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   // На карте R / L / C / N — новое здание (набросок)
-  const sketchKeys: Record<string, DrawShape> = { KeyR: 'rect', KeyL: 'polygon', KeyC: 'circle', KeyN: 'ngon' };
-  if (!focus && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && sketchKeys[e.code]) {
+  const sketchKeys: Record<string, DrawShape> = { KeyR: 'rect', KeyL: 'polygon', KeyN: 'ngon' };
+  if (!focus && !e.ctrlKey && !e.metaKey && !e.altKey && ((!e.shiftKey && sketchKeys[e.code]) || (e.code === 'KeyC' && e.shiftKey))) {
     e.preventDefault();
     closeCtxMenu();
-    startSketch(sketchKeys[e.code]);
+    startSketch(e.code === 'KeyC' ? 'circle' : sketchKeys[e.code]);
     return;
   }
   // На карте с выделенным ограждением V — «Форма»
@@ -12168,7 +12228,7 @@ document.addEventListener('keydown', (e) => {
     : e.code === 'KeyO' && !e.shiftKey ? 'offset'
     : e.code === 'KeyQ' && !e.shiftKey ? 'rotate'
     : e.code === 'KeyE' && !e.shiftKey ? 'scale'
-    : e.code === 'KeyA' ? (e.shiftKey ? 'square' : 'fillet')
+    : e.code === 'KeyA' && e.shiftKey ? 'square'
     : e.code === 'KeyJ' && !e.shiftKey ? 'merge'
     : e.code === 'KeyX' && !e.shiftKey ? 'point'
     : e.code === 'KeyF' && !e.shiftKey ? 'wall'
@@ -12176,7 +12236,7 @@ document.addEventListener('keydown', (e) => {
     : e.code === 'KeyI' && !e.shiftKey ? 'isolate'
     : e.code === 'KeyR' && !e.shiftKey ? 'rect'
     : e.code === 'KeyL' && !e.shiftKey ? 'polygon'
-    : e.code === 'KeyC' && !e.shiftKey ? 'circle'
+    : e.code === 'KeyC' ? (e.shiftKey ? 'circle' : 'fillet')
     : e.code === 'KeyN' && !e.shiftKey ? 'ngon'
     : e.code === 'KeyN' && e.shiftKey ? 'context' : undefined;
   if (!action) return;
@@ -13806,7 +13866,7 @@ function renderIndoorSelection(add = false) {
   }
   if (f.flora) {
     infoEl.innerHTML = objectHeading(esc(kind) + (t.name ? ' ' + tr('«{name}»', { name: esc(t.name) }) : ''), `${server().web}/${type}/${id}`, esc(key))
-      + `<p class="hint edit-hint">${esc(f.flora === 'tree' ? tr('M — переместить, Ctrl+C / Ctrl+V — копировать, Delete — удалить.') : tr('V — форма, M — переместить, Q — повернуть, Ctrl+C / Ctrl+V — копировать.'))}</p>`
+      + `<p class="hint edit-hint">${esc(f.flora === 'tree' ? tr('M — переместить, Ctrl+C / Ctrl+V — копировать, Delete — удалить.') : tr('V — вершины, M — переместить, Q — повернуть, Ctrl+C / Ctrl+V — копировать.'))}</p>`
       + indoorForm([f])
       + renderOtherTags(key, t, indoorForm([f]), true);
     bindIndoorForm([f]);
@@ -15969,8 +16029,8 @@ function createEscalator(pts: [number, number][], stairs = false): string | unde
   renderLevels();
   const made = buildingIndoorFor(key);
   if (made) selectIndoor(made);
-  setStatus(stairs ? tr('Лестница {key}: этажи {level}. Концы и этажи — «Формой» (V).', { key, level: tags.level })
-    : tr('Эскалатор {key}: этажи {level}. Направление движения — стрелкой над ним, концы и этажи — «Формой» (V).', { key, level: tags.level }));
+  setStatus(stairs ? tr('Лестница {key}: этажи {level}. Концы и этажи — «Вершинами» (V).', { key, level: tags.level })
+    : tr('Эскалатор {key}: этажи {level}. Направление движения — стрелкой над ним, концы и этажи — «Вершинами» (V).', { key, level: tags.level }));
 }
 
 /**
@@ -19852,22 +19912,22 @@ const HELP: Record<string, HelpTopic> = {
   map: { title: tr('Карта'), desc: tr('Просмотр зданий из OSM в 3D. Выделенное здание можно править в панели «Свойства» или открыть в режиме здания.'), items: [
     tr('Клик — выделить здание, Shift+клик — добавить к выделению, Alt+клик — следующий объект под курсором.'),
     tr('Двойной клик по зданию — режим здания (правка частей).'),
-    tr('R — новое здание прямоугольником, L — полигоном, C — кругом, N — правильным многоугольником. Delete — удалить, Ctrl+Z — отменить.'),
+    tr('R — новое здание прямоугольником, L — полигоном, Shift+C — кругом, N — правильным многоугольником. Delete — удалить, Ctrl+Z — отменить.'),
     tr('Перетаскивание правой кнопкой — поворот и наклон карты.'),
-    tr('X — вход на фасаде или дочерний объект выбранного ограждения. V — форма выбранного ограждения; M / Q / E — преобразование выбранной подложки.'),
+    tr('X — вход на фасаде или дочерний объект выбранного ограждения. V — вершины выбранного ограждения; M / Q / E — преобразование выбранной подложки.'),
     tr('S — привязки, Alt — временно без привязок, W — режим контуров. Shift+B — распределить, Shift+L — выровнять в линию.'),
   ] },
   focus: { title: tr('Режим здания'), desc: tr('Одно здание отдельно от карты: его части, контур и правка геометрии инструментами слева.'), items: [
     tr('Клик — выделить часть, Shift+клик — добавить к выделению, Alt+клик — следующая под курсором.'),
     tr('Перетаскивание правой или средней кнопкой (или Ctrl+левой) — облёт вокруг точки под курсором.'),
-    tr('M — переместить, Q — повернуть, E — масштаб, V — форма, A — Arc/Fillet, Shift+A — выровнять углы (90°), P — вытянуть, K — рассечь, J — объединить, R / L / C / N — новая часть, O — отступ, T — рулетка, B — заливка, X — точка, F — стена на плане этажа.'),
+    tr('M — переместить, Q — повернуть, E — масштаб, V — вершины, C — Контур, Shift+A — выровнять углы (90°), P — вытянуть, K — рассечь, J — объединить, R / L / Shift+C / N — новая часть, O — отступ, T — рулетка, B — заливка, X — точка, F — стена на плане этажа.'),
     tr('Пробел — выключить инструмент. G — сетка, S — привязки, D — направление ската, H — скрыть часть, I — изолировать выделенные, Shift+H — показать все, Shift+N — окружение.'),
-    tr('Shift+B — распределить выделенные вершины (в «Форме») или объекты на равные расстояния по прямой между первым и последним.'),
-    tr('Shift+L — выровнять выделенные вершины (в «Форме») или объекты по прямой (перпендикулярной проекцией), не меняя промежутки.'),
+    tr('Shift+B — распределить выделенные вершины (в «Вершинах») или объекты на равные расстояния по прямой между первым и последним.'),
+    tr('Shift+L — выровнять выделенные вершины (в «Вершинах») или объекты по прямой (перпендикулярной проекцией), не меняя промежутки.'),
     tr('Ctrl+C / Ctrl+V — копировать и вставить части, Delete — удалить, Ctrl+Z — отменить.'),
     tr('Двойной клик по части — изолировать её (остальные скрыты); двойной клик мимо здания — показать все части, а если скрытых нет — назад к карте.'),
     tr('Esc — снять выделение, ещё раз — назад к карте.'),
-    tr('W — режим контуров. Alt временно отключает привязки. На плане этажа R / L / C / N рисуют площадку, X добавляет точку, F — стену.'),
+    tr('W — режим контуров. Alt временно отключает привязки. На плане этажа R / L / Shift+C / N рисуют площадку, X добавляет точку, F — стену.'),
     tr('J объединяет выбранные части с совместимыми тегами объёма. Shift+A выравнивает углы; Shift+B распределяет, Shift+L выравнивает в линию.'),
   ] },
   move: { title: tr('Переместить (M)'), desc: tr('Сдвигает выделенные части по горизонтали или вертикали, как Move в SketchUp. D — общие с соседями узлы: «с соседями» — соседи того же уровня тянутся следом, «отдельно» — часть отделяется от них.'), items: [
@@ -19894,7 +19954,7 @@ const HELP: Record<string, HelpTopic> = {
     tr('Число + Enter — сдвиг (минус — внутрь или вниз); Tab — метры или этажи.'),
     tr('Привязка к точке другого объекта выравнивает грань по ней. Esc — отмена.'),
   ] },
-  shape: { title: tr('Форма (V)'), desc: tr('Правит контур выделенной части по вершинам: вершина едет только в плане, объём и крыша перестраиваются.'), items: [
+  shape: { title: tr('Вершины (V)'), desc: tr('Правит контур выделенной части по вершинам: вершина едет только в плане, объём и крыша перестраиваются.'), items: [
     tr('Клик по вершине выделенной части (на любой высоте ребра стены) — захват, второй клик — применить.'),
     tr('Клик по стороне у основания — новая вершина ровно на стороне; дальше её можно отвести (Esc — оставить на стороне).'),
     tr('Движение прилипает к осям здания и продолжениям сторон у вершины; Shift держит направление.'),
@@ -19904,15 +19964,17 @@ const HELP: Record<string, HelpTopic> = {
     tr('Бирюзовые ручки крыши (конёк, вершина) — только вверх или вниз: верх стен стоит, меняется высота крыши.'),
     tr('Фиолетовые ручки верха стен — только вверх или вниз: меняется высота стен, крыша едет целиком.'),
     tr('Клик не по вершине — выбрать другой объект. Esc — отмена.'),
-    tr('Shift+B — распределить выбранные вершины, Shift+L — выровнять их в линию. Для скруглений и дуг включите Arc/Fillet (A).'),
+    tr('Shift+B — распределить выбранные вершины, Shift+L — выровнять их в линию. Для скруглений и дуг включите Контур (C).'),
   ] },
-  fillet: { title: tr('Arc/Fillet (A)'), desc: tr('Скругляет углы, превращает стороны в дуги и меняет распознанные окружности. Работает на рёбрах основания и верхней грани; меняется весь контур части.'), items: [
+  fillet: { title: tr('Контур (C)'), desc: tr('Скругляет углы, превращает стороны в дуги и меняет распознанные окружности. Работает на рёбрах основания и верхней грани; меняется весь контур части.'), items: [
     tr('Клик по вершине — новое филе: ведите курсор для выбора радиуса, клик или Enter — применить.'),
     tr('Клик по стороне — дуга; Shift — полукруг. Клик по распознанной дуге или филе — редактировать.'),
     tr('Тяните ручку радиуса филе или окружности либо ручку дуги. Радиус, угол и число вершин можно менять в полях инструмента.'),
     tr('Работают стандартные привязки, включая центры дуг и филе. Привязка к центру распознанного филе заимствует его радиус. S — привязки, Alt — временно без привязок.'),
     tr('Красная подсветка и предупреждение означают недопустимую геометрию: измените параметры перед применением.'),
     tr('Del — удалить редактируемое скругление или дугу. D — общие узлы с соседями или отдельно. Esc — закрыть редактирование, ещё раз — выйти.'),
+    tr('Shift+клик по дуге или филе — добавить или убрать из выбора. Общая панель задаёт радиус и число промежуточных вершин; угол доступен, если выбраны только дуги.'),
+    tr('Разные значения показаны пустым полем «Разные». «Применить» или Enter — сохранить весь выбор одним действием; Esc — снять выбор и отменить предпросмотр.'),
   ] },
   split: { title: tr('Рассечь (K)'), desc: tr('Делит верхнюю грань части на две части с теми же тегами или вырезает в ней кольцо — дыру с новой частью внутри.'), items: [
     tr('Клик по ребру верхней грани — начало разреза, клики внутри грани — изгибы, клик по другому ребру той же грани — конец.'),
@@ -19935,7 +19997,7 @@ const HELP: Record<string, HelpTopic> = {
     tr('Shift — держать ось здания (на привязке «продолжение» — линию ребра). Esc — отмена.'),
     tr('В режиме здания на плане этажа создаётся площадка. Если доступен режим кольца, I переключает новый объект и отверстие в выбранном полигоне.'),
   ] },
-  circle: { title: tr('Круг (C)'), desc: tr('Рисует новую часть — плоский круглый контур; на карте — новое отдельное здание. Пока рисуете, круг гладкий, в данные он попадает многоугольником (вершин — по размеру: стороны отходят от окружности не больше чем на 10 см).'), items: [
+  circle: { title: tr('Круг (Shift+C)'), desc: tr('Рисует новую часть — плоский круглый контур; на карте — новое отдельное здание. Пока рисуете, круг гладкий, в данные он попадает многоугольником (вершин — по размеру: стороны отходят от окружности не больше чем на 10 см).'), items: [
     tr('Способ построения — во всплывашке у кнопки или Tab: по центру и радиусу; по двум касательным под 90° (клик — вершина прямого угла, касательные по осям здания, размер — курсором); по трём точкам (три клика — точки, через которые проходит окружность).'),
     tr('По центру: клик — центр на земле или на плоской крыше, второй клик — точка на окружности.'),
     tr('Число + Enter — радиус в метрах. Работают привязки к вершинам и рёбрам.'),
@@ -19971,7 +20033,7 @@ const HELP: Record<string, HelpTopic> = {
   direction: { title: tr('Направление ската (D)'), desc: tr('Задаёт roof:direction выбранных зданий или частей по двум точкам.'), items: [
     tr('Кликните первую и вторую точку направления; работают привязки. Esc — отмена.'),
   ] },
-  barrier: { title: tr('Форма ограждения (V)'), desc: tr('Меняет вершины выбранного ограждения или проезда на карте.'), items: [
+  barrier: { title: tr('Вершины ограждения (V)'), desc: tr('Меняет вершины выбранного ограждения или проезда на карте.'), items: [
     tr('Клик по вершине — захват, следующий клик — применить. Клик по стороне добавляет вершину. Del — удалить вершину.'),
     tr('Работают привязки, Shift держит направление. Esc — отменить действие или выйти.'),
   ] },

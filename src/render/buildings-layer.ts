@@ -7161,6 +7161,33 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.map?.triggerRepaint();
   }
 
+  private contourHighlights: Line2[] = [];
+
+  setContourHighlights(curves: { points: THREE.Vector3[]; invalid?: boolean }[]) {
+    for (const line of this.contourHighlights) {
+      line.parent?.remove(line);
+      line.geometry.dispose();
+      line.material.dispose();
+    }
+    this.contourHighlights = [];
+    if (!this.map) return;
+    const canvas = this.map.getCanvas(), dpr = canvas.width / Math.max(1, canvas.clientWidth);
+    for (const { points, invalid } of curves) {
+      if (points.length < 2) continue;
+      const geometry = new LineGeometry();
+      geometry.setPositions(points.flatMap(({ x, y, z }) => [x, y, z]));
+      const material = new LineMaterial({ color: invalid ? 0xdc2626 : 0x7c3aed, linewidth: 3 * dpr,
+        depthTest: false, depthWrite: false, transparent: true });
+      material.resolution.set(canvas.width, canvas.height);
+      const line = new Line2(geometry, material);
+      line.renderOrder = 1004;
+      line.frustumCulled = false;
+      this.toolOverlay.add(line);
+      this.contourHighlights.push(line);
+    }
+    this.map.triggerRepaint();
+  }
+
   setShapeHighlight(points?: THREE.Vector3[], closed = false, invalid = false) {
     if (!this.shapeHighlight && !points?.length) return;
     if (this.shapeHighlight) {

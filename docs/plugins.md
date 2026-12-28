@@ -181,6 +181,21 @@ cloud.fit(); // fit the horizontal extent on the map
 
 `setData` replaces the previous cloud and releases its GPU resources. Up to two million points per handle; positions and colours must have equal lengths divisible by three. Coordinates must be finite. The renderer retains the supplied arrays: do not modify them after passing them in. Project large source coordinates in float64 and subtract a local origin **before** converting to float32. The local XY convention uses Web Mercator distances divided by the origin's metres-to-Mercator scale; this preserves placement across the extent. Z is physical metres.
 
+For streaming sources, feature-detect `cloud.setChunk` and `api.onViewChange`. `setChunk(id, data)` adds or replaces an independently disposable block; `removeChunk(id)` immediately frees that block's CPU/GPU geometry. `setChunkVisible(id, on)` hides cached blocks without deleting them. Source visibility, offsets and point sizing apply to every block, including new ones. The two-million-point limit is aggregate, with at most 256 data blocks per handle. `setData` replaces all blocks; `clear` frees all of them. `fit([west, south, east, north])` can show the full source extent before loading its points.
+
+```js
+api.onViewChange(view => {
+  // view.matrix: column-major Mercator-world → homogeneous clip transform
+  // view.width/height: CSS pixels; view.zoom: map zoom
+  // Debounce work, select visible hierarchy nodes, then fetch/decode in the plugin.
+});
+cloud.setChunk('node-0', { origin, positions, colors });
+cloud.setChunkVisible('node-0', false);
+cloud.removeChunk('node-0');
+```
+
+View updates include camera movement, pitch, resize and terrain camera changes; identical snapshots are suppressed. Listeners are removed when the plugin is disabled. The editor supplies rendering and camera state only; HTTP Range, hierarchy/LOD selection, bounded caches and decoding remain in the plugin. A plugin should enforce a smaller memory budget than the API's absolute resource limits and account for in-flight decoding.
+
 Altitudes use the editor scene's datum: the flat map has ground at zero; with terrain, ground uses the selected DEM heights. The API does not transform vertical datums or drape points onto terrain. Use a manual Z offset when necessary. Rendering shares the building depth transform and remains visible when building opacity is zero. At intermediate building opacity the buildings are composited separately, so mutual depth occlusion is approximate. Clouds are rendered at the editor's 3D zoom levels. Point clouds do not participate in selection, snapping, undo, OSM uploads, or automatic source tagging. Visibility is initially on. All cloud resources are removed when the plugin is disabled.
 
 File loaders, projection libraries, controls, sample data and their tests live in the separate [osm-simple3d-lidar](https://github.com/FelisPimeja/osm-simple3d-lidar) repository. The editor only supplies the point-cloud rendering API and overlay controls. Install the plugin as a custom plugin using the instructions in its README; it requires an editor build with this API extension.

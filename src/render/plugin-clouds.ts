@@ -11,19 +11,23 @@ export interface PointCloudData {
 }
 export interface PointCloudOverlay {
   setData(data: PointCloudData): void;
+  /** Incremental blocks share offsets, visibility, sizing and an aggregate two-million-point limit. */
+  setChunk(id: string, data: PointCloudData): void;
+  removeChunk(id: string): void;
+  setChunkVisible(id: string, on: boolean): void;
   setOffset(offset: [number, number, number]): void;
   setPointSize(size: number | AdaptivePointSize): void;
   setVisible(on: boolean): void;
   clear(): void;
   /** Move the map to the cloud's horizontal extent. */
-  fit(): void;
+  fit(bounds?: [number, number, number, number]): void;
 }
 type Entry = { uniforms: ReturnType<typeof cloudPointMaterial>['uniforms']; points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
 const entries = new Set<Entry>();
 const camera = new THREE.Camera();
 const scene = new THREE.Scene();
 
-export function createPointCloud(repaint: () => void, fit: (bounds: [number, number, number, number]) => void): PointCloudOverlay & { dispose(): void } {
+function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, number, number, number]) => void): Omit<PointCloudOverlay, 'setChunk' | 'removeChunk' | 'setChunkVisible'> & { dispose(): void } {
   const { material, uniforms } = cloudPointMaterial();
   const points = new THREE.Points(new THREE.BufferGeometry(), material);
   points.frustumCulled = false;
@@ -107,4 +111,46 @@ function pointSizeLimit(gl: WebGLRenderingContext | WebGL2RenderingContext): num
   let limit = pointLimits.get(gl);
   if (limit === undefined) { limit = (gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1]; pointLimits.set(gl, limit); }
   return limit;
+}
+
+/** One owner per source; evicting a block releases its CPU/GPU geometry and material immediately. */
+export function createPointCloud(repaint: () => void, fit: (bounds: [number, number, number, number]) => void): PointCloudOverlay & { dispose(): void } {
+  type Block = { cloud: ReturnType<typeof createPointCloudChunk>; count: number; visible: boolean; bounds?: [number, number, number, number] };
+  const blocks = new Map<string, Block>();
+  let count = 0, visible = true, disposed = false, offset: [number, number, number] = [0, 0, 0], size: number | AdaptivePointSize = 2;
+  const make = () => { const block: Block = { cloud: createPointCloudChunk(repaint, b => { block.bounds = b; }), count: 0, visible: true }; block.cloud.setOffset(offset); block.cloud.setPointSize(size); block.cloud.setVisible(visible); return block; };
+  const remove = (id: string) => { const block = blocks.get(id); if (!block) return; count -= block.count; block.cloud.dispose(); blocks.delete(id); };
+  blocks.set('__local', make());
+  const setChunk = (id: string, data: PointCloudData) => {
+    if (disposed) return;
+    if (!id || id.length > 200) throw new Error('Invalid point-cloud block id');
+    const old = blocks.get(id), next = data.positions.length / 3;
+    if (count - (old?.count ?? 0) + next > 2_000_000 || (!old && [...blocks.values()].filter(b => b.count > 0).length >= 256)) throw new Error('Point-cloud resource limit exceeded');
+    const block = old ?? make();
+    try { block.cloud.setData(data); } catch (error) { if (!old) block.cloud.dispose(); throw error; }
+    count += next - block.count; block.count = next; blocks.set(id, block);
+  };
+  return {
+    setChunk, removeChunk: remove,
+    setChunkVisible(id, on) { const b = blocks.get(id); if (b) { b.visible = on; b.cloud.setVisible(visible && on); } },
+    setData(data) {
+      if (disposed) return;
+      const block = make();
+      try { block.cloud.setData(data); } catch (error) { block.cloud.dispose(); throw error; }
+      for (const id of [...blocks.keys()]) remove(id);
+      block.count = count = data.positions.length / 3; blocks.set('__local', block);
+    },
+    setOffset(value) { if (disposed || value.length !== 3 || !value.every(Number.isFinite)) return; offset = [...value]; for (const b of blocks.values()) b.cloud.setOffset(offset); },
+    setPointSize(value) { if (disposed) return; for (const b of blocks.values()) b.cloud.setPointSize(value); size = typeof value === 'number' ? value : { ...value }; },
+    setVisible(on) { visible = on; for (const b of blocks.values()) b.cloud.setVisible(on && b.visible); },
+    clear() { if (disposed) return; for (const id of [...blocks.keys()]) remove(id); blocks.set('__local', make()); },
+    fit(bounds) {
+      if (disposed) return;
+      if (bounds) { if (!bounds.every(Number.isFinite) || bounds[0] > bounds[2] || bounds[1] > bounds[3]) throw new Error('Invalid point-cloud bounds'); fit(bounds); return; }
+      for (const b of blocks.values()) b.cloud.fit();
+      const all = [...blocks.values()].flatMap(b => b.bounds ? [b.bounds] : []);
+      if (all.length) fit([Math.min(...all.map(b => b[0])), Math.min(...all.map(b => b[1])), Math.max(...all.map(b => b[2])), Math.max(...all.map(b => b[3]))]);
+    },
+    dispose() { if (disposed) return; disposed = true; for (const id of [...blocks.keys()]) remove(id); },
+  };
 }

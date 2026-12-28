@@ -37,6 +37,22 @@ try {
     cloud.setData({ origin: [0, 0, 0], positions: new Float32Array([1, 2, 3]) }); assert.equal(frees, 1);
     cloud.clear(); cloud.dispose();
   });
+  test('incremental chunks share state and release resources on eviction', () => {
+    let bounds, frames = [], freed = 0;
+    const cloud = createPointCloud(() => {}, b => { bounds = b; });
+    const renderer = { ...viewport(), render(scene) { frames.push(scene.children[0]); } };
+    const data = lng => ({ origin: [lng, 0, 0], positions: new Float32Array([0, 0, 0]) });
+    cloud.setChunk('a', data(0)); cloud.setChunk('b', data(1));
+    drawPointClouds(renderer, new THREE.Matrix4()); assert.equal(frames.length, 2);
+    frames[0].geometry.addEventListener('dispose', () => freed++);
+    cloud.setChunkVisible('a', false); frames = []; drawPointClouds(renderer, new THREE.Matrix4()); assert.equal(frames.length, 1);
+    cloud.setVisible(false); cloud.setVisible(true); frames = []; drawPointClouds(renderer, new THREE.Matrix4()); assert.equal(frames.length, 1);
+    cloud.removeChunk('a'); assert.equal(freed, 1); cloud.removeChunk('a'); assert.equal(freed, 1);
+    cloud.fit([-2, -1, 2, 1]); assert.deepEqual(bounds, [-2, -1, 2, 1]);
+    assert.throws(() => cloud.fit([2, 0, 1, 0]), /Invalid/);
+    cloud.setData(data(2)); frames = []; drawPointClouds(renderer, new THREE.Matrix4()); assert.equal(frames.length, 1);
+    cloud.dispose(); frames = []; drawPointClouds(renderer, new THREE.Matrix4()); assert.equal(frames.length, 0);
+  });
 } finally { await vite.close(); }
 
 function viewport() {

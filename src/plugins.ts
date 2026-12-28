@@ -78,6 +78,13 @@ export type MapClick = (lngLat: [number, number], info: { onObject: boolean; zoo
 /** Конус направления взгляда на карте: точка, азимут (° от севера), раствор (°). */
 export interface ViewCone { lngLat: [number, number]; azimuth: number; fov?: number }
 
+export interface PluginView {
+  matrix: number[];
+  width: number;
+  height: number;
+  zoom: number;
+}
+
 /** API для модулей плагинов (официальный список). */
 export interface PluginApi {
   apiVersion: number;
@@ -85,6 +92,8 @@ export interface PluginApi {
   addPointCloudOverlay(): PointCloudOverlay;
   /** General overlay control, outside the street-photo group. */
   addOverlayToggle(id: string, label: string, title: string, onChange: (on: boolean) => void, settings?: OverlaySettings): { set(on: boolean): void };
+  /** Mercator-world to clip matrix and CSS viewport; callbacks are removed on disable. */
+  onViewChange(cb: (view: PluginView) => void): void;
   createOffsetSettings(options: OffsetSettingsOptions): OverlaySettings;
   isTerrainEnabled(): boolean;
   setTerrainEnabled(on: boolean): void;
@@ -344,6 +353,23 @@ async function activate(m: PluginManifest) {
         const cloud = createPointCloud(() => h.map.triggerRepaint(), (b) => h.map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 80, maxZoom: 20 }));
         state.overlays.push(() => cloud.dispose());
         return cloud;
+      },
+      onViewChange: cb => {
+        let last = '', queued = false, stopped = false;
+        const update = () => {
+          queued = false;
+          if (stopped || !h.map.getStyle()?.layers) return;
+          const map = h.map as unknown as { _camera: { transform: { getProjectionDataForCustomLayer(): { mainMatrix: ArrayLike<number> } } } };
+          const matrix = Array.from(map._camera.transform.getProjectionDataForCustomLayer().mainMatrix), canvas = h.map.getCanvas();
+          const view = { matrix, width: canvas.clientWidth, height: canvas.clientHeight, zoom: h.map.getZoom() };
+          const key = `${view.width},${view.height},${matrix.join(',')}`;
+          if (key === last) return; last = key;
+          try { cb(view); } catch (error) { console.warn('Plugin view:', error); }
+        };
+        const schedule = () => { if (!queued && !stopped) { queued = true; queueMicrotask(update); } };
+        h.map.on('move', schedule); h.map.on('resize', schedule); h.map.on('render', schedule);
+        state.overlays.push(() => { stopped = true; h.map.off('move', schedule); h.map.off('resize', schedule); h.map.off('render', schedule); });
+        schedule();
       },
       createOffsetSettings,
       isTerrainEnabled: () => h.isTerrainEnabled(),

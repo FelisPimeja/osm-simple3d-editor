@@ -64,3 +64,27 @@ let photoWindow: PhotoWindow | undefined;
 export function openPanel(title: string, _map: MlMap): PluginPanel {
   return (photoWindow ??= new PhotoWindow()).open(title);
 }
+
+/** A normal right-column panel, using the editor's shared collapse/accordion behaviour. */
+export function openDockPanel(id: string, title: string, collapse: (el: HTMLElement, collapsed: boolean) => void): PluginPanel {
+  const el = document.createElement('aside'); el.id = id; el.className = 'panel plugin-dock-panel';
+  el.setAttribute('data-auto-collapse', '');
+  const head = document.createElement('header'); head.className = 'panel-head';
+  const heading = document.createElement('h1'); heading.textContent = title;
+  const fold = document.createElement('button'); fold.type = 'button'; fold.className = 'collapse-btn';
+  const close = document.createElement('button'); close.type = 'button'; close.className = 'icon-btn'; close.title = tr('Закрыть'); close.innerHTML = icon('close', 16);
+  const body = document.createElement('div'); body.className = 'panel-body panel-form';
+  head.append(heading, fold, close); el.append(head, body);
+  const column = document.getElementById('right-col')!;
+  column.insertBefore(el, document.getElementById('edits-panel'));
+  const closers: (() => void)[] = []; let closed = false;
+  const panel: PluginPanel = {
+    body, setTitle: t => { heading.textContent = t; },
+    close: () => { if (closed) return; closed = true; el.remove(); for (const cb of closers) { try { cb(); } catch (error) { console.warn('Plugin panel:', error); } } },
+    onClose: cb => { closers.push(cb); },
+  };
+  head.addEventListener('click', () => collapse(el, !el.classList.contains('collapsed')));
+  close.addEventListener('click', e => { e.stopPropagation(); panel.close(); });
+  collapse(el, false);
+  return panel;
+}

@@ -1,3 +1,4 @@
+import { openDockPanel } from './view/plugin-panel';
 import { drawPointClouds } from './render/plugin-clouds';
 import { dropJitter } from './render/jitter';
 import { syncBasemapRoadLayers } from './view/basemap-roads';
@@ -66,7 +67,7 @@ import { pickRelease, setWaybackRelease, waybackReleases } from './view/wayback'
 import { isPhotoFiltered, PhotoLayer, PhotoViewer, photoFilterSettings, storedFilter, storedOn, storeFilter, storeOn } from './view/street-photos';
 import { panoramax } from './view/panoramax';
 import { coveringAt, loadCatalog, type CatalogImagery } from './view/imagery-catalog';
-import { applyPluginsSetting, onPluginsChange, pluginMapClick, pluginPointClick, pluginsSetting, setPluginHost } from './plugins';
+import { applyPluginsSetting, onPluginsChange, pluginTerrainChanged, pluginMapClick, pluginPointClick, pluginsSetting, setPluginHost } from './plugins';
 import { renderPluginsPane } from './view/plugins-pane';
 import { mapillary } from './view/mapillary';
 import { fotoshi, fotoshiRequest } from './view/fotoshi';
@@ -608,11 +609,19 @@ if (server().imagery) setPluginHost({
     return (v) => basemapCtrl?.setOverlay(id, v);
   },
   removePhotoToggle: (id) => photoGroup?.remove(id),
-  addOverlayToggle: (id, label, title, on, onChange) => {
-    pluginOverlayGroup?.add({ id, label, title, on, onChange: (v) => { basemapCtrl?.setOverlay(id, v); onChange(v); } });
+  addOverlayToggle: (id, label, title, on, onChange, settings) => {
+    pluginOverlayGroup?.add({ id, label, title, on, settings, onChange: (v) => { basemapCtrl?.setOverlay(id, v); onChange(v); } });
     return (v) => basemapCtrl?.setOverlay(id, v);
   },
   removeOverlayToggle: (id) => pluginOverlayGroup?.remove(id),
+  openDockPanel: (id, title) => openDockPanel(id, title, setCollapsed),
+  isTerrainEnabled: () => gfx.terrain,
+  setTerrainEnabled: on => {
+    gfx.terrain = on;
+    const input = document.querySelector<HTMLInputElement>('[data-gfx="terrain"]');
+    if (input) input.checked = on;
+    saveGraphics(); syncGraphicsDeps(); applyGraphics();
+  },
   markUsed: (kind, name) => (kind === 'imagery' ? usedImagery : usedStreet).add(name),
   addImagery: (im) => basemapCtrl?.addImagery(im),
   removeImagery: (id) => {
@@ -2306,6 +2315,7 @@ if (mapLoaded) syncTerrain(); else map.once('load', syncTerrain);
 }
 
 function applyGraphics() {
+  pluginTerrainChanged();
   document.getElementById('light-tuner')!.hidden = !gfx.contrastLight;
   // Насыщенность и градиент — общие для теней на земле и на зданиях
   document.getElementById('shadow-tuner')!.hidden = !gfx.shadows && !gfx.buildingShadows;

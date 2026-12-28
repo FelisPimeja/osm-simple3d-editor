@@ -22,6 +22,8 @@ import { Marker } from 'maplibre-gl';
 import { openPanel } from './view/plugin-panel';
 import { pluginRaster, type PluginRaster } from './view/plugin-raster';
 import { pluginPoints, type PluginPoints } from './view/plugin-points';
+import { createOffsetSettings, type OffsetSettingsOptions } from './view/layer-offset';
+import type { OverlaySettings } from './view/basemaps';
 import { createPointCloud, type PointCloudOverlay } from './render/plugin-clouds';
 
 /** Версия API редактора для плагинов: плагин с другой не подключается. */
@@ -82,7 +84,11 @@ export interface PluginApi {
   /** Local metre-based 3D points in the building render pass; cleaned up on disable. */
   addPointCloudOverlay(): PointCloudOverlay;
   /** General overlay control, outside the street-photo group. */
-  addOverlayToggle(id: string, label: string, title: string, onChange: (on: boolean) => void): { set(on: boolean): void };
+  addOverlayToggle(id: string, label: string, title: string, onChange: (on: boolean) => void, settings?: OverlaySettings): { set(on: boolean): void };
+  createOffsetSettings(options: OffsetSettingsOptions): OverlaySettings;
+  isTerrainEnabled(): boolean;
+  setTerrainEnabled(on: boolean): void;
+  onTerrainChange(cb: () => void): void;
   tr: typeof tr;
   /** Язык интерфейса ('ru', 'en'). */
   lang: string;
@@ -102,7 +108,7 @@ export interface PluginApi {
    * onObject — под курсором здание или другой объект редактора (обычно такой клик стоит оставить выбору).
    */
   onMapClick(cb: MapClick): void;
-  openPanel(title: string): PluginPanel;
+  openPanel(title: string, options?: { dock: 'right' }): PluginPanel;
   /** Конус взгляда на карте; undefined — убрать. */
   setViewCone(cone?: ViewCone): void;
   /** Источник правок для changeset: снимки (imagery_used) или уличные фото (source=streetlevel imagery). */
@@ -114,7 +120,10 @@ export interface PluginHost {
   map: import('maplibre-gl').Map;
   addPhotoToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void): (on: boolean) => void;
   removePhotoToggle(id: string): void;
-  addOverlayToggle: PluginHost['addPhotoToggle'];
+  addOverlayToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void, settings?: OverlaySettings): (on: boolean) => void;
+  openDockPanel(id: string, title: string): PluginPanel;
+  isTerrainEnabled(): boolean;
+  setTerrainEnabled(on: boolean): void;
   removeOverlayToggle(id: string): void;
   markUsed(kind: 'imagery' | 'street', name: string): void;
   addImagery(im: Imagery): void;
@@ -282,8 +291,9 @@ for (const e of entries) for (const im of imageryOf(e.manifest)) registerImagery
 let host: PluginHost | undefined;
 /** Что подключил модуль плагина (снять при отключении). */
 const active = new Map<string, Active>();
+let panelSerial = 0;
 
-type Active = { photos: string[]; toggles: string[]; overlayToggles: string[]; clicks: MapClick[]; pointPicks: ((point: [number, number]) => boolean)[]; panels: PluginPanel[]; overlays: (() => void)[]; cone?: Marker; dispose?: () => void };
+type Active = { photos: string[]; toggles: string[]; overlayToggles: string[]; terrainChanges: (() => void)[]; clicks: MapClick[]; pointPicks: ((point: [number, number]) => boolean)[]; panels: PluginPanel[]; overlays: (() => void)[]; cone?: Marker; dispose?: () => void };
 const clickHandlers = (): MapClick[] => [...active.values()].flatMap((a) => a.clicks);
 
 /** Explicit rendered plugin symbols, before generic coordinate-based panorama searches. */
@@ -316,7 +326,7 @@ function coneEl(fov: number): HTMLElement {
 
 async function activate(m: PluginManifest) {
   if (!host || active.has(m.id)) return;
-  const state: Active = { photos: [], toggles: [], overlayToggles: [], clicks: [], pointPicks: [], panels: [], overlays: [] };
+  const state: Active = { photos: [], toggles: [], overlayToggles: [], terrainChanges: [], clicks: [], pointPicks: [], panels: [], overlays: [] };
   active.set(m.id, state);
   for (const im of imageryOf(m)) { registerImagery(im); host.addImagery(im); }
   if (m.dem) host.addDem(m.dem.id, m.dem.name, linkHtml(m.dem.attribution));
@@ -335,10 +345,14 @@ async function activate(m: PluginManifest) {
         state.overlays.push(() => cloud.dispose());
         return cloud;
       },
-      addOverlayToggle: (id, label, title, onChange) => {
+      createOffsetSettings,
+      isTerrainEnabled: () => h.isTerrainEnabled(),
+      setTerrainEnabled: on => h.setTerrainEnabled(on),
+      onTerrainChange: cb => { state.terrainChanges.push(cb); },
+      addOverlayToggle: (id, label, title, onChange, settings) => {
         const full = `plugin-${m.id}-${id}`;
         const change = (v: boolean) => { try { onChange(v); } catch (err) { console.warn(`plugin ${m.id}:`, err); } };
-        const set = h.addOverlayToggle(full, label, title, false, change);
+        const set = h.addOverlayToggle(full, label, title, false, change, settings);
         state.overlayToggles.push(full);
         return { set: (v) => { set(v); change(v); } };
       },
@@ -368,7 +382,7 @@ async function activate(m: PluginManifest) {
         return { set: (v: boolean) => { set(v); change(v); } };
       },
       onMapClick: (cb) => { state.clicks.push(cb); },
-      openPanel: (title) => { const p = openPanel(title, h.map); state.panels.push(p); p.onClose(() => { state.panels = state.panels.filter((x) => x !== p); }); return p; },
+      openPanel: (title, options) => { const p = options?.dock === 'right' ? h.openDockPanel(`plugin-panel-${m.id}-${++panelSerial}`, title) : openPanel(title, h.map); state.panels.push(p); p.onClose(() => { state.panels = state.panels.filter((x) => x !== p); }); return p; },
       setViewCone: (cone) => {
         state.cone?.remove();
         state.cone = undefined;
@@ -477,4 +491,11 @@ export function applyPluginsSetting(v: string | undefined): boolean {
   }
   store();
   return true;
+}
+
+/** Notify active plugins when the user's terrain setting changes. */
+export function pluginTerrainChanged() {
+  for (const state of active.values()) for (const cb of state.terrainChanges) {
+    try { cb(); } catch (error) { console.warn('Plugin terrain:', error); }
+  }
 }

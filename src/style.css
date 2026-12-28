@@ -201,12 +201,12 @@ body.mobile:has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobi
 #info .dims { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0 0 8px; font-size: 12px; color: #374151; }
 #info .dims dt { color: #6b7280; }
 #info .dims dd { margin: 0; }
-#info a { color: #2563eb; }
+#info a, .panel-form a { color: #2563eb; }
 #info table { border-collapse: collapse; width: 100%; font-size: 12px; }
 #info td { border-top: 1px solid #eee; padding: 2px 4px; vertical-align: top; word-break: break-all; }
 #info td:first-child { color: #555; white-space: nowrap; word-break: normal; }
 #info .warn { color: #b45309; font-size: 12px; margin: 4px 0; }
-#info button { padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
+#info button, .panel-form button, .panel-form input[type="file"]::file-selector-button { padding: 4px 10px; border: 1px solid #ccc; border-radius: 4px; background: #fff; font: inherit; cursor: pointer; }
 /* Ряд действий под свойствами: кнопки на всю ширину, клавиши справа, опасное — последним и красным */
 .action-bar { display: flex; flex-direction: column; gap: 6px; margin: 12px 0 0; padding-top: 10px; border-top: 1px solid #e5e7eb; }
 .action-bar + .action-bar { margin-top: 6px; padding-top: 0; border-top: 0; }
@@ -287,7 +287,7 @@ body.mobile:has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobi
 .tag-form { display: grid; gap: 4px; margin: 8px 0; }
 .tag-row { display: grid; grid-template-columns: 120px 1fr; align-items: center; gap: 6px; font-size: 13px; }
 .tag-row > span { color: #555; }
-.tag-row input[type="text"], .tag-row select, .server-line select { width: 100%; height: 26px; box-sizing: border-box; padding: 3px 5px; border: 1px solid #ccc; border-radius: 4px; font: inherit; }
+.tag-row input[type="text"], .tag-row select, .server-line select, .panel-form input[type="number"] { width: 100%; height: 26px; box-sizing: border-box; padding: 3px 5px; border: 1px solid #ccc; border-radius: 4px; font: inherit; }
 .tag-row.changed > span { color: #b45309; font-weight: 600; }
 .tag-row.changed input[type="text"], .tag-row.changed select { border-color: #f59e0b; background: #fffbeb; }
 .tag-row .invalid { border-color: #dc2626 !important; background: #fef2f2 !important; }
@@ -1135,3 +1135,11 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 
 .tool-bar:has(.contour-fields:not([hidden])) { max-width: calc(100vw - 32px); flex-wrap: wrap; }
 .tool-options:has(.contour-fields:not([hidden])) { min-width: 0; }
+
+/* Plugin panels reuse the normal panel, form-row and action styles. */
+.panel-form { font-size: 13px; }
+.panel-form input[type="file"] { max-width: 100%; font: inherit; margin-bottom: 8px; }
+.panel-form .server-line input[type="number"] { min-width: 0; width: 80px; margin-left: auto; }
+.panel-form .panel-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.panel-form .panel-note { margin-bottom: 12px; }
+.panel-form [hidden] { display: none; }

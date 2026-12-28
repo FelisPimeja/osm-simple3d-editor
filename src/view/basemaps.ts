@@ -7,6 +7,7 @@
 import * as maplibregl from 'maplibre-gl';
 import type { Map as MlMap, RasterTileSource } from 'maplibre-gl';
 import { tr } from '../i18n';
+import { offsetFields } from './layer-offset';
 
 export interface Imagery {
   id: string;
@@ -362,7 +363,8 @@ export const FOLD_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentCol
 export const MOVE_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 1.5v13M1.5 8h13M6 3.5 8 1.5l2 2M6 12.5l2 2 2-2M3.5 6 1.5 8l2 2M12.5 6l2 2-2 2"/></svg>';
 
 /** Слой в группе меню (уличные фото). */
-export interface OverlayItem { id: string; label: string; title: string; on: boolean; onChange: (on: boolean) => void }
+export interface OverlaySettings { el: HTMLElement; title: string; filtered: () => boolean; sync?: () => void }
+export interface OverlayItem { id: string; label: string; title: string; on: boolean; onChange: (on: boolean) => void; settings?: OverlaySettings }
 
 export class BasemapButton {
   private readonly btn: HTMLButtonElement;
@@ -567,10 +569,11 @@ export class BasemapButton {
   }
 
   /** Стрелка раскрытия секции settings.el под строкой. */
-  private gear(settings: { el: HTMLElement; title: string }) {
+  private gear(settings: { el: HTMLElement; title: string; sync?: () => void }) {
     settings.el.hidden = true;
     const b: HTMLButtonElement = this.foldBtn(settings.title, () => {
       settings.el.hidden = !settings.el.hidden;
+      if (!settings.el.hidden) settings.sync?.();
       b.classList.toggle('open', !settings.el.hidden);
     });
     return b;
@@ -594,21 +597,7 @@ export class BasemapButton {
     const alphaValue = document.createElement('span');
     alpha.addEventListener('input', () => onEdit(id, () => storeOpacity(id, 1 - Number(alpha.value) / 100)));
     alphaRow.append(tr('Прозрачность'), alpha, alphaValue);
-    const field = (label: string, title: string) => {
-      const row = document.createElement('label');
-      row.className = 'basemap-shift';
-      row.title = title;
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.step = '0.1';
-      row.append(label, input, tr('м'));
-      return { row, input };
-    };
-    const lat = field(tr('По широте'), tr('Сдвиг на север (минус — на юг), м'));
-    const lon = field(tr('По долготе'), tr('Сдвиг на восток (минус — на запад), м'));
-    const fromInputs = () => onEdit(id, () => storeOffset(id, { east: Number(lon.input.value) || 0, north: Number(lat.input.value) || 0 }));
-    lat.input.addEventListener('change', fromInputs);
-    lon.input.addEventListener('change', fromInputs);
+    const shift = offsetFields({ getOffset: () => getOffset(id), onChange: o => onEdit(id, () => storeOffset(id, o)) });
     const buttons = document.createElement('div');
     buttons.className = 'basemap-shift-buttons';
     const tool = document.createElement('button');
@@ -624,15 +613,12 @@ export class BasemapButton {
     reset.title = tr('Убрать смещение и прозрачность');
     reset.addEventListener('click', () => onEdit(id, () => { storeOffset(id, { east: 0, north: 0 }); storeOpacity(id, 1); }));
     buttons.append(tool, reset);
-    el.append(alphaRow, lat.row, lon.row, buttons);
+    el.append(alphaRow, shift.el, buttons);
     const sync = () => {
       const t = Math.round((1 - getOpacity(id)) * 100);
       alpha.value = String(t);
       alphaValue.textContent = `${t} %`;
-      const o = getOffset(id);
-      // Поле, которое сейчас правят, не трогаем
-      if (document.activeElement !== lat.input) lat.input.value = o.north.toFixed(1);
-      if (document.activeElement !== lon.input) lon.input.value = o.east.toFixed(1);
+      shift.sync();
       reset.disabled = !isTuned(id);
     };
     return { el, sync };
@@ -654,7 +640,7 @@ export class BasemapButton {
     }
     head.hidden = !settings && !items.length;
     const els: HTMLElement[] = settings ? [head, settings.el] : [head];
-    const rows = new Map<string, HTMLElement>();
+    const rows = new Map<string, HTMLElement[]>();
     const row = (it: OverlayItem) => {
       const el = document.createElement('label');
       el.className = 'basemap-overlay-sub';
@@ -662,14 +648,20 @@ export class BasemapButton {
       const input = document.createElement('input');
       input.type = 'checkbox';
       input.checked = it.on;
-      const o = { input, on: it.on };
+      const o = { input, on: it.on, gear: undefined as HTMLButtonElement | undefined, filtered: it.settings?.filtered };
       this.overlays.set(it.id, o);
       input.addEventListener('change', () => { o.on = input.checked; this.sync(); it.onChange(input.checked); });
       el.append(input, ` ${it.label}`);
-      rows.set(it.id, el);
-      return el;
+      const parts: HTMLElement[] = [el];
+      if (it.settings) {
+        el.append(o.gear = this.gear(it.settings));
+        it.settings.el.addEventListener('change', () => this.sync());
+        parts.push(it.settings.el);
+      }
+      rows.set(it.id, parts);
+      return parts;
     };
-    for (const it of items) els.push(row(it));
+    for (const it of items) els.push(...row(it));
     if (this.overlaysAt) this.overlaysAt.after(...els); else this.menu.append(...els);
     let end = els[els.length - 1];
     this.overlaysAt = end;
@@ -681,17 +673,18 @@ export class BasemapButton {
         const el = row(it);
         head.hidden = false;
         const wasEnd = this.overlaysAt === end;
-        end.after(el);
-        end = el;
-        if (wasEnd) this.overlaysAt = el;
+        end.after(...el);
+        end = el[el.length - 1];
+        if (wasEnd) this.overlaysAt = end;
         this.sync();
       },
       remove: (id) => {
         const el = rows.get(id);
         if (!el) return;
-        if (end === el) end = (el.previousElementSibling as HTMLElement | null) ?? head;
-        if (this.overlaysAt === el) this.overlaysAt = end;
-        el.remove();
+        const last = el[el.length - 1];
+        if (end === last) end = (el[0].previousElementSibling as HTMLElement | null) ?? head;
+        if (this.overlaysAt === last) this.overlaysAt = end;
+        for (const part of el) part.remove();
         rows.delete(id);
         head.hidden = !settings && !rows.size;
         this.overlays.delete(id);

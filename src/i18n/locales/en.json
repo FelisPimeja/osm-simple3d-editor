@@ -2072,5 +2072,8 @@
   "Контур: общие параметры готовы. «Применить» или Enter — сохранить весь выбор.": "Contour: shared parameters are ready. Apply or Enter — save the entire selection.",
   "Shift+клик по дуге или филе — добавить или убрать из выбора. Общая панель задаёт радиус и число промежуточных вершин; угол доступен, если выбраны только дуги.": "Shift+click an arc or fillet to add or remove it from the selection. The shared panel sets radius and intermediate vertex count; angle is available when only arcs are selected.",
   "Разные значения показаны пустым полем «Разные». «Применить» или Enter — сохранить весь выбор одним действием; Esc — снять выбор и отменить предпросмотр.": "Different values appear as an empty field marked Mixed. Apply or Enter — save the entire selection in one action; Esc — clear the selection and cancel the preview.",
-  "location=underground противоречит building:levels={levels}: building:levels задаёт число надземных этажей. Проверьте расположение здания; подземные этажи задаются building:levels:underground.": "location=underground conflicts with building:levels={levels}: building:levels specifies the number of above-ground floors. Check the building location; underground floors are specified by building:levels:underground."
+  "location=underground противоречит building:levels={levels}: building:levels задаёт число надземных этажей. Проверьте расположение здания; подземные этажи задаются building:levels:underground.": "location=underground conflicts with building:levels={levels}: building:levels specifies the number of above-ground floors. Check the building location; underground floors are specified by building:levels:underground.",
+  "По высоте": "Elevation",
+  "Сдвиг вверх (минус — вниз), м": "Shift up (negative — down), m",
+  "Настройки смещения слоя": "Layer offset settings"
 }

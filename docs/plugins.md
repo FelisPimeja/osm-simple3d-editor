@@ -129,13 +129,16 @@ export function activate(api) {
 |---|---|
 | `apiVersion` | `1` |
 | `addPointCloudOverlay()` | Create a view-only 3D point cloud in the building renderer. See below. |
-| `addOverlayToggle(id, label, title, onChange)` | Add an initially unchecked checkbox to "Plugin layers". Returns `{ set(on) }`; calls `onChange` when changed. Removed on disable. |
+| `addOverlayToggle(id, label, title, onChange, settings?)` | Add a checkbox to "Plugin layers". Optional `{ el, title, filtered, sync? }` adds collapsible per-layer settings with a modified-state indicator. Returns `{ set(on) }`; removed on disable. |
+| `createOffsetSettings({ getOffset, onChange, vertical? })` | Standard layer offset fields and reset, shared with imagery. Offsets are `{ east, north, up? }` in metres. Returns the settings object accepted by `addOverlayToggle`; `vertical: true` adds elevation. |
+| `isTerrainEnabled()`, `setTerrainEnabled(on)` | Read or change the editor terrain preference; updates its normal control and persistence. Terrain is temporarily unavailable in focused-building mode. |
+| `onTerrainChange(cb)` | Subscribe to terrain preference updates; removed on plugin disable. |
 | `lang` | UI language: `'ru'` or `'en'`. Plugins keep their own strings. |
 | `tr(text, params?)` | Translate an editor UI string (Russian source strings, see `src/i18n`). |
 | `registerPhotoService(service, label, title)` | Add a street-level photo layer based on vector tiles of points to "Photos and panoramas". `service` implements `PhotoService` from `src/view/street-photos.ts`; see `src/view/panoramax.ts`. |
 | `addPhotoToggle(id, label, title, onChange)` | Add a checkbox to "Photos and panoramas" for a service the plugin shows by its own means. The state is remembered; `onChange(true)` is also called on start if the box was ticked. Returns `{ set(on) }`. |
 | `onMapClick(cb)` | `cb([lng, lat], { onObject, zoom })` on a map click outside tools, after checking rendered photo points from all enabled services. Return `true` if the plugin handled the click. `zoom` is the current MapLibre camera zoom (useful for hitting raster overlay symbols). `onObject` is true when the click hits a building or another editor object; leave those clicks to selection unless the user clicked an overlay symbol over it. |
-| `openPanel(title)` | The shared photo window used by Mapillary, Panoramax and panorama plugins. Opening it replaces the previous viewer and calls its `onClose` handlers; position and size remain the same for all services in the current editor session. Each viewer receives its own body, so late work from a closed viewer cannot replace the current content. Returns `{ body, setTitle(t), close(), onClose(cb) }`; put your content into `body`. |
+| `openPanel(title, options?)` | With `{ dock: 'right' }`, creates an independent standard panel in the right column, using normal collapse/accordion behaviour and shared `.panel-form` styles. Collapse preserves content and does not close it. Without options: the shared photo window used by Mapillary, Panoramax and panorama plugins. Opening it replaces the previous viewer and calls its `onClose` handlers; position and size remain the same for all services in the current editor session. Each viewer receives its own body, so late work from a closed viewer cannot replace the current content. Returns `{ body, setTitle(t), close(), onClose(cb) }`; put your content into `body`. |
 | `setViewCone({ lngLat, azimuth, fov? })` | Show the viewing direction on the map (azimuth in degrees from north). Call with no argument to remove it. |
 | `addRasterOverlay({ attribution, minzoom?, maxzoom, loadTile })` | Add a raster coverage overlay. `loadTile(z, x, y, signal)` returns a PNG/JPEG `ArrayBuffer` in Web Mercator (256 px). Returns `{ setVisible(on) }`; initially hidden, restored after style changes, removed when the plugin is disabled. Requests are aborted through `signal`. |
 | `addPointOverlay({ attribution, iconSvg, minzoom?, loadPoints, onClick })` | Add upright point symbols from GeoJSON. `loadPoints([west, south, east, north], zoom, signal)` returns a FeatureCollection; point properties include `id` and optional `height` (metres above ground). `onClick(id)` runs when the rendered icon is clicked, before building selection and generic `onMapClick` searches. Returns `{ setVisible(on) }`; requests cancel when the view changes or the layer is disabled. Restored after style changes and removed with the plugin. |
@@ -179,3 +182,22 @@ cloud.fit(); // fit the horizontal extent on the map
 Altitudes use the editor scene's datum: the flat map has ground at zero; with terrain, ground uses the selected DEM heights. The API does not transform vertical datums or drape points onto terrain. Use a manual Z offset when necessary. Rendering shares the building depth transform and remains visible when building opacity is zero. At intermediate building opacity the buildings are composited separately, so mutual depth occlusion is approximate. Clouds are rendered at the editor's 3D zoom levels. Point clouds do not participate in selection, snapping, undo, OSM uploads, or automatic source tagging. Visibility is initially on. All cloud resources are removed when the plugin is disabled.
 
 File loaders, projection libraries, controls, sample data and their tests live in the separate [osm-simple3d-lidar](https://github.com/FelisPimeja/osm-simple3d-lidar) repository. The editor only supplies the point-cloud rendering API and overlay controls. Install the plugin as a custom plugin using the instructions in its README; it requires an editor build with this API extension.
+
+### Docked controls and layer alignment
+
+Use `api.openPanel(title, { dock: 'right' })` for editor tools and data panels; the default floating photo window remains available for photo viewers. Populate its `body` using standard `hint`, `panel-note`, `server-line`, and `panel-actions` classes rather than inline layout styles. The host provides panel text, link, input and button styling. `close()` removes the panel and invokes `onClose`; collapsing its header does not invoke `onClose`.
+
+```js
+let offset = { east: 0, north: 0, up: 0 };
+const settings = api.createOffsetSettings({
+  vertical: true,
+  getOffset: () => offset,
+  onChange: value => {
+    offset = value;
+    cloud.setOffset([value.east, value.north, value.up ?? 0]);
+  },
+});
+api.addOverlayToggle('cloud', 'Point cloud', '', on => cloud.setVisible(on), settings);
+```
+
+Offsets are owned by the plugin. The standard fields, reset button, disclosure arrow and changed-state indicator are supplied by the editor. Offer `setTerrainEnabled(true)` as a user action when `isTerrainEnabled()` is false; subscribe through `onTerrainChange` to keep that offer current. Changing terrain does not change the cloud's manual offsets or vertical datum.

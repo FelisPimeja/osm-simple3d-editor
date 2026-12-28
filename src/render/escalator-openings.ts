@@ -1,3 +1,5 @@
+import { stairsCount } from './stairs-count';
+export { stairsCount } from './stairs-count';
 import { trimCoplanarWalls } from './shell-trim';
 import polygonClipping, { type MultiPolygon } from 'polygon-clipping';
 import type { Pt } from './building-geometry';
@@ -10,8 +12,6 @@ export interface EscalatorCut { line: Pt[]; bottom: number; top: number; width: 
   noHole?: boolean;
   /** Общий проём группы параллельных эскалаторов: ширина без ограничения одиночного. */
   group?: boolean }
-/** Число ступеней лестницы на подъём height. */
-export const stairsCount = (e: Pick<EscalatorCut, 'steps' | 'top' | 'bottom'>) => e.steps ?? Math.max(1, Math.round((e.top - e.bottom) / 0.17));
 /** Толщина плиты под лестницей (от линии внутренних углов ступеней). */
 export const STAIRS_SLAB = 0.2;
 const landingOf = (e: EscalatorCut, length: number) => e.stairs ? 0 : escalatorLanding(length);

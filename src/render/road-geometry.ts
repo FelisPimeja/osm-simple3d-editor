@@ -1,3 +1,4 @@
+import { stairsCount } from './stairs-count';
 import { LEVEL_HEIGHT, looseLength } from '../osm/heights';
 import { exposedParapet, type ParapetCover } from './bridge-parapets';
 import { isBridge, isIndoorRoad, isElevated, isRailTags, isTunnel, MinHeap, ROAD_LINE_KINDS, roadLevel, roadFloor, roadLineKind, SURFACE_KINDS, type RoadArea, type RoadAreaKind, type RoadWay, kerbHeight } from '../osm/roads';
@@ -3210,7 +3211,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       height[e.b] = za + (zb - za) * walked / distance - base[e.b];
     }
   });
-  const drawn = edges.map((e, ei) => (flatIndoor[e.way] && supportByEdge.has(ei)) || wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS);
+  const drawn = edges.map((e, ei) => (flatIndoor[e.way] && supportByEdge.has(ei)) || wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS
+    || (ways[e.way].tags.highway === 'steps' && !!terrain && Math.abs(base[e.a] - base[e.b]) > GROUND_EPS));
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
   edges.forEach((e, i) => { if (drawn[i]) { drawnAdj[e.a].push(i); drawnAdj[e.b].push(i); } });
   const widths = ways.map((w) => roadWidth(w.tags));
@@ -3785,6 +3787,54 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     return { p: [p[0] + mx * sign * run, p[1] + my * sign * run], z: Math.max(0, h - run / SLOPE_RUN) };
   };
 
+  // One vertical step grid per way, shared across densified segments and bends.
+  // Use absolute elevations so terrain does not tilt the horizontal treads.
+  const stairSpans = new Map<number, { min: number; max: number; rise: number }>();
+  for (const e of edges) if (ways[e.way].tags.highway === 'steps') {
+    const za = base[e.a] + height[e.a], zb = base[e.b] + height[e.b];
+    const span = stairSpans.get(e.way) ?? { min: Infinity, max: -Infinity, rise: 0 };
+    span.min = Math.min(span.min, za, zb); span.max = Math.max(span.max, za, zb);
+    stairSpans.set(e.way, span);
+  }
+  for (const [wi, span] of stairSpans) {
+    const explicit = Number(ways[wi].tags.step_count);
+    const count = stairsCount({ bottom: span.min, top: span.max,
+      steps: Number.isInteger(explicit) && explicit > 0 ? Math.min(10000, explicit) : undefined });
+    span.rise = (span.max - span.min) / Math.min(10000, count);
+  }
+  const stairTop = (ei: number, La: number[], Ra: number[], Lb: number[], Rb: number[], ha: number, hb: number, color: Rgb, out = solid, colors = solidC) => {
+    const e = edges[ei], span = stairSpans.get(e.way);
+    const za = base[e.a] + ha, zb = base[e.b] + hb;
+    if (!span || span.rise < 1e-5 || Math.abs(zb - za) < 1e-5) return false;
+    const low = Math.min(za, zb), high = Math.max(za, zb);
+    const stations = [low];
+    for (let k = Math.floor((low - span.min) / span.rise + 1e-6) + 1;
+      span.min + k * span.rise < high - 1e-6; k++) stations.push(span.min + k * span.rise);
+    stations.push(high);
+    const point = (z: number, left: boolean, top: number) => {
+      const t = (z - za) / (zb - za), a = left ? La : Ra, b = left ? Lb : Rb;
+      const x = a[0] + (b[0] - a[0]) * t, y = a[1] + (b[1] - a[1]) * t;
+      return [x, y, top - baseOnWay(x, y, e.way)];
+    };
+    const stepQuad = (a: number[], b: number[], c: number[], d: number[]) => {
+      if (zb > za) quad(out, colors, color, a, b, c, d);
+      else quad(out, colors, color, d, c, b, a);
+    };
+    for (let i = 1; i < stations.length; i++) {
+      const a = stations[i - 1], b = stations[i];
+      const z = Math.min(span.max, span.min + Math.ceil(((a + b) / 2 - span.min) / span.rise - 1e-6) * span.rise);
+      const A = point(a, true, z), B = point(a, false, z), C = point(b, false, z), D = point(b, true, z);
+      stepQuad(A, B, C, D);
+      // Risers only at actual step boundaries, never at arbitrary subdivision vertices.
+      if (Math.abs((a - span.min) / span.rise - Math.round((a - span.min) / span.rise)) < 1e-5)
+        stepQuad(point(a, true, a), point(a, false, a), B, A);
+      // Close the wedges above the existing sloping slab/retaining wall.
+      stepQuad(point(a, true, a), A, D, point(b, true, b));
+      stepQuad(point(b, false, b), C, B, point(a, false, a));
+    }
+    return true;
+  };
+
   const usedWays = new Set<number>();
   const cuts: number[] = [];
   edges.forEach((e, ei) => {
@@ -3823,18 +3873,21 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       quad(solid, solidC, top, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
       return;
     }
-    const tunnel = isTunnel(tags) || (!indoor && !isBridge(tags) && ha <= 0 && hb <= 0);
+    const terrainSteps = tags.highway === 'steps' && !!terrain;
+    const tunnel = isTunnel(tags) || (!indoor && !isBridge(tags) && !terrainSteps && ha <= 0 && hb <= 0);
     if (tunnel) {
       // Коробка тоннеля: пол, стены, потолок — полупрозрачно; выемка (спуск к тоннелю) — без потолка
       const roof = isTunnel(tags);
       const ca = Math.min(ha + TUNNEL_CLEARANCE_M, roof ? Infinity : 0), cb = Math.min(hb + TUNNEL_CLEARANCE_M, roof ? Infinity : 0);
-      quad(glass, glassC, TUNNEL, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
+      if (tags.highway !== 'steps' || !stairTop(ei, La, Ra, Lb, Rb, ha, hb, TUNNEL, glass, glassC))
+        quad(glass, glassC, TUNNEL, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
       quad(glass, glassC, TUNNEL, at(La, ha), at(Lb, hb), at(Lb, roof ? cb : 0), at(La, roof ? ca : 0));
       quad(glass, glassC, TUNNEL, at(Ra, ha), at(Rb, hb), at(Rb, roof ? cb : 0), at(Ra, roof ? ca : 0));
       if (roof) quad(glass, glassC, TUNNEL, at(La, ca), at(Ra, ca), at(Rb, cb), at(Lb, cb));
       return;
     }
-    quad(solid, solidC, top, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
+    if (tags.highway !== 'steps' || !stairTop(ei, La, Ra, Lb, Rb, ha, hb, top))
+      quad(solid, solidC, top, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
     if (rail) {
       // Два рельса по оси пути: колея 1520 мм (узкоколейка — 750), рельс 0,1 × 0,15 м
       const af = 2 / vertexWidth[e.a], bf = 2 / vertexWidth[e.b];

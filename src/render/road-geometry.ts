@@ -3153,6 +3153,38 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     }
     for(let v=0;v<n;v++)if(parent[v]>=0){const p=planes.get(find(v))!;height[v]=(p.building??p.explicit??p.fallback)-base[v];}
   }
+  // A short unlevelled link on a parking roof can connect two levelled
+  // roads. General ramp smoothing runs before the floor planes are resolved,
+  // leaving the link's intermediate samples below its two corrected ends.
+  const flatLevelConnector = new Uint8Array(ways.length);
+  const connectorEdges: number[][] = ways.map(() => []);
+  edges.forEach((e, ei) => connectorEdges[e.way].push(ei));
+  connectorEdges.forEach((list, wi) => {
+    const tags = ways[wi].tags;
+    if (!list.length || level[wi] <= 0 || tags.level !== undefined || inclined(tags)
+      || isBridge(tags) || isTunnel(tags) || isRailTags(tags) || tags.highway === 'steps') return;
+    const start = edges[list[0]].a, end = edges[list.at(-1)!].b;
+    const floorAt = (v: number) => adj[v].map(ei => edges[ei].way)
+      .filter(w => w !== wi && flatIndoor[w] && level[w] === level[wi]).map(w => roadFloors[w]);
+    const left = floorAt(start), right = floorAt(end);
+    if (!left.some(floor => floor !== undefined && right.includes(floor))) return;
+    const z = base[start] + height[start];
+    if (Math.abs(base[end] + height[end] - z) > .01) return;
+    if (list.slice(0, -1).some(ei => adj[edges[ei].b].some(fj => edges[fj].way !== wi))) return;
+    const supports = list.map(ei => {
+      const e = edges[ei], point: [number, number] = [(xs[e.a] + xs[e.b]) / 2, (ys[e.a] + ys[e.b]) / 2];
+      return obs.filter(o => !o.floorOnly && supportsWay(o, wi) && contains(o, point)
+        && o.surface !== undefined && Math.abs(o.surface - z) < .101);
+    });
+    if (supports.some(list => !list.length)) return;
+    flatLevelConnector[wi] = 1;
+    list.forEach((ei, i) => {
+      const e = edges[ei];
+      height[e.a] = z - base[e.a]; height[e.b] = z - base[e.b];
+      supportByEdge.set(ei, supports[i]);
+    });
+  });
+
   // Preserve the junction elevations, but interpolate an explicitly inclined
   // road by distance along its centreline after the general network smoothing.
   const constantGrade = ways.map(w => inclined(w.tags) && w.tags.highway !== 'steps'
@@ -3873,7 +3905,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const tags = ways[e.way].tags;
     const [lax, lay] = leftAt(ei, e.a), [lbx, lby] = leftAt(ei, e.b);
     const ax = xs[e.a], ay = ys[e.a], bx = xs[e.b], by = ys[e.b];
-    const indoor = isIndoorRoad(tags) && !isBridge(tags) && !isTunnel(tags);
+    const indoor = (isIndoorRoad(tags) || !!flatLevelConnector[e.way]) && !isBridge(tags) && !isTunnel(tags);
     const support = buildingSurface[ei];
     const offset = indoor ? (support ?? 0) + INDOOR_ROAD_Z : 0;
     const rail = isRailTags(tags);

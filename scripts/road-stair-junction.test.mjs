@@ -16,7 +16,7 @@ const distance=(p,a,b)=>{
 };
 for(const width of [undefined,'4.2'])test(`way/1313113740 keeps its own stair width (width=${width??'default'})`,()=>{
  const ways=fixture.map(w=>w.id===1313113740?{...w,tags:{...w.tags,...(width?{width}:{})}}:w);
- const wi=ways.findIndex(w=>w.id===1313113740),axis=ways[wi].coords.map(local),half=Number(width??2.5)/2;
+ const wi=ways.findIndex(w=>w.id===1313113740),axis=ways[wi].coords.map(local),half=Number(width??2.5)/2-.15;
  const mesh=buildRoadMesh(ways,local,[],false);let count=0,max=0;
  for(let t=0;t<mesh.solid.ways.length;t++){
   if(mesh.solid.ways[t]!==wi||!isDeckSurfaceFace(mesh.solid.colors,t))continue;

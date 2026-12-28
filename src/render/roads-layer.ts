@@ -472,6 +472,11 @@ export class RoadsLayer implements CustomLayerInterface {
       for (let t = 0; t < part.ways.length; t++) if (f(part.ways[t])) idx.push(t * 3, t * 3 + 1, t * 3 + 2);
       mesh.geometry.setIndex(idx);
     }
+    if (this.stairGroundShadow) {
+      const idx: number[] = [];
+      if (f) this.stairGroundShadowWays.forEach((way, t) => { if (f(way)) idx.push(t * 3, t * 3 + 1, t * 3 + 2); });
+      this.stairGroundShadow.geometry.setIndex(f ? idx : null);
+    }
   }
 
   /** Модель дорог скрыта отладкой: не рисуется и не даёт теней. */
@@ -485,6 +490,8 @@ export class RoadsLayer implements CustomLayerInterface {
   private volumes?: { caps: THREE.Mesh; sides: THREE.Mesh };
   private readonly roadShadows = new RoadShadowMap();
   private parapetShadows?: THREE.DataTexture;
+  private stairGroundShadow?: THREE.Mesh;
+  private stairGroundShadowWays: number[] = [];
   /** Чужие теневые объёмы (здания): их тень тоже ложится на полотно. */
   otherVolumes?: () => { caps: THREE.Mesh; sides: THREE.Mesh; model: THREE.Matrix4 }[];
   /**
@@ -532,22 +539,30 @@ export class RoadsLayer implements CustomLayerInterface {
   /** Use the same caster faces and height cutoff as the ground projection. */
   private buildDeckVolumes({ positions: pos, colors, ways }: RoadPart) {
     const top: number[] = [];
-    const mapCasters: number[] = [], owners: number[] = [];
+    const mapCasters: number[] = [], owners: number[] = [], stairCasters: number[] = [];
     for (let i = 0; i < pos.length; i += 9) {
-      if (Math.max(pos[i + 2], pos[i + 5], pos[i + 8]) < BRIDGE_SHADE_LIFT) continue;
+      const stairWall = this.ways[ways[i / 9]]?.tags.highway === 'steps' && isParapetFace(colors, i / 9);
+      // A wall that reaches the ground must cast all the way to its foot.
+      // The road ramp cutoff would leave a detached shadow strip at z=1 m.
+      const lift = stairWall ? 0 : BRIDGE_SHADE_LIFT;
+      if (stairWall) {
+        for (let k = 0; k < 9; k++) stairCasters.push(pos[i + k]);
+        this.stairGroundShadowWays.push(ways[i / 9]);
+      }
+      if (Math.max(pos[i + 2], pos[i + 5], pos[i + 8]) < lift) continue;
       const start = top.length;
-      if (Math.min(pos[i + 2], pos[i + 5], pos[i + 8]) >= BRIDGE_SHADE_LIFT) {
+      if (Math.min(pos[i + 2], pos[i + 5], pos[i + 8]) >= lift) {
         for (let k = 0; k < 9; k++) top.push(pos[i + k]);
       } else {
         const polygon: number[][] = [];
         for (let k = 0; k < 9; k += 3) {
           const a = i + k, b = i + (k + 3) % 9;
           const az = pos[a + 2], bz = pos[b + 2];
-          const above = az >= BRIDGE_SHADE_LIFT;
+          const above = az >= lift;
           if (above) polygon.push([pos[a], pos[a + 1], az]);
-          if (above !== (bz >= BRIDGE_SHADE_LIFT)) {
-            const t = (BRIDGE_SHADE_LIFT - az) / (bz - az);
-            polygon.push([pos[a] + (pos[b] - pos[a]) * t, pos[a + 1] + (pos[b + 1] - pos[a + 1]) * t, BRIDGE_SHADE_LIFT]);
+          if (above !== (bz >= lift)) {
+            const t = (lift - az) / (bz - az);
+            polygon.push([pos[a] + (pos[b] - pos[a]) * t, pos[a + 1] + (pos[b + 1] - pos[a + 1]) * t, lift]);
           }
         }
         for (let k = 1; k + 1 < polygon.length; k++) top.push(...polygon[0], ...polygon[k], ...polygon[k + 1]);
@@ -564,8 +579,12 @@ export class RoadsLayer implements CustomLayerInterface {
     if (!top.length) return;
     this.roadShadows.setGeometry(Float32Array.from(mapCasters), Uint8Array.from(owners));
     const built = buildVolumes(top, [[0, top.length / 3]]);
-    const mesh = (a: Float32Array) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g); m.frustumCulled = false; return m; };
+    const mesh = (a: Float32Array, material?: THREE.Material) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(a, 3)); const m = new THREE.Mesh(g, material); m.frustumCulled = false; return m; };
     this.volumes = { caps: mesh(built.caps), sides: mesh(built.sides) };
+    if (stairCasters.length) {
+      this.stairGroundShadow = mesh(Float32Array.from(stairCasters), SOLID);
+      this.stairGroundShadow.geometry.computeVertexNormals();
+    }
     // Keep the entire closed volume behind its caster, including its sides.
     // A depth-only cap offset leaves side faces intersecting nearly coplanar
     // ramp/junction receivers, so their stencil classification flickers with zoom.
@@ -588,7 +607,9 @@ export class RoadsLayer implements CustomLayerInterface {
   shadowCasters(): ShadeCasters[] {
     if (!this.enabled || this.hidden() || this.modelHidden) return [];
     const objects = this.meshes.filter((m) => m.userData.part === 0);
-    return objects.length ? [{ objects, model: this.model, height: BRIDGE_SHADE_HEIGHT, lift: BRIDGE_SHADE_LIFT }] : [];
+    const casters: ShadeCasters[] = objects.length ? [{ objects, model: this.model, height: BRIDGE_SHADE_HEIGHT, lift: BRIDGE_SHADE_LIFT }] : [];
+    if (this.stairGroundShadow) casters.push({ objects: [this.stairGroundShadow], model: this.model, height: BRIDGE_SHADE_HEIGHT, lift: 0 });
+    return casters;
   }
 
   setEnabled(on: boolean) {
@@ -1075,6 +1096,9 @@ export class RoadsLayer implements CustomLayerInterface {
     this.roadShadows.setGeometry();
     this.parapetShadows?.dispose();
     this.parapetShadows = undefined;
+    this.stairGroundShadow?.geometry.dispose();
+    this.stairGroundShadow = undefined;
+    this.stairGroundShadowWays = [];
     for (const mesh of this.meshes) { mesh.geometry.dispose(); this.scene.remove(mesh); }
     for (const lines of this.edges) { lines.geometry.dispose(); this.scene.remove(lines); }
     this.edges = [];

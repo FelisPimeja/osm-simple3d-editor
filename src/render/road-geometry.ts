@@ -1,3 +1,4 @@
+import { placeStairLandings } from './stair-profile';
 import { stairsCount } from './stairs-count';
 import { LEVEL_HEIGHT, looseLength } from '../osm/heights';
 import { exposedParapet, type ParapetCover } from './bridge-parapets';
@@ -1313,7 +1314,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (a === b) continue;
       const len = Math.hypot(xs[b] - xs[a], ys[b] - ys[a]);
       // Мост — хотя бы с точкой посередине: короткому без пересечений есть где подняться горбом
-      const steps = Math.max(isBridge(w.tags) ? 2 : 1, Math.ceil(len / DENSIFY_M));
+      const steps = Math.max(w.tags.highway === 'steps' ? 3 : isBridge(w.tags) ? 2 : 1, Math.ceil(len / DENSIFY_M));
       const ts: number[] = [];
       for (let s = 1; s < steps; s++) ts.push(s / steps);
       // Лестница — с узлами на краях площадок (STEPS_LANDING_M от концов марша)
@@ -1321,7 +1322,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         if (k === 1 && stairLandings[wi][0] < len) ts.push(stairLandings[wi][0] / len);
         if (k === ids.length - 1 && stairLandings[wi][1] < len) ts.push(1 - stairLandings[wi][1] / len);
         ts.sort((x, y) => x - y);
-        for (let i = ts.length - 1; i > 0; i--) if ((ts[i] - ts[i - 1]) * len < 0.5) ts.splice(ts[i] === stairLandings[wi][0] / len || ts[i] === 1 - stairLandings[wi][1] / len ? i - 1 : i, 1);
+        for (let i = ts.length - 1; i > 0; i--) if ((ts[i] - ts[i - 1]) * len < 1e-6) ts.splice(ts[i] === stairLandings[wi][0] / len || ts[i] === 1 - stairLandings[wi][1] / len ? i - 1 : i, 1);
       }
       let prev = a;
       for (const t of ts) {
@@ -2741,31 +2742,6 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     mergeLevel();
   }
 
-  // --- Лестничный марш — прямой от конца до конца, без переломов (у краёв — короткие ровные площадки STEPS_LANDING_M:
-  // стык с дорожкой ровный). Отрезки пути идут подряд — от первого узла к последнему
-  {
-    const firstEdge = new Int32Array(ways.length).fill(-1), lastEdge = new Int32Array(ways.length).fill(-1);
-    edges.forEach((e, ei) => { if (firstEdge[e.way] < 0) firstEdge[e.way] = ei; lastEdge[e.way] = ei; });
-    ways.forEach((w, wi) => {
-      if (w.tags.highway !== 'steps' || firstEdge[wi] < 0 || cascadeWays.has(wi)) return;
-      const vs = [edges[firstEdge[wi]].a], ds = [0];
-      for (let ei = firstEdge[wi]; ei <= lastEdge[wi]; ei++) { vs.push(edges[ei].b); ds.push(ds[ds.length - 1] + len(edges[ei])); }
-      const total = ds[ds.length - 1];
-      if (vs.length < 3 || total <= 0) return;
-      const h0 = height[vs[0]], h1 = height[vs[vs.length - 1]];
-      // Площадки — если марш между ними не круче STEPS_MAX_GRADE, иначе короче (вплоть до нуля)
-      const [wantA, wantB] = stairLandings[wi];
-      const scale = Math.max(0, Math.min(1, (total - Math.abs(h1 - h0) / STEPS_MAX_GRADE) / (wantA + wantB)));
-      const landA = wantA * scale, landB = wantB * scale, run = total - landA - landB;
-      for (let i = 1; i < vs.length - 1; i++) {
-        // Средние узлы марша, где к нему примыкают другие пути, не трогаем
-        if (adj[vs[i]].length > 2) continue;
-        const t = run > 1e-3 ? Math.max(0, Math.min(1, (ds[i] - landA) / run)) : ds[i] / total;
-        height[vs[i]] = h0 + (h1 - h0) * t;
-      }
-    });
-  }
-
   // --- Общий профиль параллельных подходов: встречные проезжие части и тротуары одной насыпи поднимаются каждая к
   // своему мосту, а их мосты начинаются не напротив — профили расходятся на метр-полтора, ленты не стыкуются (щель
   // и боковые стенки посреди насыпи). Вершина подхода поднимается до соседней параллельной ленты рядом (не выше
@@ -3211,6 +3187,47 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       height[e.b] = za + (zb - za) * walked / distance - base[e.b];
     }
   });
+  const originalStairVertices = new Set([...vertexOf.values(), ...elevatorVertex.values()]);
+  let stairSamplesMoved = false;
+  // После всех сглаживаний сети: иначе горизонтальные площадки снова превращаются в переходные уклоны.
+  // Абсолютные отметки сохраняют горизонтальность площадок и постоянный уклон марша на рельефе.
+  // --- Лестничный марш — прямой от конца до конца, без переломов (у краёв — короткие ровные площадки STEPS_LANDING_M:
+  // стык с дорожкой ровный). Отрезки пути идут подряд — от первого узла к последнему
+  {
+    const firstEdge = new Int32Array(ways.length).fill(-1), lastEdge = new Int32Array(ways.length).fill(-1);
+    edges.forEach((e, ei) => { if (firstEdge[e.way] < 0) firstEdge[e.way] = ei; lastEdge[e.way] = ei; });
+    ways.forEach((w, wi) => {
+      if (w.tags.highway !== 'steps' || firstEdge[wi] < 0 || cascadeWays.has(wi)) return;
+      const vs = [edges[firstEdge[wi]].a], ds = [0];
+      for (let ei = firstEdge[wi]; ei <= lastEdge[wi]; ei++) { vs.push(edges[ei].b); ds.push(ds[ds.length - 1] + len(edges[ei])); }
+      const total = ds[ds.length - 1];
+      if (vs.length < 3 || total <= 0) return;
+      const h0 = base[vs[0]] + height[vs[0]], h1 = base[vs[vs.length - 1]] + height[vs[vs.length - 1]];
+      // Площадки — если марш между ними не круче STEPS_MAX_GRADE, иначе короче (вплоть до нуля)
+      const [wantA, wantB] = stairLandings[wi];
+      const scale = Math.max(0, Math.min(1, (total - Math.abs(h1 - h0) / STEPS_MAX_GRADE) / (wantA + wantB)));
+      const landA = wantA * scale, landB = wantB * scale, run = total - landA - landB;
+      const samples = placeStairLandings(vs.map(v => ({ x: xs[v], y: ys[v], base: base[v], original: originalStairVertices.has(v) })), landA, landB);
+      for (let i = 1; i < vs.length - 1; i++) {
+        const v = vs[i], sample = samples[i];
+        if (!originalStairVertices.has(v)) {
+          stairSamplesMoved ||= Math.abs(ds[i] - sample.d) > 1e-6;
+          xs[v] = sample.x; ys[v] = sample.y; base[v] = sample.base;
+        }
+        ds[i] = sample.d;
+        // Средние узлы марша, где к нему примыкают другие пути, не трогаем
+        if (adj[vs[i]].length > 2) continue;
+        const t = run > 1e-3 ? Math.max(0, Math.min(1, (ds[i] - landA) / run)) : ds[i] / total;
+        height[vs[i]] = h0 + (h1 - h0) * t - base[vs[i]];
+      }
+    });
+  }
+
+  if (stairSamplesMoved) {
+    grid.clear();
+    edges.forEach((_, ei) => { for (const k of cells(ei)) { const list = grid.get(k); if (list) list.push(ei); else grid.set(k, [ei]); } });
+  }
+
   const drawn = edges.map((e, ei) => (flatIndoor[e.way] && supportByEdge.has(ei)) || wayHeight[e.way] !== undefined || Math.max(Math.abs(height[e.a]), Math.abs(height[e.b])) > GROUND_EPS
     || (ways[e.way].tags.highway === 'steps' && !!terrain && Math.abs(base[e.a] - base[e.b]) > GROUND_EPS));
   const drawnAdj: number[][] = Array.from({ length: n }, () => []);
@@ -3696,7 +3713,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       .map(([p, q]) => [p, q].map(p => [p[0] - dx, p[1] - dy, p[2]]));
   };
   const parapetCaps = new Map<string, { way: number; points: number[][] } | null>();
-  const parapet = (ei: number, side: number, exposed: ReturnType<typeof exposedDeckSide>) => {
+  const parapet = (ei: number, side: number, exposed: ReturnType<typeof exposedDeckSide>, toGround = false) => {
     const e = edges[ei];
     const [ax, ay] = leftAt(ei, e.a), [bx, by] = leftAt(ei, e.b);
     const sideIndex = side > 0 ? 0 : 1;
@@ -3723,19 +3740,27 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     };
     for (const [p, q] of exposed) {
       const pt = top(p), qt = top(q);
-      quad(solid, solidC, PARAPET, p, q, qt, pt);
+      const bottom = (v: number[]) => toGround ? [v[0], v[1], Math.min(v[2], terrain ? terrainAt(terrain, v[0], v[1]) - baseOnWay(v[0], v[1], e.way) : 0)] : v;
+      const pb = bottom(p), qb = bottom(q);
+      quad(solid, solidC, PARAPET, pb, qb, qt, pt);
       // Inner and outer corners belong to the same cross section. Projecting
       // the inset corner onto the taper changes its station and height, so
       // adjacent end caps no longer cancel and leave subdivision outlines.
       const r = inset(p), s = inset(q), rt = [r[0], r[1], pt[2]], st = [s[0], s[1], qt[2]];
-      quad(solid, solidC, PARAPET, s, r, rt, st);
+      const rb = bottom(r), sb = bottom(s);
+      quad(solid, solidC, PARAPET, sb, rb, rt, st);
       quad(solid, solidC, PARAPET, pt, qt, st, rt);
-      cap([r, p, pt, rt]);
-      cap([q, s, st, qt]);
+      cap([rb, pb, pt, rt]);
+      cap([qb, sb, st, qt]);
     }
   };
   const rampParapet = (ei: number, a: number[], b: number[], side: number) => {
     const wi = edges[ei].way;
+    // Stair railings continue to the lower landing, including the last riser.
+    if (ways[wi].tags.highway === 'steps') {
+      parapet(ei, side, exposedDeckSide(ei, a, b), true);
+      return;
+    }
     const aboveGround = (p: number[]) => p[2] + (terrain
       ? baseOnWay(p[0], p[1], wi) - terrainAt(terrain, p[0], p[1]) : 0);
     const za = aboveGround(a), zb = aboveGround(b);
@@ -3802,7 +3827,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       steps: Number.isInteger(explicit) && explicit > 0 ? Math.min(10000, explicit) : undefined });
     span.rise = (span.max - span.min) / Math.min(10000, count);
   }
-  const stairTop = (ei: number, La: number[], Ra: number[], Lb: number[], Rb: number[], ha: number, hb: number, color: Rgb, out = solid, colors = solidC) => {
+  const stairTop = (ei: number, La: number[], Ra: number[], Lb: number[], Rb: number[], ha: number, hb: number, color: Rgb, out = solid, colors = solidC, hideSides = false) => {
     const e = edges[ei], span = stairSpans.get(e.way);
     const za = base[e.a] + ha, zb = base[e.b] + hb;
     if (!span || span.rise < 1e-5 || Math.abs(zb - za) < 1e-5) return false;
@@ -3829,8 +3854,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (Math.abs((a - span.min) / span.rise - Math.round((a - span.min) / span.rise)) < 1e-5)
         stepQuad(point(a, true, a), point(a, false, a), B, A);
       // Close the wedges above the existing sloping slab/retaining wall.
-      stepQuad(point(a, true, a), A, D, point(b, true, b));
-      stepQuad(point(b, false, b), C, B, point(a, false, a));
+      if (!hideSides) {
+        stepQuad(point(a, true, a), A, D, point(b, true, b));
+        stepQuad(point(b, false, b), C, B, point(a, false, a));
+      }
     }
     return true;
   };
@@ -3886,8 +3913,15 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (roof) quad(glass, glassC, TUNNEL, at(La, ca), at(Ra, ca), at(Rb, cb), at(Lb, cb));
       return;
     }
-    if (tags.highway !== 'steps' || !stairTop(ei, La, Ra, Lb, Rb, ha, hb, top))
-      quad(solid, solidC, top, at(La, ha), at(Ra, ha), at(Rb, hb), at(Lb, hb));
+    const stairWalls = tags.highway === 'steps' && !indoor && support === undefined && !isDeck(ei);
+    // The full-height side walls occupy the outer 15 cm on each side.
+    // Treads meet their inner faces without coplanar side wedges.
+    const insetStair = (p: number[], dx: number, dy: number, sign: number) => stairWalls
+      ? [p[0] - sign * dx * PARAPET_WIDTH_M / (widths[e.way] / 2), p[1] - sign * dy * PARAPET_WIDTH_M / (widths[e.way] / 2)] : p;
+    const stairLa = insetStair(La, lax, lay, 1), stairRa = insetStair(Ra, lax, lay, -1);
+    const stairLb = insetStair(Lb, lbx, lby, 1), stairRb = insetStair(Rb, lbx, lby, -1);
+    if (tags.highway !== 'steps' || !stairTop(ei, stairLa, stairRa, stairLb, stairRb, ha, hb, top, solid, solidC, stairWalls))
+      quad(solid, solidC, top, at(stairLa, ha), at(stairRa, ha), at(stairRb, hb), at(stairLb, hb));
     if (rail) {
       // Два рельса по оси пути: колея 1520 мм (узкоколейка — 750), рельс 0,1 × 0,15 м
       const af = 2 / vertexWidth[e.a], bf = 2 / vertexWidth[e.b];
@@ -3935,7 +3969,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         // Переход в мост: стенка — от низа настила, её верх не ложится на полотно швом поперёк дороги
         const meetsDeck = drawnAdj[v].some((ej) => ej !== ei && isDeck(ej));
         const top = meetsDeck ? Math.max(0, h - DECK_M) : h;
-        if (!rail) { quad(solid, solidC, EMBANKMENT, at(L, top), at(R, top), at(R, 0), at(L, 0)); continue; }
+        if (!rail) { quad(solid, solidC, stairWalls ? PARAPET : EMBANKMENT, at(L, top), at(R, top), at(R, 0), at(L, 0)); continue; }
         const l = len(e) || 1, dx = (bx - ax) / l * out, dy = (by - ay) / l * out;
         const w = Math.min(h * SLOPE_RUN, freeSide(xs[v], ys[v], dx, dy, e.way, h));
         const z = Math.max(0, h - w / SLOPE_RUN);
@@ -3974,7 +4008,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           continue;
         }
         if (!rail) {
-          quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, 0), at(A, 0));
+          if (!stairWalls) quad(solid, solidC, EMBANKMENT, at(A, ha), at(B, hb), at(B, 0), at(A, 0));
           if (!isIndoorRoad(tags) && support === undefined) rampParapet(ei, at(A, ha), at(B, hb), sign);
           continue;
         }

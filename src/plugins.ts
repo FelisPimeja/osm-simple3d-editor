@@ -79,6 +79,8 @@ export type MapClick = (lngLat: [number, number], info: { onObject: boolean; zoo
 export interface ViewCone { lngLat: [number, number]; azimuth: number; fov?: number }
 
 export interface PluginView {
+  bounds?: [number, number, number, number];
+  center?: [number, number];
   matrix: number[];
   width: number;
   height: number;
@@ -361,8 +363,11 @@ async function activate(m: PluginManifest) {
           if (stopped || !h.map.getStyle()?.layers) return;
           const map = h.map as unknown as { _camera: { transform: { getProjectionDataForCustomLayer(): { mainMatrix: ArrayLike<number> } } } };
           const matrix = Array.from(map._camera.transform.getProjectionDataForCustomLayer().mainMatrix), canvas = h.map.getCanvas();
-          const view = { matrix, width: canvas.clientWidth, height: canvas.clientHeight, zoom: h.map.getZoom() };
-          const key = `${view.width},${view.height},${matrix.join(',')}`;
+          const bounds = h.map.getBounds(), center = h.map.getCenter();
+          const view = { matrix, width: canvas.clientWidth, height: canvas.clientHeight, zoom: h.map.getZoom(),
+            bounds: [bounds.getWest(), bounds.getSouth(), bounds.getEast(), bounds.getNorth()] as [number, number, number, number],
+            center: [center.lng, center.lat] as [number, number] };
+          const key = `${view.width},${view.height},${view.bounds.join(',')},${view.center.join(',')},${matrix.join(',')}`;
           if (key === last) return; last = key;
           try { cb(view); } catch (error) { console.warn('Plugin view:', error); }
         };

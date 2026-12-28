@@ -187,12 +187,15 @@ For streaming sources, feature-detect `cloud.setChunk` and `api.onViewChange`. `
 api.onViewChange(view => {
   // view.matrix: column-major Mercator-world → homogeneous clip transform
   // view.width/height: CSS pixels; view.zoom: map zoom
+  // view.bounds: [west, south, east, north]; view.center: [lng, lat]
   // Debounce work, select visible hierarchy nodes, then fetch/decode in the plugin.
 });
 cloud.setChunk('node-0', { origin, positions, colors });
 cloud.setChunkVisible('node-0', false);
 cloud.removeChunk('node-0');
 ```
+
+Current builds also include geographic `bounds` and `center` for dataset discovery without inverting the clip matrix. These fields are optional when typing against older builds; feature-detect them before starting automatic tile discovery.
 
 View updates include camera movement, pitch, resize and terrain camera changes; identical snapshots are suppressed. Listeners are removed when the plugin is disabled. The editor supplies rendering and camera state only; HTTP Range, hierarchy/LOD selection, bounded caches and decoding remain in the plugin. A plugin should enforce a smaller memory budget than the API's absolute resource limits and account for in-flight decoding.
 

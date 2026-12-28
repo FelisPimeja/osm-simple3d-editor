@@ -69,7 +69,9 @@ const BROAD_CROWN_BASE = 0.35, NEEDLE_CROWN_BASE = 0.15;
 const shadowDisc = (r: number, z: number) => new THREE.CircleGeometry(r, 12).translate(0, 0, z);
 const BROAD_SHADOW_GEO = shadowDisc(1, 0.5);
 // Хвойная — конус от основания кроны до верхушки: тень вытянута к верхушке, а не кругом
-const NEEDLE_SHADOW_GEO = new THREE.ConeGeometry(1, 1, 6, 1, true).applyMatrix4(Z_UP).translate(0, 0, 0.5);
+const NEEDLE_SHADOW_GEO = new THREE.ConeGeometry(1, 1, 6, 1, true).toNonIndexed().applyMatrix4(Z_UP).translate(0, 0, 0.5);
+// Для отбора солнечной стороны нужны нормали граней, а не сглаженные нормали по окружности.
+NEEDLE_SHADOW_GEO.computeVertexNormals();
 
 /** Хвойная крона — три яруса конусов от z = 0 до z = 1; донья не нужны — снизу (pitch ≤ 85°) их не видно. */
 const NEEDLE_GEO = (() => {
@@ -490,7 +492,7 @@ export class TreeGroup {
   shown = false;
 
   /** Тень на земле: стволы и заместители крон (ближний вид; стволы лесов — нет). */
-  shadowCasters(): { objects: THREE.Object3D[]; groundZ?: number; top?: number }[] {
+  shadowCasters(): { objects: THREE.Object3D[]; groundZ?: number; top?: number; sunFacingOnly?: boolean }[] {
     // Тени и у дальнего плана (спрайтов): заместители — плоские диски и конусы, их рисовать дёшево
     if (!this.shown) return [];
     // Заместители крон делят с кронами матрицы экземпляров (и скрытые экземпляры тоже)
@@ -505,7 +507,7 @@ export class TreeGroup {
     // Высота дерева в долях ствола (ствол — основание кроны + 30 % кроны; лиственное ≈ 1,83, хвойное ≈ 2,5)
     return [{ objects: [this.trunks], top: 1 / (BROAD_CROWN_BASE + 0.3 * (1 - BROAD_CROWN_BASE)) }, ...this.shadowProxies.map(([crown, proxy]) => {
       const k = crown.geometry === BROAD_GEO ? BROAD_CROWN_BASE : NEEDLE_CROWN_BASE;
-      return { objects: [proxy], groundZ: -k / (1 - k) };
+      return { objects: [proxy], groundZ: -k / (1 - k), sunFacingOnly: crown.geometry === NEEDLE_GEO };
     })];
   }
   private shadowProxies?: (readonly [THREE.InstancedMesh, THREE.InstancedMesh])[];

@@ -1280,6 +1280,7 @@ export class BuildingsLayer implements CustomLayerInterface {
         if (!c.objects.length) continue;
         this.shadeCamera.projectionMatrix = main.clone().multiply(c.model);
         prepareMaterial(castMat);
+        castMat.uniforms.sunFacingOnly.value = c.sunFacingOnly ? 1 : 0;
         castMat.uniforms.groundZ.value = c.groundZ ?? 0;
         castMat.uniforms.top.value = c.top ?? 1;
         castMat.uniforms.height.value = c.height ?? 0;

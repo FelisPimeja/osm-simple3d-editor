@@ -330,14 +330,23 @@ export const SHADE_MATERIAL = new THREE.ShaderMaterial({
  * На рельефе (onBase = 1) земля — плоскость на отметке основания объекта.
  */
 export const CAST_MATERIAL = new THREE.ShaderMaterial({
-  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, top: { value: 1 }, height: { value: 0 }, k: { value: new THREE.Vector2(SUN.x / SUN.z, SUN.y / SUN.z) }, onBase: { value: 0 }, groundZ: { value: 0 }, lift: { value: -0.05 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
-  vertexShader: `uniform vec2 k; uniform float onBase; uniform float groundZ; uniform float top; uniform float height; varying float vDist; varying float vUp;
+  uniforms: { eye: { value: new THREE.Vector3() }, shadow: { value: SHADOW_STRENGTH }, grad: { value: 0 }, gradLen: { value: 1 }, top: { value: 1 }, height: { value: 0 }, k: { value: new THREE.Vector2(SUN.x / SUN.z, SUN.y / SUN.z) }, onBase: { value: 0 }, groundZ: { value: 0 }, sunFacingOnly: { value: 0 }, lift: { value: -0.05 }, buf: { value: null }, bufTexel: { value: new THREE.Vector2() } },
+  vertexShader: `uniform vec2 k; uniform float onBase; uniform float groundZ; uniform float top; uniform float height; varying float vDist; varying float vUp; varying float vSunFacing;
     ${TO_EYE}
     void main() {
       vec4 w = vec4(position, 1.0), o = vec4(0.0, 0.0, groundZ, 1.0), t = vec4(0.0, 0.0, top, 1.0);
+      vec3 n = normal;
       #ifdef USE_INSTANCING
+      // Inverse transpose for orthogonal instance axes, including nonuniform crown scaling.
+      mat3 im = mat3(instanceMatrix);
+      n /= vec3(dot(im[0], im[0]), dot(im[1], im[1]), dot(im[2], im[2]));
+      n = im * n;
       w = instanceMatrix * w; o = instanceMatrix * o; t = instanceMatrix * t;
       #endif
+      mat3 mm = mat3(modelMatrix);
+      n /= vec3(dot(mm[0], mm[0]), dot(mm[1], mm[1]), dot(mm[2], mm[2]));
+      n = mm * n;
+      vSunFacing = dot(n, vec3(k, 1.0));
       w = modelMatrix * w; o = modelMatrix * o; t = modelMatrix * t;
       // Высота объекта: задана (модели, ограждения) или от земли до верха экземпляра (деревья)
       float full = height > 0.0 ? height : max(t.z - o.z, 0.1);
@@ -352,11 +361,11 @@ export const CAST_MATERIAL = new THREE.ShaderMaterial({
       w.xyz = toEye(w.xyz);
       gl_Position = projectionMatrix * viewMatrix * w;
     }`,
-  fragmentShader: `uniform float shadow; uniform float lift; varying float vDist; varying float vUp;
+  fragmentShader: `uniform float shadow; uniform float lift; uniform float sunFacingOnly; varying float vDist; varying float vUp; varying float vSunFacing;
     uniform float grad; uniform float gradLen;
     float gradient(float dist) { return 1.0 - grad * clamp(dist / gradLen, 0.0, 1.0); }
     ${FROM_BUF}
-    void main() { if (vUp < lift) discard; float v = shadow * gradient(vDist); gl_FragColor = vec4(fromBuf(v), 1.0); }`,
+    void main() { if (vUp < lift || (sunFacingOnly > 0.5 && vSunFacing <= 0.0)) discard; float v = shadow * gradient(vDist); gl_FragColor = vec4(fromBuf(v), 1.0); }`,
   blending: THREE.CustomBlending,
   blendEquation: THREE.MaxEquation,
   blendSrc: THREE.OneFactor,
@@ -372,7 +381,8 @@ export const CAST_MATERIAL = new THREE.ShaderMaterial({
  */
 /** groundZ — земля, top — верх объекта (в координатах экземпляра); height — высота объекта, м (вместо top). */
 /** lift — ниже этой высоты над землёй, м, тени нет (у мостов — подходы у самой земли: их тень лежала бы пятном рядом). */
-export interface ShadeCasters { objects: THREE.Object3D[]; model: THREE.Matrix4; groundZ?: number; top?: number; height?: number; lift?: number }
+/** sunFacingOnly — только обращённые к солнцу грани выпуклого объёма с плоскими нормалями: единый градиент без наложения обратной стороны. */
+export interface ShadeCasters { objects: THREE.Object3D[]; model: THREE.Matrix4; groundZ?: number; top?: number; height?: number; lift?: number; sunFacingOnly?: boolean }
 
 /**
  * Те же материалы — прямо на карту, с проверкой глубины (рельеф: бровка перед тенью её закрывает): цвет карты

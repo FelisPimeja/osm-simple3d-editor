@@ -56,10 +56,42 @@ for(const defaults of [false,true])test(`simple building without height follows 
  else assert.ok(top(2)<.2);
 });
 
-test('way/651766391: explicit levels on a roof building retain the whole level',()=>{
+test('way/651766391: explicit levels place an open roof at the level height',()=>{
  const h=computeHeights({building:'roof','building:levels':'1','roof:shape':'flat'});
- assert.equal(h.min,0);assert.equal(h.wallTop,3);assert.equal(h.top,3);
+ assert.equal(h.min,3);assert.equal(h.wallTop,3);assert.equal(h.top,3);
 });
+
+for(const kind of [{building:'roof'},{'building:part':'roof'}]){
+ test(`${Object.keys(kind)[0]}: levels keep the roof open unless walls or slab thickness are explicit`,()=>{
+  const tags={...kind,'building:levels':'1','roof:shape':'flat'};
+  for(const wall of [undefined,'no','yes']){
+   const h=computeHeights({...tags,...(wall===undefined?{}:{wall})});
+   assert.equal(h.min,wall==='yes'?0:3);assert.equal(h.wallTop,3);assert.equal(h.top,3);
+  }
+  const slab=computeHeights({...tags,min_height:'2.8',height:'3'});
+  assert.equal(slab.min,2.8);assert.equal(slab.top,3);
+  const pitched=computeHeights({...tags,'roof:shape':'gabled','roof:height':'2'});
+  assert.equal(pitched.min,3);assert.equal(pitched.wallTop,3);assert.equal(pitched.top,5);
+ });
+ for(const defaults of [false,true])test(`${Object.keys(kind)[0]}: rendered roof has no ground-reaching walls (defaults=${defaults})`,()=>{
+  const layer=new BuildingsLayer('test');
+  layer.setGraphics({defaultHeight:defaults,edges:false});
+  const f={key:'way/651766391',id:651766391,type:'way',version:1,
+   kind:kind.building?'building':'part',hasParts:false,
+   tags:{...kind,'building:levels':'1','roof:shape':'flat'},
+   polygons:[{outer:[[37,55],[37.0001,55],[37.0001,55.0001],[37,55.0001]],inners:[]}]};
+  layer.setGroup('tile',[f],[37,55]);
+  layer.setFocus([f]);
+  for(const name of ['tile','@focus']){
+   const item=layer.groups.get(name).byKey.get(f.key);
+   const z=Array.from(item.positions).filter((_,i)=>i%3===2);
+   assert.ok(z.length>0);
+   assert.equal(Math.min(...z),3);
+   // The renderer gives a flat roof without explicit thickness a 10 cm slab.
+   assert.ok(Math.abs(Math.max(...z)-3.1)<1e-5);
+  }
+ });
+}
 
 for(const defaults of [false,true])test(`parts use the same heights on the map and in focus (defaults=${defaults})`,()=>{
  const layer=new BuildingsLayer('test');

@@ -87,7 +87,7 @@ import { modelObjectKey } from './osm/model-nodes';
 import { DMR, LICENSES, modelIdOf, ModelsLayer, type ModelPlacement } from './render/models-layer';
 import { barrierShape, gateWidth, isBarrierTags, isGateTags, type BarrierGate, type BarrierWay } from './osm/barriers';
 import { isWood, ringsFromMembers, rowFromWay, treeFromNode, woodFromRings, woodFromWay, type TreePoint, type TreeRow, type WoodArea, type WoodMember } from './osm/trees';
-import { isBridge, isRailTags, isTunnel, PASSAGE_HEIGHT, passageHeight, passageWidth, roadLevel, type PassageWay, type RoadAreaKind, type RoadWay } from './osm/roads';
+import { isBridge, isRailTags, isTunnel, isPassageTags, PASSAGE_HEIGHT, passageHeight, passageWidth, roadLevel, type PassageWay, type RoadAreaKind, type RoadWay } from './osm/roads';
 import { indoorLevelInfo, partLevels, withIndoorLevels, MAX_LEVEL_STEP, MIN_LEVEL_STEP, type Level, type LevelInfo } from './osm/levels';
 import { BuildingsLayer, setNodeExists, setWindowLevels, doorWings, ENTRANCE_HEIGHT, ENTRANCE_WIDTH, GARAGE_WIDTH, TOILET_DOOR_WIDTH, entranceZ, entrancePlace, levelGrid, windowOutline, windowSize, type WindowHandle, isHiddenUnderground, setGround, setInheritance, setLevelGrid, setPassages, type EntrancePlace, type GraphicsOptions, type IndoorItem, type ContextPlan, type EscalatorItem, type StairsRails, type RenderedFeature, type SnapHit, type SnapKind } from './render/buildings-layer';
 import { CONTRAST, setContrastValues } from './render/look';
@@ -125,6 +125,7 @@ import { ringInside } from './edit/inner-ring';
 import { CIRCLE_LABELS, CIRCLE_MODES, CIRCLE_TITLES, DrawTool, RECT_LABELS, RECT_MODES, RECT_TITLES, type CircleMode, type DrawShape, type RectMode } from './edit/draw-tool';
 import { suggestComment, isIndoorChange, commentBuildingName } from './edit/changeset-comment';
 import { EditSession, type ObjectEdit, type SessionSnapshot, type Tagged, type TagChange } from './edit/session';
+import { passageEditBounds, SessionPassages } from './edit/session-passages';
 import { Autosave, type SavedEdits } from './edit/autosave';
 import { onSkeletons } from './render/skeleton';
 import { perfMark, recordMs, timed } from './perf';
@@ -21434,11 +21435,16 @@ function passagesNear([w, s, e, n]: Bbox): PassageWay[] {
     const xs = p.coords.map((c) => c[0]), ys = p.coords.map((c) => c[1]);
     return { p, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] as Bbox };
   }) };
-  const created = [...createdPassages.values()].filter((p) => p.coords.some(([x, y]) => x >= w && x <= e && y >= s && y <= n));
-  return [...passageIndex.list.filter(({ box }) => box[2] >= w && box[0] <= e && box[3] >= s && box[1] <= n).map((x) => x.p), ...created];
+  const local = new Map([...createdPassages.values(), ...sessionPassages.values()].map(p => [p.id, p]));
+  const edited = [...local.values()].filter(p => {
+    const xs = p.coords.map(c => c[0]), ys = p.coords.map(c => c[1]);
+    return Math.max(...xs) >= w && Math.min(...xs) <= e && Math.max(...ys) >= s && Math.min(...ys) <= n;
+  });
+  return [...passageIndex.list.filter(({ p, box }) => !local.has(p.id) && box[2] >= w && box[0] <= e && box[3] >= s && box[1] <= n).map(x => x.p), ...edited];
 }
 /** Арки, нарисованные в сессии (новые пути): в тайлах их нет. */
 const createdPassages = new Map<string, PassageWay>();
+const sessionPassages = new SessionPassages();
 /** Арка с правками сессии: теги и ось пути (правка «Формой»); удалённая — нет. */
 /** Ось арки во время перетаскивания вершины «Формой»: вырез строится по ней, пока правка не применена. */
 const passagePreview = new Map<string, { ids: number[]; coords: LonLat[]; width?: number }>();
@@ -21447,12 +21453,10 @@ function livePassage(p: PassageWay, preview = false): PassageWay | undefined {
   if (session.isDeleted(key)) return;
   const e = session.get(key);
   const tags = e?.tags ?? p.tags;
-  if (!overpass.isVisible({ tags })) return;
+  if (!isPassageTags(tags) || !overpass.isVisible({ tags })) return;
   const pre = preview ? passagePreview.get(key) : undefined;
   if (pre) return { ...p, tags: pre.width ? { ...tags, width: writeLength(pre.width) } : tags, nodes: pre.ids, coords: pre.coords };
   if (!e) return p.id < 0 ? undefined : p;
-  // Снят tunnel=building_passage — больше не арка
-  if (e.tags.tunnel !== 'building_passage') return;
   const line = e.line ?? (e.polygons?.[0]?.outerIds ? { ids: e.polygons[0].outerIds, coords: e.polygons[0].outer } : undefined);
   return { ...p, tags: e.tags, ...(line ? { nodes: line.ids, coords: line.coords } : {}) };
 }
@@ -21589,10 +21593,9 @@ function setPassageWidth(t: ShapeTarget, f: IndoorFeature, w: number): boolean {
 
 /** Правка пути арки: объёмы здания по новой оси (вырез) и подсветка. */
 function syncPassageEdits(keys: string[]) {
-  if (!focus) { void syncMapPassageEdits(keys); return; }
-  // Арка могла только что перестать быть аркой (удалена, снят tunnel) — по всем известным арки
-  const known = new Set([...overpass.passages().map((p) => `way/${p.id}`), ...createdPassages.keys()]);
-  if (!keys.some((k) => known.has(k))) return;
+  const affected = sessionPassages.update(keys, key => session.get(key), [...overpass.passages(), ...createdPassages.values()]);
+  if (!affected.length) return;
+  if (!focus) { void syncMapPassageEdits(affected); return; }
   passagePreview.clear();
   overpassLayer.previewFocusFeatures(groupFeatures(focus).map((f) => focusFeature(focus!, withEntranceEdits(f))));
   indoorSelection = indoorSelection.map((f) => f.passage ? passageFeatures(focus!).find((x) => x.key === f.key) ?? f : f);
@@ -21603,14 +21606,11 @@ function syncPassageEdits(keys: string[]) {
  * Карта: правка арки (maxheight, width, ось «Формой») — пересобрать здания вокруг неё (вырез по новым размерам)
  * и подсветку выбранной; рамка — по прежней и новой оси.
  */
-async function syncMapPassageEdits(keys: string[]) {
-  const ids = new Set(keys.filter((k) => k.startsWith('way/')).map((k) => Number(k.slice(4))));
-  if (!ids.size) return;
-  const found = [...overpass.passages(), ...createdPassages.values()].filter((p) => ids.has(p.id));
+async function syncMapPassageEdits(found: PassageWay[]) {
   if (!found.length) return;
-  const pts = found.flatMap((p) => [...p.coords, ...(livePassage(p)?.coords ?? [])]);
-  const pad = 1e-4, xs = pts.map((c) => c[0]), ys = pts.map((c) => c[1]);
-  const [w, s, e, n] = [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) + pad, Math.max(...ys) + pad];
+  const bounds = passageEditBounds(found.flatMap(p => { const live = livePassage(p); return live ? [p, live] : [p]; }));
+  if (!bounds) return;
+  const [w, s, e, n] = bounds;
   await overpassLayer.rebuildWhere((f) => { if (!f.polygons?.length) return false; const b = featureBox(f); return b[2] >= w && b[0] <= e && b[3] >= s && b[1] <= n; });
   // Выбранная арка — с правками (теги, ось) и подсветка по новым кускам
   indoorSelection = indoorSelection.map((f) => {

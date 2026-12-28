@@ -1268,6 +1268,30 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // Лифт (узел highway=elevator) соединяет уровни, как лестничный марш, но вертикально: у каждого уровня в нём своя
   // вершина (дорожка на земле не тянется пандусом к тоннелю), а между ними — вертикальное ребро (в отладке)
   const elevatorVertex = new Map<string, number>(), elevatorShafts = new Map<number, Set<number>>();
+  // The landing reaches beyond a connected carriageway edge, rather than
+  // starting the stair flight inside the road's half width.
+  const roadsAt = new Map<number, RoadWay[]>();
+  for (const w of ways) if (!PATHS.has(w.tags.highway) && !isRailTags(w.tags)) {
+    for (const node of w.nodes) { const list = roadsAt.get(node); if (list) list.push(w); else roadsAt.set(node, [w]); }
+  }
+  const stairLandings = ways.map(w => [true, false].map(start => {
+    if (w.tags.highway !== 'steps' || w.coords.length < 2) return STEPS_LANDING_M;
+    const k = start ? 0 : w.coords.length - 1, near = start ? 1 : k - 1;
+    const p = toLocal(w.coords[k]), q = toLocal(w.coords[near]);
+    const dx = q[0] - p[0], dy = q[1] - p[1], length = Math.hypot(dx, dy) || 1;
+    let landing = STEPS_LANDING_M;
+    for (const road of roadsAt.get(w.nodes[k]) ?? []) {
+      const i = road.nodes.indexOf(w.nodes[k]);
+      for (const j of [i - 1, i + 1]) {
+        if (!road.coords[j]) continue;
+        const r = toLocal(road.coords[j]), rx = r[0] - p[0], ry = r[1] - p[1];
+        const sine = Math.abs(dx * ry - dy * rx) / (length * (Math.hypot(rx, ry) || 1));
+        landing = Math.max(landing, roadWidth(road.tags) / 2 / Math.max(.3, sine) + STEPS_LANDING_M);
+      }
+    }
+    return landing;
+  }));
+
   ways.forEach((w, wi) => {
     const ids = w.nodes.map((n, k) => {
       if (w.elevators?.includes(n)) {
@@ -1293,10 +1317,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       for (let s = 1; s < steps; s++) ts.push(s / steps);
       // Лестница — с узлами на краях площадок (STEPS_LANDING_M от концов марша)
       if (w.tags.highway === 'steps' && len > 3 * STEPS_LANDING_M) {
-        if (k === 1) ts.push(STEPS_LANDING_M / len);
-        if (k === ids.length - 1) ts.push(1 - STEPS_LANDING_M / len);
+        if (k === 1 && stairLandings[wi][0] < len) ts.push(stairLandings[wi][0] / len);
+        if (k === ids.length - 1 && stairLandings[wi][1] < len) ts.push(1 - stairLandings[wi][1] / len);
         ts.sort((x, y) => x - y);
-        for (let i = ts.length - 1; i > 0; i--) if ((ts[i] - ts[i - 1]) * len < 0.5) ts.splice(ts[i] === STEPS_LANDING_M / len || ts[i] === 1 - STEPS_LANDING_M / len ? i - 1 : i, 1);
+        for (let i = ts.length - 1; i > 0; i--) if ((ts[i] - ts[i - 1]) * len < 0.5) ts.splice(ts[i] === stairLandings[wi][0] / len || ts[i] === 1 - stairLandings[wi][1] / len ? i - 1 : i, 1);
       }
       let prev = a;
       for (const t of ts) {
@@ -2729,11 +2753,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (vs.length < 3 || total <= 0) return;
       const h0 = height[vs[0]], h1 = height[vs[vs.length - 1]];
       // Площадки — если марш между ними не круче STEPS_MAX_GRADE, иначе короче (вплоть до нуля)
-      const land = Math.max(0, Math.min(STEPS_LANDING_M, (total - Math.abs(h1 - h0) / STEPS_MAX_GRADE) / 2)), run = total - 2 * land;
+      const [wantA, wantB] = stairLandings[wi];
+      const scale = Math.max(0, Math.min(1, (total - Math.abs(h1 - h0) / STEPS_MAX_GRADE) / (wantA + wantB)));
+      const landA = wantA * scale, landB = wantB * scale, run = total - landA - landB;
       for (let i = 1; i < vs.length - 1; i++) {
         // Средние узлы марша, где к нему примыкают другие пути, не трогаем
         if (adj[vs[i]].length > 2) continue;
-        const t = run > 1e-3 ? Math.max(0, Math.min(1, (ds[i] - land) / run)) : ds[i] / total;
+        const t = run > 1e-3 ? Math.max(0, Math.min(1, (ds[i] - landA) / run)) : ds[i] / total;
         height[vs[i]] = h0 + (h1 - h0) * t;
       }
     });
@@ -3190,7 +3216,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const widths = ways.map((w) => roadWidth(w.tags));
   // Ширина в вершине: смена ширины (другое число полос, развилка) — плавно, без ступеньки на краю. В узле — по
   // самой широкой ленте (ветки развилки начинаются во всю ширину), дальше сглаживается вдоль линий на ~30–40 м
-  const fixedPathWidth = ways.map(w => !isBridge(w.tags) && indoorPavementClass(w.tags) === 1);
+  const fixedPathWidth = ways.map(w => w.tags.highway === 'steps' || (!isBridge(w.tags) && indoorPavementClass(w.tags) === 1));
   const vertexWidth = new Float64Array(n);
   edges.forEach((e, ei) => {
     if (!drawn[ei]) return;
@@ -3221,9 +3247,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   /** Сосед для стыка в вершине: второй поднятый отрезок или, если дорог в вершине ровно две, — отрезок на земле. */
   const joinOf = (ei: number, v: number): number | undefined => {
     const ds = drawnAdj[v];
-    if (ds.length === 2) return ds[0] === ei ? ds[1] : ds[0];
     const rs = isRailTags(ways[edges[ei].way].tags) ? railAdj[v] : roadAdj[v];
-    return ds.length === 1 && rs.length === 2 && rs.includes(ei) ? (rs[0] === ei ? rs[1] : rs[0]) : undefined;
+    const oi = ds.length === 2 ? (ds[0] === ei ? ds[1] : ds[0])
+      : ds.length === 1 && rs.length === 2 && rs.includes(ei) ? (rs[0] === ei ? rs[1] : rs[0]) : undefined;
+    if (oi === undefined) return;
+    // Две поднятые ветви у наземного ствола — не продолжение друг друга.
+    // Стык между ними разворачивал поперечник почти вдоль оси и вытягивал настил клином.
+    const a = other(edges[ei], v), b = other(edges[oi], v);
+    const dot = ((xs[a] - xs[v]) * (xs[b] - xs[v]) + (ys[a] - ys[v]) * (ys[b] - ys[v]))
+      / ((len(edges[ei]) * len(edges[oi])) || 1);
+    return dot < -Math.cos(CORNER_MAX_BEND) ? oi : undefined;
   };
   const leftAt = (ei: number, v: number): [number, number] => {
     const e = edges[ei];
@@ -3341,6 +3374,10 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   const onTop = [new Uint8Array(edges.length), new Uint8Array(edges.length)];
   /** Сосед по общему полотну слева и справа (индекс отрезка, -1 — нет). */
   const neighbour = [new Int32Array(edges.length).fill(-1), new Int32Array(edges.length).fill(-1)];
+  const sharedRoad = (ei: number) => height[edges[ei].a] >= 0 && height[edges[ei].b] >= 0
+    && !isTunnel(ways[edges[ei].way].tags) && !isIndoorRoad(ways[edges[ei].way].tags)
+    && ways[edges[ei].way].tags.oneway === 'yes'
+    && !PATHS.has(ways[edges[ei].way].tags.highway) && !isRailTags(ways[edges[ei].way].tags);
   edges.forEach((e, ei) => {
     if (!drawn[ei]) return;
     if (fixedPathWidth[e.way]) return;
@@ -3367,6 +3404,12 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       if (bridge && fBridge && group[f.way] !== group[e.way]) continue;
       const lf = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / lf, vy = (ys[f.b] - ys[f.a]) / lf;
       if (Math.abs(ux * vx + uy * vy) < SIDE_BY_SIDE_COS) continue;
+      // Встречные автомобильные полотна ниже получают непрерывный sharedProfile.
+      // Заплатка по середине отрезка конкурировала с ним и расширяла отдельные
+      // куски даже там, где профиль на концах отвергнут из-за перепада высоты.
+      if (sharedRoad(ei) && sharedRoad(fj)
+        && ways[e.way].tags.highway === ways[f.way].tags.highway
+        && ux * vx + uy * vy < -SIDE_BY_SIDE_COS) continue;
       // Середина отрезка e проецируется на отрезок f; поперечное смещение — по нормали e (+ — слева)
       const t = (mx - xs[f.a]) * vx + (my - ys[f.a]) * vy;
       if (t < 0 || t > lf) continue;
@@ -3459,24 +3502,27 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
   // switched on at the midpoint of each independently sampled segment.
   const sharedProfile = new Map<number, { half: number; blend: number; peer: number }>();
   const profileKey = (ei: number, side: number, v: number) => (ei * 2 + side) * 2 + Number(edges[ei].b === v);
-  const roadDeck = (ei: number) => isDeck(ei) && isBridge(ways[edges[ei].way].tags)
-    && ways[edges[ei].way].tags.oneway === 'yes'
-    && !PATHS.has(ways[edges[ei].way].tags.highway) && !isRailTags(ways[edges[ei].way].tags);
+
   edges.forEach((e, ei) => {
-    if (!drawn[ei] || !roadDeck(ei)) return;
+    if (!drawn[ei] || !sharedRoad(ei)) return;
     const l = len(e) || 1, ux = (xs[e.b] - xs[e.a]) / l, uy = (ys[e.b] - ys[e.a]) / l;
     for (const v of [e.a, e.b]) {
       const reach = vertexWidth[v] / 2 + 15 + SIDE_BY_SIDE_TOL_M;
       const seen = new Set<number>();
-      const best: ({ distance: number; peer: number } | undefined)[] = [];
+      const best: ({ distance: number; peer: number; heightBlend: number } | undefined)[] = [];
       for (let gx = Math.floor((xs[v] - reach) / CELL); gx <= Math.floor((xs[v] + reach) / CELL); gx++)
         for (let gy = Math.floor((ys[v] - reach) / CELL); gy <= Math.floor((ys[v] + reach) / CELL); gy++)
           for (const fj of grid.get(gk(gx, gy)) ?? []) {
             if (seen.has(fj)) continue;
             seen.add(fj);
             const f = edges[fj];
-            if (f.way === e.way || !drawn[fj] || !roadDeck(fj)
-              || level[e.way] !== level[f.way] || group[e.way] !== group[f.way]) continue;
+            if (f.way === e.way || !drawn[fj] || !sharedRoad(fj)
+              || ways[e.way].tags.highway !== ways[f.way].tags.highway
+              || (isBridge(ways[e.way].tags) && isBridge(ways[f.way].tags)
+                && (level[e.way] !== level[f.way] || group[e.way] !== group[f.way]))) continue;
+            const ownRef = ways[e.way].tags.ref, peerRef = ways[f.way].tags.ref;
+            const ownName = ways[e.way].tags.name, peerName = ways[f.way].tags.name;
+            if ((ownRef && peerRef && ownRef !== peerRef) || (ownName && peerName && ownName !== peerName)) continue;
             const fl = len(f) || 1, vx = (xs[f.b] - xs[f.a]) / fl, vy = (ys[f.b] - ys[f.a]) / fl;
             if (ux * vx + uy * vy > -SIDE_BY_SIDE_COS) continue;
             const t = ((xs[v] - xs[f.a]) * vx + (ys[v] - ys[f.a]) * vy) / fl;
@@ -3484,19 +3530,24 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
             const dx = xs[f.a] + vx * fl * t - xs[v], dy = ys[f.a] + vy * fl * t - ys[v];
             const distance = Math.hypot(dx, dy), side = -uy * dx + ux * dy > 0 ? 0 : 1;
             if (distance < (vertexWidth[v] + edgeWidth(fj)) / 4 || distance > reach) continue;
-            if (Math.abs(base[v] + height[v] - (base[f.a] + height[f.a]
-              + (base[f.b] + height[f.b] - base[f.a] - height[f.a]) * t)) > 0.15) continue;
-            if (!best[side] || distance < best[side]!.distance) best[side] = { distance, peer: fj };
+            const dh = Math.abs(base[v] + height[v] - (base[f.a] + height[f.a]
+              + (base[f.b] + height[f.b] - base[f.a] - height[f.a]) * t));
+            // Разошедшиеся по высоте пролёты сохраняют свои края. Плавный переход
+            // вместо порога 15 см не даёт ширине скачком меняться между отсчётами.
+            const h = Math.max(0, Math.min(1, 1 - Math.max(0, dh - RAMP_JOIN_DH_M) / RAMP_JOIN_DH_M));
+            const heightBlend = h * h * (3 - 2 * h);
+            if (!best[side] || distance < best[side]!.distance) best[side] = { distance, peer: fj, heightBlend };
           }
       best.forEach((hit, side) => {
         if (!hit) return;
         const half = vertexWidth[v] / 2, otherHalf = edgeWidth(hit.peer) / 2;
         const gap = hit.distance - half - otherHalf;
-        // Close a narrow median fully; fade the widening out over the next
-        // six metres of separation, with zero slope at both ends.
-        const t = Math.max(0, Math.min(1, 1 - (gap - SIDE_BY_SIDE_TOL_M / 2) / SIDE_BY_SIDE_TOL_M));
-        const blend = t * t * (3 - 2 * t);
-        const seam = hit.distance * half / (half + otherHalf);
+        // Close the shared median up to the normal grouping tolerance, including
+        // approaches; fade out across a wider separation with zero end slopes.
+        const t = Math.max(0, Math.min(1, 1 - (gap - SIDE_BY_SIDE_TOL_M) / SIDE_BY_SIDE_TOL_M));
+        const blend = t * t * (3 - 2 * t) * hit.heightBlend;
+        // A small overlap prevents cracks between independently sampled curved axes.
+        const seam = hit.distance * half / (half + otherHalf) + MEDIAN_OVERLAP_M;
         sharedProfile.set(profileKey(ei, side, v), { half: half + (seam - half) * blend, blend, peer: hit.peer });
       });
     }
@@ -3590,6 +3641,16 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
       [xs[e.b]-bx*k(1,e.b),ys[e.b]-by*k(1,e.b)], [xs[e.a]-ax*k(1,e.a),ys[e.a]-ay*k(1,e.a)]];
     deckRings.set(ei, ring); return ring;
   };
+  const stairJunctions = new Map<number, Set<number>>();
+  for (const incident of drawnAdj) {
+    const stairs = incident.filter(ei => ways[edges[ei].way].tags.highway === 'steps');
+    for (const si of stairs) for (const ri of incident) {
+      if (PATHS.has(ways[edges[ri].way].tags.highway) || isRailTags(ways[edges[ri].way].tags)) continue;
+      for (const [a, b] of [[edges[si].way, edges[ri].way], [edges[ri].way, edges[si].way]]) {
+        const set = stairJunctions.get(a); if (set) set.add(b); else stairJunctions.set(a, new Set([b]));
+      }
+    }
+  }
   const exposedDeckSide = (ei: number, a: number[], b: number[]) => {
     const e = edges[ei], covers: ParapetCover[] = [], seen = new Set<number>();
     const pad = deckSearchPad;
@@ -3598,7 +3659,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
         for(const fj of grid.get(gk(gx,gy))??[]){
           if(seen.has(fj))continue;seen.add(fj);
           const f=edges[fj];
-          if (f.way === e.way || !drawn[fj] || !isDeck(fj)) continue;
+          const stairJoin = stairJunctions.get(e.way)?.has(f.way);
+          if (f.way === e.way || !drawn[fj] || (!isDeck(fj) && !stairJoin)) continue;
           // Each carriageway contributes one half of the shared median.
           if ([0, 1].some(side => [e.a, e.b].some(v => {
             const profile = profileAt(ei, side, v);
@@ -3606,7 +3668,7 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           }))) continue;
           // A ramp can join a deck tagged with a different layer. The height
           // test in exposedParapet still preserves barriers at separated spans.
-          if (group[f.way] !== group[e.way] && !connectedDecks.get(e.way)?.has(f.way)) continue;
+          if (!stairJoin && group[f.way] !== group[e.way] && !connectedDecks.get(e.way)?.has(f.way)) continue;
           covers.push({ring:deckRing(fj),heightAt:(x,y)=>heightOnEdge(fj,x,y)});
         }
     return exposedParapet([a[0], a[1], a[2]], [b[0], b[1], b[2]], covers);
@@ -3638,8 +3700,8 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     const sideIndex = side > 0 ? 0 : 1;
     const blendA = profileAt(ei, sideIndex, e.a)?.blend ?? 0;
     const blendB = profileAt(ei, sideIndex, e.b)?.blend ?? 0;
-    const wa = -side * (PARAPET_WIDTH_M + (DIVIDER_W_M / 2 - PARAPET_WIDTH_M) * blendA) / (vertexWidth[e.a] / 2);
-    const wb = -side * (PARAPET_WIDTH_M + (DIVIDER_W_M / 2 - PARAPET_WIDTH_M) * blendB) / (vertexWidth[e.b] / 2);
+    const wa = -side * (PARAPET_WIDTH_M + (DIVIDER_W_M / 2 - PARAPET_WIDTH_M) * blendA) / ((fixedPathWidth[e.way] ? widths[e.way] : vertexWidth[e.a]) / 2);
+    const wb = -side * (PARAPET_WIDTH_M + (DIVIDER_W_M / 2 - PARAPET_WIDTH_M) * blendB) / ((fixedPathWidth[e.way] ? widths[e.way] : vertexWidth[e.b]) / 2);
     const ring = deckRing(ei), start = ring[side > 0 ? 0 : 3], end = ring[side > 0 ? 1 : 2];
     const dx = end[0] - start[0], dy = end[1] - start[1], length2 = dx * dx + dy * dy;
     const inset = (p: number[]) => {

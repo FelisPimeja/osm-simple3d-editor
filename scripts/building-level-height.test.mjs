@@ -14,6 +14,36 @@ test('building levels use 3 metres and explicit height takes precedence',()=>{
  assert.equal(computeHeights({'building:levels':'5',height:'19'}).top,19);
  assert.equal(computeHeights({'building:levels':'5','building:min_level':'2'}).min,6);
 });
+test('way/1514595625: underground station is below ground despite explicit levels',()=>{
+ const h=computeHeights({building:'train_station','building:levels':'1',layer:'-1',location:'underground'});
+ assert.equal(h.min,-3);assert.equal(h.wallTop,0);assert.equal(h.top,0);
+});
+test('underground placement preserves volume, roof shape and already negative elevations',()=>{
+ for(const tags of [{}, {height:'8'}, {'building:levels':'2','roof:shape':'gabled','roof:height':'2'},
+   {height:'-2',min_height:'-8'}, {height:'0',min_height:'-6'}]){
+  const normal=computeHeights(tags),below=computeHeights({...tags,location:'underground'});
+  const shift=Math.max(0,normal.top);
+  assert.equal(below.min,normal.min-shift);
+  assert.equal(below.wallTop,normal.wallTop-shift);
+  assert.equal(below.top,normal.top-shift);
+  assert.equal(below.roofHeight,normal.roofHeight);
+ }
+ assert.equal(computeHeights({layer:'-1','building:levels':'1'}).top,3);
+});
+for(const defaults of [false,true])test(`underground volume stays below ground on map and in focus (defaults=${defaults})`,()=>{
+ const layer=new BuildingsLayer('test');
+ layer.setGraphics({defaultHeight:defaults,edges:false});
+ const f={key:'way/1514595625',id:1514595625,type:'way',version:2,kind:'building',hasParts:false,
+  tags:{building:'train_station','building:levels':'1',layer:'-1',location:'underground'},
+  polygons:[{outer:[[37,55],[37.0001,55],[37.0001,55.0001],[37,55.0001]],inners:[]}]};
+ layer.setGroup('tile',[f],[37,55]);
+ layer.setFocus([f]);
+ for(const name of ['tile','@focus']){
+  const item=layer.groups.get(name).byKey.get(f.key);
+  const z=Array.from(item.positions).filter((_,i)=>i%3===2);
+  assert.equal(Math.min(...z),-3);assert.equal(Math.max(...z),0);
+ }
+});
 for(const defaults of [false,true])test(`simple building without height follows the default height setting (defaults=${defaults})`,()=>{
  const layer=new BuildingsLayer('test');
  layer.setGraphics({defaultHeight:defaults,edges:false});

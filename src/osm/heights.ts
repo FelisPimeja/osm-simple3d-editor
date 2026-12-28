@@ -96,5 +96,11 @@ export function computeHeights(tags: Record<string, string>): Heights {
   const explicitFlatSlab = roofShape === 'flat' && height !== undefined
     && minHeight !== undefined && height > minHeight;
   if (roofOnly && tags.wall !== 'yes' && !explicitFlatSlab) min = top - roofHeight;
+  // location задаёт положение всего объёма: этажность и height по-прежнему задают его размер.
+  // Уже заданные подземные отметки сохраняем; layer — порядок объектов, а не глубина в метрах.
+  if (tags.location === 'underground' && top > 0) {
+    min -= top;
+    top = 0;
+  }
   return { min, wallTop: top - roofHeight, top, roofShape, roofHeight, source };
 }

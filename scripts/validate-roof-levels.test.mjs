@@ -50,6 +50,28 @@ test('building:levels:underground must be a non-negative integer', () => {
   assert.equal(errors('two').length, 1);
 });
 
+test('underground buildings and parts warn about positive above-ground levels without an automatic fix', () => {
+  for (const kind of [{ building: 'train_station' }, { 'building:part': 'yes' }]) {
+    for (const levels of ['1', '2', '0.5']) {
+      const result = validateTags('way/1514595625', { ...kind, location: 'underground', 'building:levels': levels,
+        'building:levels:underground': '1' }).filter(i => i.code === 'underground-levels');
+      assert.equal(result.length, 1);
+      assert.equal(result[0].level, 'warning');
+      assert.equal(result[0].key, 'way/1514595625');
+      assert.equal(result[0].fix, undefined);
+    }
+  }
+});
+test('underground levels warning excludes absent, zero, invalid and above-ground cases', () => {
+  for (const location of [undefined, 'overground', 'underground']) {
+    for (const levels of [undefined, '0', '-1', 'invalid', 'Infinity', ...(location === 'underground' ? [] : ['1'])]) {
+      const tags = { building: 'yes', 'building:levels:underground': '1',
+        ...(location === undefined ? {} : { location }), ...(levels === undefined ? {} : { 'building:levels': levels }) };
+      assert.equal(validateTags('way/1', tags).filter(i => i.code === 'underground-levels').length, 0);
+    }
+  }
+});
+
 test('open roofs may have equal top and base, but inverted extents and enclosed parts still fail', () => {
   const issues = tags => validateTags('way/1', { 'building:part': 'roof', 'roof:shape': 'flat', ...tags });
   // Match codes rather than localized prose.

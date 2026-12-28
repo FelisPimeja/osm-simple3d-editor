@@ -258,6 +258,9 @@ export function validateTags(key: string, t: Record<string, string>, hasParts = 
     add('warning', 'heights', tr('roof:height ({roof} м) больше высоты объёма ({height} м) — крыша обрезана.', { roof: fmt(roof), height: fmt(height - (min ?? 0)) }));
   }
   const levels = Number(t['building:levels']), minLevel = Number(t['building:min_level']);
+  if (t.location === 'underground' && Number.isFinite(levels) && levels > 0) {
+    add('warning', 'underground-levels', tr('location=underground противоречит building:levels={levels}: building:levels задаёт число надземных этажей. Проверьте расположение здания; подземные этажи задаются building:levels:underground.', { levels: t['building:levels'] }));
+  }
   if (t['building:levels'] !== undefined && t['building:min_level'] !== undefined && Number.isFinite(levels) && Number.isFinite(minLevel) && (levels < minLevel || (levels === minLevel && !roofOnly))) {
     add('error', 'levels', tr('building:levels ({levels}) не больше building:min_level ({min}) — '
       + 'building:levels считает этажи от земли, включая пропущенные снизу.', { levels: t['building:levels'], min: t['building:min_level'] }));

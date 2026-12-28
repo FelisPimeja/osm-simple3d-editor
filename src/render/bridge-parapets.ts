@@ -1,10 +1,10 @@
 export type ParapetPoint = [number, number, number];
-export interface ParapetCover { ring: number[][]; heightAt(x: number, y: number): number }
+export interface ParapetCover { ring: number[][]; heightAt(x: number, y: number): number; heightTolerance?: number }
 /** Части ограждения вне соседних полотен на той же отметке. Край соседнего
  * полотна не считается внутренностью: внешние совпадающие ограждения сохраняются. */
 export function exposedParapet(a: ParapetPoint, b: ParapetPoint, covers: ParapetCover[]): [ParapetPoint, ParapetPoint][] {
   const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2],cuts:[number,number][]=[];
-  for(const {ring,heightAt} of covers){
+  for(const {ring,heightAt,heightTolerance = .15} of covers){
     let area=0;
     for(let i=0;i<ring.length;i++){const p=ring[i],q=ring[(i+1)%ring.length];area+=p[0]*q[1]-q[0]*p[1];}
     if(Math.abs(area)<1e-10)continue;
@@ -20,8 +20,8 @@ export function exposedParapet(a: ParapetPoint, b: ParapetPoint, covers: Parapet
     // Интерполируем разницу отметок на участке внутри ленты.
     const delta=(t:number)=>a[2]+dz*t-heightAt(a[0]+dx*t,a[1]+dy*t);
     const z0=delta(lo),z1=delta(hi),s=(z1-z0)/(hi-lo);
-    if(Math.abs(s)<1e-10){if(Math.abs(z0)>.15)continue;}
-    else{const t0=lo+(-.15-z0)/s,t1=lo+(.15-z0)/s;lo=Math.max(lo,Math.min(t0,t1));hi=Math.min(hi,Math.max(t0,t1));}
+    if(Math.abs(s)<1e-10){if(Math.abs(z0)>heightTolerance)continue;}
+    else{const t0=lo+(-heightTolerance-z0)/s,t1=lo+(heightTolerance-z0)/s;lo=Math.max(lo,Math.min(t0,t1));hi=Math.min(hi,Math.max(t0,t1));}
     if(hi>lo)cuts.push([lo,hi]);
   }
   cuts.sort((x,y)=>x[0]-y[0]);

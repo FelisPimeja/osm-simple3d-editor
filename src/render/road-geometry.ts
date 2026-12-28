@@ -3693,7 +3693,19 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
     deckRings.set(ei, ring); return ring;
   };
   const stairJunctions = new Map<number, Set<number>>();
+  // A pedestrian junction can join several embankment ramps, not only
+  // bridge decks. Include both directions so the through path also opens
+  // its railing for a branch. Height clipping still separates stacked paths.
+  const pedestrianJunctions = new Map<number, Set<number>>();
   for (const incident of drawnAdj) {
+    const paths = incident.filter(ei => PATHS.has(ways[edges[ei].way].tags.highway)
+      && !isTunnel(ways[edges[ei].way].tags)
+      && (isBridge(ways[edges[ei].way].tags) || !isIndoorRoad(ways[edges[ei].way].tags)));
+    for (const ei of paths) for (const fj of paths) {
+      const a = edges[ei].way, b = edges[fj].way;
+      const set = pedestrianJunctions.get(a);
+      if (set) set.add(b); else pedestrianJunctions.set(a, new Set([b]));
+    }
     const stairs = incident.filter(ei => ways[edges[ei].way].tags.highway === 'steps');
     for (const si of stairs) for (const ri of incident) {
       if (PATHS.has(ways[edges[ri].way].tags.highway) || isRailTags(ways[edges[ri].way].tags)) continue;
@@ -3711,7 +3723,9 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           if(seen.has(fj))continue;seen.add(fj);
           const f=edges[fj];
           const stairJoin = stairJunctions.get(e.way)?.has(f.way);
-          if (f.way === e.way || !drawn[fj] || (!isDeck(fj) && !stairJoin)) continue;
+          const pedestrianJoin = pedestrianJunctions.get(e.way)?.has(f.way);
+          if (fj === ei || (f.way === e.way && !pedestrianJoin) || !drawn[fj]
+            || (!isDeck(fj) && !stairJoin && !pedestrianJoin)) continue;
           // Each carriageway contributes one half of the shared median.
           if ([0, 1].some(side => [e.a, e.b].some(v => {
             const profile = profileAt(ei, side, v);
@@ -3719,8 +3733,13 @@ export function buildRoadMesh(ways: RoadWay[], toLocal: (p: LonLat) => [number, 
           }))) continue;
           // A ramp can join a deck tagged with a different layer. The height
           // test in exposedParapet still preserves barriers at separated spans.
-          if (!stairJoin && group[f.way] !== group[e.way] && !connectedDecks.get(e.way)?.has(f.way)) continue;
-          covers.push({ring:deckRing(fj),heightAt:(x,y)=>heightOnEdge(fj,x,y)});
+          if (!stairJoin && !pedestrianJoin && group[f.way] !== group[e.way] && !connectedDecks.get(e.way)?.has(f.way)) continue;
+          // Incident pedestrian arms share the same node elevation. Comparing
+          // their slopes at the offset edge can nevertheless differ by >15 cm
+          // and leave a fence across a perfectly connected ramp mouth.
+          const sharedNode = pedestrianJoin && (e.a === f.a || e.a === f.b || e.b === f.a || e.b === f.b);
+          covers.push({ring:deckRing(fj),heightAt:(x,y)=>heightOnEdge(fj,x,y),
+            heightTolerance: sharedNode ? Infinity : undefined});
         }
     return exposedParapet([a[0], a[1], a[2]], [b[0], b[1], b[2]], covers);
   };

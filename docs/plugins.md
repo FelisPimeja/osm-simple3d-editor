@@ -128,6 +128,8 @@ export function activate(api) {
 | Member | Purpose |
 |---|---|
 | `apiVersion` | `1` |
+| `addPointCloudOverlay()` | Create a view-only 3D point cloud in the building renderer. See below. |
+| `addOverlayToggle(id, label, title, onChange)` | Add an initially unchecked checkbox to "Plugin layers". Returns `{ set(on) }`; calls `onChange` when changed. Removed on disable. |
 | `lang` | UI language: `'ru'` or `'en'`. Plugins keep their own strings. |
 | `tr(text, params?)` | Translate an editor UI string (Russian source strings, see `src/i18n`). |
 | `registerPhotoService(service, label, title)` | Add a street-level photo layer based on vector tiles of points to "Photos and panoramas". `service` implements `PhotoService` from `src/view/street-photos.ts`; see `src/view/panoramax.ts`. |
@@ -153,3 +155,27 @@ A custom plugin may set `"module": "plugin.js"`: a path next to the manifest (le
 
 - Manifest validation: `parseManifest` in [`src/plugins.ts`](../src/plugins.ts).
 - Official list: [`src/plugins/catalog.json`](../src/plugins/catalog.json).
+
+## Point clouds (prototype extension, API 1)
+
+Feature-detect `api.addPointCloudOverlay` when supporting older editor builds. The editor accepts decoded points; file parsing and projection belong to the plugin.
+
+```js
+const cloud = api.addPointCloudOverlay();
+cloud.setData({
+  origin: [-5.12, 55.54, 6], // longitude, latitude, scene altitude in metres
+  positions: new Float32Array([0, 0, 0, 10, 0, 5]), // local east, north, up in metres
+  colors: new Uint8Array([255, 0, 0, 0, 255, 0]), // optional RGB, sRGB bytes
+});
+cloud.setOffset([1, -2, -6]); // east, north, up in metres; does not alter source buffers
+cloud.setPointSize(2); // screen pixels, clamped to 1–20
+cloud.setVisible(true);
+cloud.fit(); // fit the horizontal extent on the map
+// cloud.clear(); // release buffers; the handle can be reused
+```
+
+`setData` replaces the previous cloud and releases its GPU resources. Up to two million points per handle; positions and colours must have equal lengths divisible by three. Coordinates must be finite. The renderer retains the supplied arrays: do not modify them after passing them in. Project large source coordinates in float64 and subtract a local origin **before** converting to float32. The local XY convention uses Web Mercator distances divided by the origin's metres-to-Mercator scale; this preserves placement across the extent. Z is physical metres.
+
+Altitudes use the editor scene's datum: the flat map has ground at zero; with terrain, ground uses the selected DEM heights. The API does not transform vertical datums or drape points onto terrain. Use a manual Z offset when necessary. Rendering shares the building depth transform and remains visible when building opacity is zero. At intermediate building opacity the buildings are composited separately, so mutual depth occlusion is approximate. Clouds are rendered at the editor's 3D zoom levels. Point clouds do not participate in selection, snapping, undo, OSM uploads, or automatic source tagging. Visibility is initially on. All cloud resources are removed when the plugin is disabled.
+
+File loaders, projection libraries, controls, sample data and their tests live in the separate [osm-simple3d-lidar](https://github.com/FelisPimeja/osm-simple3d-lidar) repository. The editor only supplies the point-cloud rendering API and overlay controls. Install the plugin as a custom plugin using the instructions in its README; it requires an editor build with this API extension.

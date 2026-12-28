@@ -22,6 +22,7 @@ import { Marker } from 'maplibre-gl';
 import { openPanel } from './view/plugin-panel';
 import { pluginRaster, type PluginRaster } from './view/plugin-raster';
 import { pluginPoints, type PluginPoints } from './view/plugin-points';
+import { createPointCloud, type PointCloudOverlay } from './render/plugin-clouds';
 
 /** Версия API редактора для плагинов: плагин с другой не подключается. */
 export const PLUGIN_API = 1;
@@ -78,6 +79,10 @@ export interface ViewCone { lngLat: [number, number]; azimuth: number; fov?: num
 /** API для модулей плагинов (официальный список). */
 export interface PluginApi {
   apiVersion: number;
+  /** Local metre-based 3D points in the building render pass; cleaned up on disable. */
+  addPointCloudOverlay(): PointCloudOverlay;
+  /** General overlay control, outside the street-photo group. */
+  addOverlayToggle(id: string, label: string, title: string, onChange: (on: boolean) => void): { set(on: boolean): void };
   tr: typeof tr;
   /** Язык интерфейса ('ru', 'en'). */
   lang: string;
@@ -109,6 +114,8 @@ export interface PluginHost {
   map: import('maplibre-gl').Map;
   addPhotoToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void): (on: boolean) => void;
   removePhotoToggle(id: string): void;
+  addOverlayToggle: PluginHost['addPhotoToggle'];
+  removeOverlayToggle(id: string): void;
   markUsed(kind: 'imagery' | 'street', name: string): void;
   addImagery(im: Imagery): void;
   removeImagery(id: string): void;
@@ -276,7 +283,7 @@ let host: PluginHost | undefined;
 /** Что подключил модуль плагина (снять при отключении). */
 const active = new Map<string, Active>();
 
-type Active = { photos: string[]; toggles: string[]; clicks: MapClick[]; pointPicks: ((point: [number, number]) => boolean)[]; panels: PluginPanel[]; overlays: (() => void)[]; cone?: Marker; dispose?: () => void };
+type Active = { photos: string[]; toggles: string[]; overlayToggles: string[]; clicks: MapClick[]; pointPicks: ((point: [number, number]) => boolean)[]; panels: PluginPanel[]; overlays: (() => void)[]; cone?: Marker; dispose?: () => void };
 const clickHandlers = (): MapClick[] => [...active.values()].flatMap((a) => a.clicks);
 
 /** Explicit rendered plugin symbols, before generic coordinate-based panorama searches. */
@@ -309,7 +316,7 @@ function coneEl(fov: number): HTMLElement {
 
 async function activate(m: PluginManifest) {
   if (!host || active.has(m.id)) return;
-  const state: Active = { photos: [], toggles: [], clicks: [], pointPicks: [], panels: [], overlays: [] };
+  const state: Active = { photos: [], toggles: [], overlayToggles: [], clicks: [], pointPicks: [], panels: [], overlays: [] };
   active.set(m.id, state);
   for (const im of imageryOf(m)) { registerImagery(im); host.addImagery(im); }
   if (m.dem) host.addDem(m.dem.id, m.dem.name, linkHtml(m.dem.attribution));
@@ -323,6 +330,18 @@ async function activate(m: PluginManifest) {
     const h = host;
     const api: PluginApi = {
       apiVersion: PLUGIN_API, tr, lang,
+      addPointCloudOverlay: () => {
+        const cloud = createPointCloud(() => h.map.triggerRepaint(), (b) => h.map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 80, maxZoom: 20 }));
+        state.overlays.push(() => cloud.dispose());
+        return cloud;
+      },
+      addOverlayToggle: (id, label, title, onChange) => {
+        const full = `plugin-${m.id}-${id}`;
+        const change = (v: boolean) => { try { onChange(v); } catch (err) { console.warn(`plugin ${m.id}:`, err); } };
+        const set = h.addOverlayToggle(full, label, title, false, change);
+        state.overlayToggles.push(full);
+        return { set: (v) => { set(v); change(v); } };
+      },
       addPointOverlay: (options) => {
         const overlay = pluginPoints(h.map, options);
         state.overlays.push(() => overlay.dispose());
@@ -374,6 +393,7 @@ function deactivate(m: PluginManifest) {
   if (!state) return;
   for (const id of state.photos) host?.removePhotoService(id);
   for (const id of state.toggles) host?.removePhotoToggle(id);
+  for (const id of state.overlayToggles) host?.removeOverlayToggle(id);
   for (const dispose of state.overlays) dispose();
   for (const p of [...state.panels]) p.close();
   state.cone?.remove();

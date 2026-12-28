@@ -641,15 +641,19 @@ export class BasemapButton {
   /**
    * Группа дополнительных слоёв с общими настройками: заголовок с шестерёнкой, под ним настройки и галки слоёв.
    */
-  addOverlayGroup(label: string, title: string, settings: { el: HTMLElement; title: string; filtered: () => boolean },
+  addOverlayGroup(label: string, title: string, settings: { el: HTMLElement; title: string; filtered: () => boolean } | undefined,
     items: OverlayItem[]): { add(it: OverlayItem): void; remove(id: string): void } {
     const head = document.createElement('div');
     head.className = 'basemap-overlay basemap-overlay-head';
     head.title = title;
-    const gear = this.gear(settings);
-    this.groupGears.push({ gear, filtered: settings.filtered });
-    head.append(label, gear);
-    const els: HTMLElement[] = [head, settings.el];
+    head.append(label);
+    if (settings) {
+      const gear = this.gear(settings);
+      this.groupGears.push({ gear, filtered: settings.filtered });
+      head.append(gear);
+    }
+    head.hidden = !settings && !items.length;
+    const els: HTMLElement[] = settings ? [head, settings.el] : [head];
     const rows = new Map<string, HTMLElement>();
     const row = (it: OverlayItem) => {
       const el = document.createElement('label');
@@ -675,6 +679,7 @@ export class BasemapButton {
       add: (it) => {
         if (rows.has(it.id)) return;
         const el = row(it);
+        head.hidden = false;
         const wasEnd = this.overlaysAt === end;
         end.after(el);
         end = el;
@@ -688,6 +693,7 @@ export class BasemapButton {
         if (this.overlaysAt === el) this.overlaysAt = end;
         el.remove();
         rows.delete(id);
+        head.hidden = !settings && !rows.size;
         this.overlays.delete(id);
         this.sync();
       },

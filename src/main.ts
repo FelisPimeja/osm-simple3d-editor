@@ -1,3 +1,4 @@
+import { drawPointClouds } from './render/plugin-clouds';
 import { dropJitter } from './render/jitter';
 import { syncBasemapRoadLayers } from './view/basemap-roads';
 import { prepareRoadLabels } from './view/road-label-client';
@@ -599,6 +600,7 @@ const photoGroup = basemapCtrl?.addOverlayGroup(tr('Фото и панорамы
 }, photoLayers.map((p) => ({ id: p.service.id, label: p.label, title: p.title, on: p.on, onChange: (on: boolean) => setPhotos(p, on) })));
 // Плагины (src/plugins.ts): снимки — в меню подложек, сервисы фото — в группу «Фото и панорамы»; только у OSM
 // (снимки и фото разрешены для обводки в OSM)
+const pluginOverlayGroup = basemapCtrl?.addOverlayGroup(tr('Слои плагинов'), '', undefined, []);
 if (server().imagery) setPluginHost({
   map,
   addPhotoToggle: (id, label, title, on, onChange) => {
@@ -606,6 +608,11 @@ if (server().imagery) setPluginHost({
     return (v) => basemapCtrl?.setOverlay(id, v);
   },
   removePhotoToggle: (id) => photoGroup?.remove(id),
+  addOverlayToggle: (id, label, title, on, onChange) => {
+    pluginOverlayGroup?.add({ id, label, title, on, onChange: (v) => { basemapCtrl?.setOverlay(id, v); onChange(v); } });
+    return (v) => basemapCtrl?.setOverlay(id, v);
+  },
+  removeOverlayToggle: (id) => pluginOverlayGroup?.remove(id),
   markUsed: (kind, name) => (kind === 'imagery' ? usedImagery : usedStreet).add(name),
   addImagery: (im) => basemapCtrl?.addImagery(im),
   removeImagery: (id) => {
@@ -1160,6 +1167,7 @@ modelsLayer.onShown = (keys) => {
 };
 overpassLayer.drawExtra = (renderer, main, plain) => barriersLayer.draw(renderer, main, plain);
 overpassLayer.drawLate = (renderer, main, plain) => modelsLayer.draw(renderer, main, plain);
+overpassLayer.drawOverlays = drawPointClouds;
 // Ограждения на рельефе поднимаются повершинно — плоскости их основания нет, тень от них там не рисуем
 overpassLayer.shadeExtra = () => [...(gfx.barriers && !terrainShown && !barriersLayer.hidden() ? [barriersLayer.shadowCasters()] : []), ...(terrainShown ? [] : roadsLayer.shadowCasters()), ...modelsLayer.shadowCasters()];
 overpassLayer.shadeOccluders = () => [...roadsLayer.shadeOccluders(), ...barriersLayer.shadeOccluders()];

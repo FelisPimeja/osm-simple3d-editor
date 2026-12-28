@@ -441,6 +441,7 @@ body.mobile:has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobi
 .basemap-overlay { margin-top: 4px; padding-top: 4px !important; border-top: 1px solid #eee; }
 /* Группа слоёв (уличные фото): заголовок с общей шестерёнкой, слои — с отступом */
 .basemap-overlay-head { display: flex; align-items: center; gap: 4px; padding: 2px 0; color: #374151; font-weight: 600; white-space: nowrap; }
+.basemap-overlay-head[hidden] { display: none; }
 .basemap-note { margin-top: 4px; padding-top: 4px; border-top: 1px solid #eee; color: #6b7280; font-size: 11px; }
 .basemap-menu label { justify-content: flex-start; }
 /* Меню — внутри .maplibregl-ctrl-group: её правило для кнопок (29×29, фон при наведении) перебиваем, значок — по центру */

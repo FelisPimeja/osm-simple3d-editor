@@ -1,0 +1,38 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createServer } from 'vite';
+import * as THREE from 'three';
+
+const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null }, appType: 'custom' });
+try {
+  const { createPointCloud, drawPointClouds } = await vite.ssrLoadModule('/src/render/plugin-clouds.ts');
+  test('cloud shares building projection; XYZ offsets move east, north, up and resources are disposed', () => {
+    let repaints = 0, bounds, frames = [];
+    const cloud = createPointCloud(() => repaints++, b => { bounds = b; });
+    const renderer = { resetState() {}, render(scene, camera) { frames.push({ matrix: camera.projectionMatrix.clone(), points: scene.children[0] }); } };
+    const main = new THREE.Matrix4().makeScale(2, 3, 4);
+    cloud.setData({ origin: [-5.12, 55.54, 20], positions: new Float32Array([0, 0, 0, 10, 10, 10]) });
+    drawPointClouds(renderer, main);
+    const first = frames.at(-1), origin = new THREE.Vector3().applyMatrix4(first.matrix);
+    const geometry = first.points.geometry, material = first.points.material;
+    let freedGeometry = 0, freedMaterial = 0;
+    geometry.addEventListener('dispose', () => freedGeometry++); material.addEventListener('dispose', () => freedMaterial++);
+    cloud.setOffset([1, 2, 3]); drawPointClouds(renderer, main);
+    const shifted = new THREE.Vector3().applyMatrix4(frames.at(-1).matrix);
+    assert.ok(shifted.x > origin.x); assert.ok(shifted.y < origin.y); assert.ok(shifted.z > origin.z);
+    cloud.fit(); assert.ok(bounds[0] < bounds[2] && bounds[1] < bounds[3]);
+    cloud.setVisible(false); frames = []; drawPointClouds(renderer, main); assert.equal(frames.length, 0);
+    cloud.dispose(); cloud.dispose(); assert.equal(freedGeometry, 1); assert.equal(freedMaterial, 1);
+    drawPointClouds(renderer, main); assert.equal(frames.length, 0); assert.ok(repaints > 0);
+  });
+  test('replacement releases old buffers; invalid buffers leave the current cloud intact', () => {
+    const cloud = createPointCloud(() => {}, () => {}); let old, frees = 0;
+    const renderer = { resetState() {}, render(scene) { old = scene.children[0].geometry; } };
+    cloud.setData({ origin: [0, 0, 0], positions: new Float32Array([0, 0, 0]) });
+    drawPointClouds(renderer, new THREE.Matrix4()); old.addEventListener('dispose', () => frees++);
+    assert.throws(() => cloud.setData({ origin: [0, 0, 0], positions: new Float32Array([NaN, 0, 0]) }), /Non-finite/);
+    assert.equal(frees, 0);
+    cloud.setData({ origin: [0, 0, 0], positions: new Float32Array([1, 2, 3]) }); assert.equal(frees, 1);
+    cloud.clear(); cloud.dispose();
+  });
+} finally { await vite.close(); }

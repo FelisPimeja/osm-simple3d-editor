@@ -1061,6 +1061,8 @@ export class BuildingsLayer implements CustomLayerInterface {
    * нарисованные после деревья легли бы поверх; так деревья перед моделью её закрывают, за ней — просвечивают.
    */
   drawLate?: (renderer: THREE.WebGLRenderer, main: THREE.Matrix4, plain: THREE.Matrix4) => number;
+  /** Independent view-only overlays, outside the building opacity/composite pass. */
+  drawOverlays?: (renderer: THREE.WebGLRenderer, main: THREE.Matrix4) => void;
   /** Свои объекты, отбрасывающие тень на землю (ограждения, модели 3dmr). */
   shadeExtra?: () => ShadeCasters[];
   /** Чужие теневые объёмы (полотно мостов): тоже затеняют здания. */
@@ -1165,6 +1167,10 @@ export class BuildingsLayer implements CustomLayerInterface {
     // Новые шейдеры three.js компилируются синхронно — в кадре, где их впервые встретили
     const fresh = (this.renderer.info.programs?.length ?? 0) - programs;
     if (fresh > 0) recordMs(`${this.id}: новые шейдеры (шт.)`, fresh);
+    if (renderScene && this.drawOverlays) {
+      this.renderer.resetState();
+      this.drawOverlays(this.renderer, this.drawMain(options));
+    }
     // Накладки инструментов (транспортир, оси, превью линий) — последними: поверх и подложек, поднятых над землёй
     const fg = this.groups.get(FOCUS_GROUP);
     if (this.toolOverlay.children.length && fg && this.focused) {

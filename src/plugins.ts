@@ -23,6 +23,7 @@ import { openPanel } from './view/plugin-panel';
 import { pluginRaster, type PluginRaster } from './view/plugin-raster';
 import { pluginPoints, type PluginPoints } from './view/plugin-points';
 import { createOffsetSettings, type OffsetSettingsOptions } from './view/layer-offset';
+import type { StatusIndicator } from './view/status-indicator';
 import type { OverlaySettings } from './view/basemaps';
 import { createPointCloud, type PointCloudOverlay } from './render/plugin-clouds';
 
@@ -90,6 +91,8 @@ export interface PluginView {
 /** API для модулей плагинов (официальный список). */
 export interface PluginApi {
   apiVersion: number;
+  /** Background loader indicator in the shared editor status bar; removed on disable. */
+  createStatusIndicator(name: string): StatusIndicator;
   /** Local metre-based 3D points in the building render pass; cleaned up on disable. */
   addPointCloudOverlay(): PointCloudOverlay;
   /** General overlay control, outside the street-photo group. */
@@ -129,6 +132,7 @@ export interface PluginApi {
 /** Что редактор делает с содержимым плагинов (задаёт main.ts после построения меню). */
 export interface PluginHost {
   map: import('maplibre-gl').Map;
+  createStatusIndicator(name: string): StatusIndicator & { dispose(): void };
   addPhotoToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void): (on: boolean) => void;
   removePhotoToggle(id: string): void;
   addOverlayToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void, settings?: OverlaySettings): (on: boolean) => void;
@@ -351,6 +355,11 @@ async function activate(m: PluginManifest) {
     const h = host;
     const api: PluginApi = {
       apiVersion: PLUGIN_API, tr, lang,
+      createStatusIndicator: name => {
+        const indicator = h.createStatusIndicator(name);
+        state.overlays.push(() => indicator.dispose());
+        return { set: value => indicator.set(value), clear: () => indicator.clear() };
+      },
       addPointCloudOverlay: () => {
         const cloud = createPointCloud(() => h.map.triggerRepaint(), (b) => h.map.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 80, maxZoom: 20 }));
         state.overlays.push(() => cloud.dispose());

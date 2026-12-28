@@ -128,6 +128,7 @@ export function activate(api) {
 | Member | Purpose |
 |---|---|
 | `apiVersion` | `1` |
+| `createStatusIndicator(name)` | Create an owned row in the editor status bar, alongside API loading. Returns `{ set({ text, state?, detail? }), clear() }`. States: `loading` (pulsing, persistent), `ready` (hides after 2 seconds), `idle` (hides after 6 seconds), `error` (persistent). `detail` is the tooltip. Identical messages do not reopen an expired row. Clear when the layer is hidden; the row is removed automatically on plugin disable. Feature-detect this method for older editors. |
 | `addPointCloudOverlay()` | Create a view-only 3D point cloud in the building renderer. See below. |
 | `addOverlayToggle(id, label, title, onChange, settings?)` | Add a checkbox to "Plugin layers". Optional `{ el, title, filtered, sync? }` adds collapsible per-layer settings with a modified-state indicator. Returns `{ set(on) }`; removed on disable. |
 | `createOffsetSettings({ getOffset, onChange, vertical? })` | Standard layer offset fields and reset, shared with imagery. Offsets are `{ east, north, up? }` in metres. Returns the settings object accepted by `addOverlayToggle`; `vertical: true` adds elevation. |

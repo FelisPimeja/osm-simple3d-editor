@@ -67,6 +67,7 @@ import { pickRelease, setWaybackRelease, waybackReleases } from './view/wayback'
 import { isPhotoFiltered, PhotoLayer, PhotoViewer, photoFilterSettings, storedFilter, storedOn, storeFilter, storeOn } from './view/street-photos';
 import { panoramax } from './view/panoramax';
 import { coveringAt, loadCatalog, type CatalogImagery } from './view/imagery-catalog';
+import { createStatusIndicator, STATUS_READY_MS } from './view/status-indicator';
 import { applyPluginsSetting, onPluginsChange, pluginTerrainChanged, pluginMapClick, pluginPointClick, pluginsSetting, setPluginHost } from './plugins';
 import { renderPluginsPane } from './view/plugins-pane';
 import { mapillary } from './view/mapillary';
@@ -604,6 +605,7 @@ const photoGroup = basemapCtrl?.addOverlayGroup(tr('Фото и панорамы
 const pluginOverlayGroup = basemapCtrl?.addOverlayGroup(tr('Слои плагинов'), '', undefined, []);
 if (server().imagery) setPluginHost({
   map,
+  createStatusIndicator: name => createStatusIndicator(document.querySelector<HTMLElement>('#statusbar .statusbar-row')!, name),
   addPhotoToggle: (id, label, title, on, onChange) => {
     photoGroup?.add({ id, label, title, on, onChange: (v) => { basemapCtrl?.setOverlay(id, v); onChange(v); } });
     return (v) => basemapCtrl?.setOverlay(id, v);
@@ -1040,8 +1042,8 @@ const statusCopy = document.getElementById('status-copy') as HTMLButtonElement;
 statusCopy.title = tr('Копировать сообщение');
 // Вместе со строкой индикатора загрузки («Не удалось загрузить…»), если она показана
 statusCopy.addEventListener('click', async () => {
-  const label = document.querySelector<HTMLElement>('#op-indicator:not([hidden]) .label')?.innerText.trim();
-  const text = [label, statusEl.innerText.trim()].filter(Boolean).join('\n');
+  const labels = [...document.querySelectorAll<HTMLElement>('#op-indicator:not([hidden]) .label, .plugin-status-indicator:not([hidden]) .label')].map(el => el.innerText.trim());
+  const text = [...labels, statusEl.innerText.trim()].filter(Boolean).join('\n');
   try {
     await navigator.clipboard.writeText(text);
     statusCopy.dataset.done = '';
@@ -12367,7 +12369,7 @@ function clearTileHighlight() {
 }
 
 /** Сколько после окончания загрузки ещё видно «Данные загружены», мс. */
-const READY_HOLD_MS = 2000;
+const READY_HOLD_MS = STATUS_READY_MS;
 let readyTimer: ReturnType<typeof setTimeout> | undefined;
 /** Минимальный индикатор загрузки данных в строке состояния: точка цвета состояния + счётчик тайлов. */
 function updateOverpassIndicator() {

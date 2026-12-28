@@ -160,10 +160,10 @@ body:not(.mobile) #toolbars::-webkit-scrollbar { display: none; }
   width: max-content; max-width: calc(100% - 68px - 344px); padding: 6px 14px; border-radius: 8px;
   background: rgba(255,255,255,.96); box-shadow: 0 2px 8px rgba(0,0,0,.18); font-size: 14px; line-height: 1.35; pointer-events: none;
 }
-#statusbar:not(:has(#status:not(:empty), #op-indicator:not([hidden]), #model-indicator:not([hidden]), #roads-indicator:not([hidden]), #loading-card:not([hidden]))) { display: none; }
+#statusbar:not(:has(#status:not(:empty), #op-indicator:not([hidden]), #model-indicator:not([hidden]), #roads-indicator:not([hidden]), #loading-card:not([hidden]), .plugin-status-indicator:not([hidden]))) { display: none; }
 /* Индикатор загрузки и подробный статус — каждый на своей строке. */
 .statusbar-row { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 100%; }
-.statusbar-row:not(:has(#status:not(:empty), #op-indicator:not([hidden]), #model-indicator:not([hidden]), #roads-indicator:not([hidden]))) { display: none; }
+.statusbar-row:not(:has(#status:not(:empty), #op-indicator:not([hidden]), #model-indicator:not([hidden]), #roads-indicator:not([hidden]), .plugin-status-indicator:not([hidden]))) { display: none; }
 #status { margin: 0; color: #444; text-align: left; }
 #status:empty { display: none; }
 #status a, #status button { pointer-events: auto; }
@@ -217,24 +217,24 @@ body.mobile:has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobi
 #info .action-bar button.danger:hover { background: #fef2f2; }
 #info .action-bar kbd { padding: 0 5px; border-radius: 3px; background: #f3f4f6; color: #4b5563; font: 11px ui-monospace, SFMono-Regular, Menlo, monospace; white-space: nowrap; }
 #info .action-bar button.active kbd { background: rgba(255,255,255,.7); color: #1e40af; }
-#op-indicator {
+.status-indicator {
   display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; padding: 2px 8px; border-radius: 10px; color: #333; text-align: center; pointer-events: auto;
 }
-#op-indicator .label { min-width: 0; overflow-wrap: anywhere; }
-#op-indicator[hidden] { display: none; }
+.status-indicator .label { min-width: 0; overflow-wrap: anywhere; }
+.status-indicator[hidden] { display: none; }
 /* Загрузка моделей 3dmr — как индикатор данных: точка мигает, пока идёт загрузка */
 #model-indicator, #roads-indicator { display: flex; align-items: center; justify-content: center; gap: 6px; max-width: 100%; padding: 2px 8px; border-radius: 10px; color: #333; text-align: center; }
 #model-indicator[hidden], #roads-indicator[hidden] { display: none; }
 #model-indicator .dot, #roads-indicator .dot { width: 8px; height: 8px; border-radius: 50%; background: #e8590c; animation: op-pulse 1s ease-in-out infinite; }
-#op-indicator .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
-#op-indicator[data-state="ready"] .dot { background: #16a34a; }
-#op-indicator[data-state="loading"] .dot { background: #2563eb; animation: op-pulse 1s ease-in-out infinite; }
-#op-indicator[data-state="waiting"] .dot { background: #f59e0b; }
-#op-indicator[data-state="down"] .dot { background: #dc2626; animation: op-pulse 1.6s ease-in-out infinite; }
-#op-indicator[data-state="down"] { background: #fef2f2; color: #991b1b; }
-#op-indicator[data-state="waiting"] { background: #fff7ed; color: #9a3412; }
-#op-indicator .retry { border: 1px solid #f59e0b; background: #fff; color: #9a3412; border-radius: 10px; padding: 1px 8px; font: inherit; cursor: pointer; }
-#op-indicator .retry[hidden] { display: none; }
+.status-indicator .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; }
+.status-indicator[data-state="ready"] .dot { background: #16a34a; }
+.status-indicator[data-state="loading"] .dot { background: #2563eb; animation: op-pulse 1s ease-in-out infinite; }
+.status-indicator[data-state="waiting"] .dot { background: #f59e0b; }
+.status-indicator[data-state="down"] .dot { background: #dc2626; animation: op-pulse 1.6s ease-in-out infinite; }
+.status-indicator[data-state="down"] { background: #fef2f2; color: #991b1b; }
+.status-indicator[data-state="waiting"] { background: #fff7ed; color: #9a3412; }
+.status-indicator .retry { border: 1px solid #f59e0b; background: #fff; color: #9a3412; border-radius: 10px; padding: 1px 8px; font: inherit; cursor: pointer; }
+.status-indicator .retry[hidden] { display: none; }
 @keyframes op-pulse { 50% { opacity: .25; } }
 /* Скрытая галка (dev-только и т. п.) — display: flex у .toggle иначе перебивает атрибут hidden */
 .toggle[hidden] { display: none; }

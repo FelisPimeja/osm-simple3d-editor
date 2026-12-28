@@ -10,6 +10,7 @@ try {
     let repaints = 0, bounds, frames = [];
     const cloud = createPointCloud(() => repaints++, b => { bounds = b; });
     const renderer = { resetState() {}, render(scene, camera) { frames.push({ matrix: camera.projectionMatrix.clone(), points: scene.children[0] }); } };
+    Object.assign(renderer, viewport());
     const main = new THREE.Matrix4().makeScale(2, 3, 4);
     cloud.setData({ origin: [-5.12, 55.54, 20], positions: new Float32Array([0, 0, 0, 10, 10, 10]) });
     drawPointClouds(renderer, main);
@@ -28,6 +29,7 @@ try {
   test('replacement releases old buffers; invalid buffers leave the current cloud intact', () => {
     const cloud = createPointCloud(() => {}, () => {}); let old, frees = 0;
     const renderer = { resetState() {}, render(scene) { old = scene.children[0].geometry; } };
+    Object.assign(renderer, viewport());
     cloud.setData({ origin: [0, 0, 0], positions: new Float32Array([0, 0, 0]) });
     drawPointClouds(renderer, new THREE.Matrix4()); old.addEventListener('dispose', () => frees++);
     assert.throws(() => cloud.setData({ origin: [0, 0, 0], positions: new Float32Array([NaN, 0, 0]) }), /Non-finite/);
@@ -36,3 +38,8 @@ try {
     cloud.clear(); cloud.dispose();
   });
 } finally { await vite.close(); }
+
+function viewport() {
+  const gl = { drawingBufferWidth: 800, drawingBufferHeight: 600, ALIASED_POINT_SIZE_RANGE: 0x846D, getParameter: () => [1, 64] };
+  return { domElement: { clientWidth: 800 }, getContext: () => gl, getPixelRatio: () => 1 };
+}

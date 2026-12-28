@@ -171,7 +171,9 @@ cloud.setData({
   colors: new Uint8Array([255, 0, 0, 0, 255, 0]), // optional RGB, sRGB bytes
 });
 cloud.setOffset([1, -2, -6]); // east, north, up in metres; does not alter source buffers
-cloud.setPointSize(2); // screen pixels, clamped to 1–20
+cloud.setPointSize(2); // fixed CSS pixels, clamped to 1–20
+// Or a physical footprint projected separately for each point:
+cloud.setPointSize({ mode: 'adaptive', diameter: 0.24, minPixels: 2, maxPixels: 16 });
 cloud.setVisible(true);
 cloud.fit(); // fit the horizontal extent on the map
 // cloud.clear(); // release buffers; the handle can be reused
@@ -201,3 +203,9 @@ api.addOverlayToggle('cloud', 'Point cloud', '', on => cloud.setVisible(on), set
 ```
 
 Offsets are owned by the plugin. The standard fields, reset button, disclosure arrow and changed-state indicator are supplied by the editor. Offer `setTerrainEnabled(true)` as a user action when `isTerrainEnabled()` is false; subscribe through `onTerrainChange` to keep that offer current. Changing terrain does not change the cloud's manual offsets or vertical datum.
+
+### Automatic point size
+
+`setPointSize(number)` selects the fixed-pixel mode and preserves its value through camera changes. Pixels are CSS pixels on both standard and high-DPI displays. `setPointSize({ mode: 'adaptive', diameter, minPixels?, maxPixels? })` selects a physical diameter in scene metres, projected using each point's local-to-clip matrix. The defaults are 2–16 CSS pixels; limits must satisfy `1 <= minPixels <= maxPixels <= 64`. Rendering also respects the GPU's hardware point-size limit.
+
+Automatic footprints are circular, depth-tested, and grow as the camera approaches. The projection accounts for camera pitch and per-point perspective distance; no zoom-only multiplier is used. Size mode is retained when replacing or clearing cloud data. Density estimation belongs to the plugin: pass a diameter appropriate to the displayed points (or a future LOD node), rather than changing the cloud's coordinates or generating extra points. At extreme close-up the maximum footprint size can still leave gaps where source data is sparse.

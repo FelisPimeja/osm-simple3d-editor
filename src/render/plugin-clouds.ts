@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MercatorCoordinate } from 'maplibre-gl';
+import { cloudPointMaterial, type AdaptivePointSize } from './cloud-point-size';
 
 /** Local coordinates in metres: east, north, up. Origin altitude uses the scene's height datum. */
 export interface PointCloudData {
@@ -11,22 +12,22 @@ export interface PointCloudData {
 export interface PointCloudOverlay {
   setData(data: PointCloudData): void;
   setOffset(offset: [number, number, number]): void;
-  setPointSize(pixels: number): void;
+  setPointSize(size: number | AdaptivePointSize): void;
   setVisible(on: boolean): void;
   clear(): void;
   /** Move the map to the cloud's horizontal extent. */
   fit(): void;
 }
-type Entry = { points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
+type Entry = { uniforms: ReturnType<typeof cloudPointMaterial>['uniforms']; points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
 const entries = new Set<Entry>();
 const camera = new THREE.Camera();
 const scene = new THREE.Scene();
 
 export function createPointCloud(repaint: () => void, fit: (bounds: [number, number, number, number]) => void): PointCloudOverlay & { dispose(): void } {
-  const material = new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, color: 0xffcc66, toneMapped: false });
+  const { material, uniforms } = cloudPointMaterial();
   const points = new THREE.Points(new THREE.BufferGeometry(), material);
   points.frustumCulled = false;
-  const entry: Entry = { points, offset: [0, 0, 0] };
+  const entry: Entry = { points, uniforms, offset: [0, 0, 0] };
   entries.add(entry);
   let disposed = false;
   const clear = () => { points.geometry.dispose(); points.geometry = new THREE.BufferGeometry(); entry.origin = undefined; repaint(); };
@@ -54,7 +55,20 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
       entry.origin = [...data.origin]; repaint();
     },
     setOffset(offset) { if (!disposed && offset.length === 3 && offset.every(Number.isFinite)) { entry.offset = [...offset]; repaint(); } },
-    setPointSize(pixels) { if (!disposed && Number.isFinite(pixels)) { material.size = Math.min(20, Math.max(1, pixels)); repaint(); } },
+    setPointSize(size) {
+      if (disposed) return;
+      if (typeof size === 'number') {
+        if (!Number.isFinite(size)) return;
+        material.size = Math.min(20, Math.max(1, size)); uniforms.cloudAdaptive.value = 0;
+      } else {
+        const min = size.minPixels ?? 2, max = size.maxPixels ?? 16;
+        if (size.mode !== 'adaptive' || !Number.isFinite(size.diameter) || size.diameter <= 0
+          || !Number.isFinite(min) || !Number.isFinite(max) || min < 1 || max < min || max > 64) throw new Error('Invalid adaptive point size');
+        uniforms.cloudAdaptive.value = 1; uniforms.cloudDiameter.value = size.diameter;
+        uniforms.cloudMinPixels.value = min; uniforms.cloudMaxPixels.value = max;
+      }
+      repaint();
+    },
     setVisible(on) { if (!disposed) { points.visible = on; repaint(); } },
     clear() { if (!disposed) clear(); },
     fit() {
@@ -70,8 +84,15 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
 
 /** Called in the building pass: shares its depth transform, including the focused-building mode. */
 export function drawPointClouds(renderer: THREE.WebGLRenderer, main: THREE.Matrix4): void {
-  for (const { points, origin, offset } of entries) {
+  if (!entries.size) return;
+  const gl = renderer.getContext(), canvas = renderer.domElement;
+  const ratio = canvas.clientWidth > 0 ? gl.drawingBufferWidth / canvas.clientWidth : renderer.getPixelRatio();
+  const maxSize = pointSizeLimit(gl);
+  for (const { points, origin, offset, uniforms } of entries) {
     if (!origin || !points.visible) continue;
+    uniforms.cloudViewport.value.set(gl.drawingBufferWidth, gl.drawingBufferHeight);
+    uniforms.cloudPixelRatio.value = ratio; uniforms.cloudManualRatio.value = ratio / renderer.getPixelRatio();
+    uniforms.cloudHardwareMax.value = maxSize;
     const c = MercatorCoordinate.fromLngLat([origin[0], origin[1]], origin[2]), s = c.meterInMercatorCoordinateUnits();
     const model = new THREE.Matrix4().makeTranslation(c.x + offset[0] * s, c.y - offset[1] * s, c.z + offset[2] * s)
       .scale(new THREE.Vector3(s, -s, s));
@@ -79,4 +100,11 @@ export function drawPointClouds(renderer: THREE.WebGLRenderer, main: THREE.Matri
     scene.add(points);
     try { renderer.render(scene, camera); } finally { scene.remove(points); }
   }
+}
+
+const pointLimits = new WeakMap<WebGLRenderingContext | WebGL2RenderingContext, number>();
+function pointSizeLimit(gl: WebGLRenderingContext | WebGL2RenderingContext): number {
+  let limit = pointLimits.get(gl);
+  if (limit === undefined) { limit = (gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1]; pointLimits.set(gl, limit); }
+  return limit;
 }

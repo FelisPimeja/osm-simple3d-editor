@@ -1161,7 +1161,7 @@ overpassLayer.drawExtra = (renderer, main, plain) => barriersLayer.draw(renderer
 overpassLayer.drawLate = (renderer, main, plain) => modelsLayer.draw(renderer, main, plain);
 // Ограждения на рельефе поднимаются повершинно — плоскости их основания нет, тень от них там не рисуем
 overpassLayer.shadeExtra = () => [...(gfx.barriers && !terrainShown && !barriersLayer.hidden() ? [barriersLayer.shadowCasters()] : []), ...(terrainShown ? [] : roadsLayer.shadowCasters()), ...modelsLayer.shadowCasters()];
-overpassLayer.shadeOccluders = () => roadsLayer.shadeOccluders();
+overpassLayer.shadeOccluders = () => [...roadsLayer.shadeOccluders(), ...barriersLayer.shadeOccluders()];
 roadsLayer.otherVolumes = () => overpassLayer.volumesForOthers();
 overpassLayer.shadeVolumes = () => { const v = roadsLayer.shadowVolumes(); return v ? [v] : []; };
 overpassLayer.shadeDraped = () => { const m = gfx.barriers && terrainShown && !barriersLayer.hidden() ? barriersLayer.shadeDraped() : undefined; return m ? [m] : []; };

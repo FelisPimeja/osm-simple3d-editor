@@ -1214,7 +1214,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilWriteMask: 0xff, stencilFuncMask: 0xff,
   });
   /** Что закрывает тени на земле (мосты слоя дорог): меши в локальных метрах (z — над землёй) и их model. */
-  shadeOccluders?: () => { meshes: THREE.Mesh[]; model: THREE.Matrix4 }[];
+  shadeOccluders?: () => { meshes: THREE.Mesh[]; model: THREE.Matrix4; silhouette?: boolean }[];
 
   /** Затенение земли (ground-shade.ts): в буфер меньше холста, затем умножить на карту — до зданий. */
   private renderShade(options: CustomRenderMethodInput) {
@@ -1311,6 +1311,19 @@ export class BuildingsLayer implements CustomLayerInterface {
       this.shadeScene.overrideMaterial = this.shadeOccluderMask;
       for (const o of occluders) {
         this.shadeCamera.projectionMatrix = main.clone().multiply(o.model);
+        if (o.silhouette) {
+          // Walls, like buildings, mask their silhouette even where the shadow's
+          // view-ray bias would pass the depth test in front of their base.
+          this.shadeScene.overrideMaterial = null;
+          for (const m of o.meshes) {
+            this.shadeMask.geometry = m.geometry;
+            this.shadeScene.add(this.shadeMask);
+            try { renderer.render(this.shadeScene, this.shadeCamera); }
+            finally { this.shadeScene.remove(this.shadeMask); }
+          }
+          this.shadeScene.overrideMaterial = this.shadeOccluderMask;
+          continue;
+        }
         for (const m of o.meshes) {
           const saved = { parent: m.parent, at: m.parent?.children.indexOf(m) ?? -1 };
           this.shadeScene.add(m);

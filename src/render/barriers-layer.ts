@@ -158,6 +158,13 @@ export class BarriersLayer {
   /** Тень на земле: стены, заборы и изгороди. */
   shadowCasters(): ShadeCasters { return { objects: this.meshes, model: this.model, height: 2 }; }
 
+  /** Ground shadows must not overlap opaque walls, including their biased depth near the base. */
+  shadeOccluders(): { meshes: THREE.Mesh[]; model: THREE.Matrix4; silhouette: boolean }[] {
+    if (!this.enabled || this.hidden()) return [];
+    const meshes = this.meshes.filter(mesh => mesh.visible && !Array.isArray(mesh.material) && !mesh.material.transparent);
+    return meshes.length ? [{ meshes, model: this.model, silhouette: true }] : [];
+  }
+
   /** Тень на рельефе: вершины ограждений стоят каждая на своей отметке — тень раскладывается по DEM, как у зданий. */
   shadeDraped(): THREE.Mesh | undefined {
     const d = this.drape;

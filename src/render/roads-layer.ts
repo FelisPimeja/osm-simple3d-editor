@@ -33,12 +33,14 @@ function roadBounds(ways: RoadWay[], areas: RoadArea[]): [number, number, number
 }
 
 /** Отметки рельефа под путями и площадями на решётке в метрах сцены. */
-function terrainGrid(ways: RoadWay[], areas: RoadArea[], ox: number, oy: number, m: number): TerrainGrid | undefined {
+export function terrainGrid(ways: RoadWay[], areas: RoadArea[], ox: number, oy: number, m: number): TerrainGrid | undefined {
   if (!terrainGround.on) return;
   const [w, s, e, n] = roadBounds(ways, areas);
+  // A planned cell may contain only obstacles after clipping, without any road geometry.
+  if (![w, s, e, n].every(Number.isFinite)) return;
   const sw = MercatorCoordinate.fromLngLat([w, s]), ne = MercatorCoordinate.fromLngLat([e, n]);
   const x0 = (sw.x - ox) / m - 30, x1 = (ne.x - ox) / m + 30;
-  const y0 = (oy - ne.y) / m - 30, y1 = (oy - sw.y) / m + 30;
+  const y0 = (oy - sw.y) / m - 30, y1 = (oy - ne.y) / m + 30;
   const step = Math.max(TERRAIN_STEP_M, (x1 - x0) / TERRAIN_MAX_SIDE, (y1 - y0) / TERRAIN_MAX_SIDE);
   const nx = Math.ceil((x1 - x0) / step) + 1, ny = Math.ceil((y1 - y0) / step) + 1;
   const h = new Float32Array(nx * ny);

@@ -809,6 +809,8 @@ interface Item {
   glassTrim?: { src: Float32Array; walls: Float32Array; deps: Float32Array[] };
   /** Отдельный результат вычитания стен плана: glassTrim остаётся базой при переключении этажей. */
   glassPlanTrim?: { src: Float32Array; walls: Float32Array };
+  /** Fully hidden opaque wall triangles exposed by a glass roof; source geometry stays editable. */
+  coveredRoofWalls?: { src: Float32Array; deps: Float32Array[]; hidden: number[] };
   /** Рёбра здания (отрезки xyz) — считаются один раз, когда контуры включены. */
   edges?: Float32Array;
   /** Режим этажей: positions — оболочка (без граней внутри соседних частей), здесь — исходные треугольники. */
@@ -1213,6 +1215,17 @@ export class BuildingsLayer implements CustomLayerInterface {
     stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp,
     stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilWriteMask: 0xff, stencilFuncMask: 0xff,
   });
+  private drawShadeMask(geometry: THREE.BufferGeometry) {
+    this.shadeMask.geometry = geometry;
+    // Opaque flat-map objects have already written depth. A raised road can
+    // cover their foot: masking the hidden facade would leave a bright strip
+    // on that road. Terrain and translucent objects still need a silhouette.
+    this.shadeMask.material.depthTest = !ground.on && this.opacity >= 1;
+    this.shadeScene.add(this.shadeMask);
+    try { this.renderer!.render(this.shadeScene, this.shadeCamera); }
+    finally { this.shadeScene.remove(this.shadeMask); }
+  }
+
   /** Что закрывает тени на земле (мосты слоя дорог): меши в локальных метрах (z — над землёй) и их model. */
   shadeOccluders?: () => { meshes: THREE.Mesh[]; model: THREE.Matrix4; silhouette?: boolean }[];
 
@@ -1312,14 +1325,11 @@ export class BuildingsLayer implements CustomLayerInterface {
       for (const o of occluders) {
         this.shadeCamera.projectionMatrix = main.clone().multiply(o.model);
         if (o.silhouette) {
-          // Walls, like buildings, mask their silhouette even where the shadow's
-          // view-ray bias would pass the depth test in front of their base.
+          // Mask the wall itself against the current scene depth, rather than
+          // the biased shadow projection in front of its base.
           this.shadeScene.overrideMaterial = null;
           for (const m of o.meshes) {
-            this.shadeMask.geometry = m.geometry;
-            this.shadeScene.add(this.shadeMask);
-            try { renderer.render(this.shadeScene, this.shadeCamera); }
-            finally { this.shadeScene.remove(this.shadeMask); }
+            this.drawShadeMask(m.geometry);
           }
           this.shadeScene.overrideMaterial = this.shadeOccluderMask;
           continue;
@@ -1347,16 +1357,14 @@ export class BuildingsLayer implements CustomLayerInterface {
       renderer.resetState();
       renderer.setRenderTarget(null); clearStencil();
       // Здание стоит на нижней отметке под контуром, и на склоне рельеф проходит сквозь его низкие части: тени на
-      // этом рельефе ложились пятнами поверх здания. Силуэт зданий — в трафарет (без глубины): там тень не рисуется
+      // этом рельефе ложились пятнами поверх здания. На рельефе маскируем силуэт целиком;
+      // на плоской карте — только видимые грани, с учётом уже записанной глубины дорог.
       for (const g of this.activeGroups()) {
         if (!g.mesh || g.focusScene) continue;
         const geo = this.maskGeometry(g);
         if (!geo) continue;
-        this.shadeMask.geometry = geo;
         this.shadeCamera.projectionMatrix = main.clone().multiply(g.model);
-        this.shadeScene.add(this.shadeMask);
-        renderer.render(this.shadeScene, this.shadeCamera);
-        this.shadeScene.remove(this.shadeMask);
+        this.drawShadeMask(geo);
       }
       maskOccluders();
       for (const m of [SHADE_ON_MAP, CAST_ON_MAP]) { m.uniforms.buf.value = buf.texture; m.uniforms.bufTexel.value.set(1 / fw, 1 / fh); }
@@ -8560,12 +8568,16 @@ export class BuildingsLayer implements CustomLayerInterface {
     }
     let total = 0;
     for (const it of g.items) { it.start = total; total += it.positions.length / 3; }
+    this.hideCoveredWalls(g);
     const positions = new Float32Array(total * 3);
     // Скрытые остаются нулями — вырожденные треугольники не видны. Контуры под частями в просмотре — тоже:
     // их рисует обводка, а выбор кликом идёт по треугольникам здания (pickHit), так что выделить можно
     for (const it of g.items) {
       if (g.hidden.has(it.feature.key) || strokeOnly(g, it)) continue;
       positions.set(it.positions, it.start * 3);
+      if (it.coveredRoofWalls?.src === it.positions) for (const v of it.coveredRoofWalls.hidden) {
+        positions.fill(0, (it.start + v) * 3, (it.start + v + 3) * 3);
+      }
       if (this.openRoofInPlan(g, it)) positions.fill(0, (it.start + it.wallVertices) * 3,
         (it.start + it.positions.length / 3 - it.floorVertices) * 3);
       // Стеклянные диапазоны — в отдельный буфер, в общем остаются нулями
@@ -8633,7 +8645,7 @@ export class BuildingsLayer implements CustomLayerInterface {
       g.glass.geometry.dispose();
       g.glass = undefined;
     }
-    this.hideCoveredGlass(g);
+    this.hideCoveredWalls(g);
     const indoor = g === this.groups.get(FOCUS_GROUP) && this.level ? this.indoorGlassBlockers : [];
     let glassTotal = 0;
     for (const it of g.items) {
@@ -8894,21 +8906,22 @@ export class BuildingsLayer implements CustomLayerInterface {
   /**
    * Стеклянные стены, совпадающие с непрозрачной соседней частью того же слоя (стеклянная пристройка к стене),
    * — вырезаются (glassTrim): две грани в одной плоскости дают рябь. Общая стена двух стеклянных частей остаётся
-   * у одной из них (с меньшим ключом). Кровельные объёмы проверяем и в режиме этажей: applyShell их не учитывает.
+   * у одной из них (с меньшим ключом). Полностью закрытые непрозрачные фронтоны стеклянных крыш
+   * тоже исключаются из отрисовки. Кровельные объёмы проверяем и в режиме этажей: applyShell их не учитывает.
    */
-  private hideCoveredGlass(g: MeshGroup) {
-    const glassy = g.items.filter((it) => glassEnabled && it.glassWalls && it.wallVertices && !g.hidden.has(it.feature.key) && !strokeOnly(g, it));
-    for (const it of g.items) if (!glassy.includes(it)) it.glassTrim = undefined;
-    if (!glassy.length) return;
+  private hideCoveredWalls(g: MeshGroup) {
+    const targets = g.items.filter((it) => glassEnabled && (it.glassWalls || it.glassRoof) && it.wallVertices && !g.hidden.has(it.feature.key) && !strokeOnly(g, it));
+    for (const it of g.items) if (!targets.includes(it)) { it.glassTrim = undefined; it.coveredRoofWalls = undefined; }
+    if (!targets.length) return;
     let others: { it: Item; box: [number, number, number, number]; solid?: PreparedSolid }[] | undefined;
-    for (const it of glassy) {
+    for (const it of targets) {
       others ??= g.items.filter((o) => shellSolid(g, o) || (isRoofPart(o.tags) && !thinItem(o)
         && !g.hidden.has(o.feature.key) && !strokeOnly(g, o))).map((o) => ({ it: o, box: positionsBox(o.positions) }));
       const b = positionsBox(it.positions.subarray(0, it.wallVertices * 3));
       const key = it.feature.key;
-      const near = others.filter((o) => (!(glassEnabled && o.it.glassWalls) || o.it.feature.key < key) && o.it !== it && o.box[0] <= b[2] + 0.1 && o.box[2] >= b[0] - 0.1 && o.box[1] <= b[3] + 0.1 && o.box[3] >= b[1] - 0.1);
+      const near = others.filter((o) => (!(glassEnabled && o.it.glassWalls) || (it.glassWalls && o.it.feature.key < key)) && o.it !== it && o.box[0] <= b[2] + 0.1 && o.box[2] >= b[0] - 0.1 && o.box[1] <= b[3] + 0.1 && o.box[3] >= b[1] - 0.1);
       const refs = near.map((o) => o.it.positions);
-      const cached = it.glassTrim;
+      const cached = it.glassWalls ? it.glassTrim : it.coveredRoofWalls;
       if (cached?.src === it.positions && cached.deps.length === refs.length && cached.deps.every((p, i) => p === refs[i])) continue;
       const deps = near.map((o) => {
         if (!o.solid) {
@@ -8918,12 +8931,28 @@ export class BuildingsLayer implements CustomLayerInterface {
             polys: (g.renderFootprints.get(o.it.feature.key) ?? o.it.feature.polygons).map((p) => ({ outer: p.outer.map(g.toLocal), inners: p.inners.map((r) => r.map(g.toLocal)) })),
             min: g.lift?.get(o.it.feature.key) ?? h.min, wallTop: o.it.roofApproximated ? h.top : h.wallTop,
             roof: o.it.positions.subarray(o.it.wallVertices * 3, (n - o.it.floorVertices) * 3),
-            glassWalls: false, glassRoof: glassEnabled && o.it.glassRoof,
+            glassWalls: glassEnabled && o.it.glassWalls, glassRoof: glassEnabled && o.it.glassRoof,
             under: o.it.passage && { z: o.it.passage.z, polys: o.it.passage.lower },
           });
         }
         return o.solid;
       });
+      if (!it.glassWalls) {
+        // A glass roof also exposes opaque gables coincident with an adjacent
+        // facade. Omit completely buried triangles from the render buffer;
+        // keep the original part intact for picking and geometry editing.
+        const hidden: number[] = [];
+        if (deps.length) {
+          const polys = (g.renderFootprints.get(it.feature.key) ?? it.feature.polygons).map(p => ({ outer: p.outer.map(g.toLocal), inners: p.inners.map(r => r.map(g.toLocal)) }));
+          for (let v = 0; v < it.wallVertices; v += 3) {
+            if (!trimTriangles(it.positions, v, v + 3, polys, false, deps).length) hidden.push(v);
+          }
+        }
+        it.glassTrim = undefined;
+        it.coveredRoofWalls = { src: it.positions, deps: refs, hidden };
+        continue;
+      }
+      it.coveredRoofWalls = undefined;
       let walls = it.positions.subarray(0, it.wallVertices * 3);
       if (deps.length) {
         const polys = (g.renderFootprints.get(it.feature.key) ?? it.feature.polygons).map((p) => ({ outer: p.outer.map(g.toLocal), inners: p.inners.map((r) => r.map(g.toLocal)) }));

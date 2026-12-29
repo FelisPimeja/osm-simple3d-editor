@@ -628,7 +628,7 @@ export class BasemapButton {
    * Группа дополнительных слоёв с общими настройками: заголовок с шестерёнкой, под ним настройки и галки слоёв.
    */
   addOverlayGroup(label: string, title: string, settings: { el: HTMLElement; title: string; filtered: () => boolean } | undefined,
-    items: OverlayItem[]): { add(it: OverlayItem): void; remove(id: string): void } {
+    items: OverlayItem[]): { add(it: OverlayItem): void; remove(id: string): void; setAvailable(id: string, available: boolean): void } {
     const head = document.createElement('div');
     head.className = 'basemap-overlay basemap-overlay-head';
     head.title = title;
@@ -667,6 +667,13 @@ export class BasemapButton {
     this.overlaysAt = end;
     this.sync();
     return {
+      setAvailable: (id, available) => {
+        const parts = rows.get(id), overlay = this.overlays.get(id);
+        if (!parts || !overlay) return;
+        parts[0].hidden = !available && !overlay.on;
+        if (parts[0].hidden && parts[1]) { parts[1].hidden = true; overlay.gear?.classList.remove('open'); }
+        head.hidden = !settings && ![...rows.values()].some(parts => !parts[0].hidden);
+      },
       // Слой из плагина — в конце группы
       add: (it) => {
         if (rows.has(it.id)) return;

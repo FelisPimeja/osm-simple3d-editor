@@ -110,7 +110,7 @@ export interface PluginApi {
   /** Local metre-based 3D points in the building render pass; cleaned up on disable. */
   addPointCloudOverlay(): PointCloudOverlay;
   /** General overlay control, outside the street-photo group. */
-  addOverlayToggle(id: string, label: string, title: string, onChange: (on: boolean) => void, settings?: OverlaySettings): { set(on: boolean): void };
+  addOverlayToggle(id: string, label: string, title: string, onChange: (on: boolean) => void, settings?: OverlaySettings): { set(on: boolean): void; setAvailable(available: boolean): void };
   /** Mercator-world to clip matrix and CSS viewport; callbacks are removed on disable. */
   onViewChange(cb: (view: PluginView) => void): void;
   createOffsetSettings(options: OffsetSettingsOptions): OverlaySettings;
@@ -149,7 +149,7 @@ export interface PluginHost {
   createStatusIndicator(name: string): StatusIndicator & { dispose(): void };
   addPhotoToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void): (on: boolean) => void;
   removePhotoToggle(id: string): void;
-  addOverlayToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void, settings?: OverlaySettings): (on: boolean) => void;
+  addOverlayToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void, settings?: OverlaySettings): { set(on: boolean): void; setAvailable(available: boolean): void };
   openDockPanel(id: string, title: string): PluginPanel;
   isTerrainEnabled(): boolean;
   setTerrainEnabled(on: boolean): void;
@@ -412,7 +412,7 @@ async function activate(m: PluginManifest) {
         const change = (v: boolean) => { try { onChange(v); } catch (err) { console.warn(`plugin ${m.id}:`, err); } };
         const set = h.addOverlayToggle(full, label, title, false, change, settings);
         state.overlayToggles.push(full);
-        return { set: (v) => { set(v); change(v); } };
+        return { set: (v) => { set.set(v); change(v); }, setAvailable: v => set.setAvailable(v) };
       },
       addPointOverlay: (options) => {
         const overlay = pluginPoints(h.map, options);

@@ -72,11 +72,11 @@
     {
       "id": "lidar-prototype",
       "apiVersion": 1,
-      "version": "0.7.8",
-      "name": "LiDAR points",
-      "description": "View local LAS/LAZ and remote COPC point clouds; automatic Slovenia LSS/ARSO loading, point categories and building clipping. View only.",
+      "version": "0.7.9",
+      "name": "LiDAR data",
+      "description": "View LAS/LAZ and stream regional LiDAR sources in the layers panel: Slovenia, NOAA Southern Tampa Bay and Environment Agency England. View only.",
       "homepage": "https://github.com/FelisPimeja/osm-simple3d-lidar",
-      "module": "https://cdn.jsdelivr.net/gh/FelisPimeja/osm-simple3d-lidar@345f5b0a79ba937c19189ca09ff6c5ac42b05032/dist/plugin.js"
+      "module": "https://cdn.jsdelivr.net/gh/FelisPimeja/osm-simple3d-lidar@b4968b512ee9da5c4d7753469c2afe62299bc779/dist/plugin.js"
     }
   ]
 }

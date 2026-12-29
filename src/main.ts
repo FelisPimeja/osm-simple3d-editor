@@ -612,8 +612,13 @@ if (server().imagery) setPluginHost({
   },
   removePhotoToggle: (id) => photoGroup?.remove(id),
   addOverlayToggle: (id, label, title, on, onChange, settings) => {
-    pluginOverlayGroup?.add({ id, label, title, on, settings, onChange: (v) => { basemapCtrl?.setOverlay(id, v); onChange(v); } });
-    return (v) => basemapCtrl?.setOverlay(id, v);
+    let available = true;
+    const syncAvailability = () => pluginOverlayGroup?.setAvailable(id, available);
+    pluginOverlayGroup?.add({ id, label, title, on, settings, onChange: (v) => { basemapCtrl?.setOverlay(id, v); syncAvailability(); onChange(v); } });
+    return {
+      set: v => { basemapCtrl?.setOverlay(id, v); syncAvailability(); },
+      setAvailable: v => { available = v; syncAvailability(); },
+    };
   },
   removeOverlayToggle: (id) => pluginOverlayGroup?.remove(id),
   openDockPanel: (id, title) => openDockPanel(id, title, setCollapsed),

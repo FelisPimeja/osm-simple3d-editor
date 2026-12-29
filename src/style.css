@@ -1143,3 +1143,6 @@ body:not(.mobile):has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(
 .panel-form .panel-actions { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .panel-form .panel-note { margin-bottom: 12px; }
 .panel-form [hidden] { display: none; }
+
+/* Regional plugin layers and their collapsed source controls. */
+.basemap-overlay-sub[hidden], .basemap-imagery [hidden] { display: none; }

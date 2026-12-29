@@ -237,3 +237,5 @@ Point clouds support `cloud.setClip({ polygons: [{ outer, inners }], buffer })`:
 ### Point classification filters
 
 Point data may include `classifications: Uint8Array`, one LAS class code per point (0–255). Missing classifications are treated as class 0. Feature-detect `cloud.setHiddenClasses` and call `cloud.setHiddenClasses([3, 4, 5])` to hide vegetation, or `cloud.setHiddenClasses([])` to restore all classes. Filters intersect building clipping, follow new/replaced blocks and offsets, and survive `clear`. They retain source buffers and do not change resident-point budgets or trigger downloads.
+
+LiDAR points is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.7; future plugin releases must update this catalog pin separately.

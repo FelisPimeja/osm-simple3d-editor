@@ -68,6 +68,15 @@
           "url": "https://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer"
         }
       }
+    },
+    {
+      "id": "lidar-prototype",
+      "apiVersion": 1,
+      "version": "0.7.7",
+      "name": "LiDAR points",
+      "description": "View local LAS/LAZ and remote COPC point clouds; automatic Slovenia LSS/ARSO loading, point categories and building clipping. View only.",
+      "homepage": "https://github.com/FelisPimeja/osm-simple3d-lidar",
+      "module": "https://cdn.jsdelivr.net/gh/FelisPimeja/osm-simple3d-lidar@dbbe4ad01b4c41ae9be79b12cb2faff24fd2c7de/dist/plugin.js"
     }
   ]
 }

@@ -4656,6 +4656,7 @@ function enterFocus(group: BuildingGroup, flyIn = true) {
   setFocusScene(g);
   // Окружение — как в прошлый раз
   if (loadContextShown() && !overpassLayer.contextShown) { overpassLayer.setContext(focusContextHidden(g)); refreshOverpass(); }
+  notifyPluginBuilding(g);
   syncFocusHidden();
   // На следующем кадре: внутри обработки dblclick MapLibre после обработчиков останавливает камеру (stop)
   if (fly) requestAnimationFrame(flyToFocus);
@@ -20657,6 +20658,7 @@ function loadContextShown(): boolean {
 function toggleContext() {
   if (!focus) return;
   overpassLayer.setContext(overpassLayer.contextShown ? undefined : focusContextHidden(focus));
+  notifyPluginBuilding(focus);
   try { localStorage.setItem(CONTEXT_KEY, overpassLayer.contextShown ? '1' : '0'); } catch { /* без хранилища — до перезагрузки */ }
   refreshOverpass(); // соседи в кадре могли ещё не загрузиться (вход по ссылке грузит только само здание)
   renderLevels(); // indoor соседей на этаже
@@ -20908,11 +20910,11 @@ function complexBox(): THREE.Box3 | undefined {
 
 /** Сцена режима здания; у комплекса без здания объёмов нет — сцена по его рамке. */
 function notifyPluginBuilding(g: BuildingGroup) {
-  pluginBuildingChanged({ key: g.key, polygons: groupFeatures(g).flatMap(f => f.polygons.map(p => ({ outer: p.outer, inners: p.inners }))) });
+  pluginBuildingChanged({ key: g.key, surroundingsShown: overpassLayer.contextShown, polygons: groupFeatures(g).flatMap(f => f.polygons.map(p => ({ outer: p.outer, inners: p.inners }))) });
 }
 function setFocusScene(g: BuildingGroup) {
-  notifyPluginBuilding(g);
   overpassLayer.setFocus(groupFeatures(g), bareOutlines(g), complexFocus.get(g.key)?.box);
+  notifyPluginBuilding(g);
 }
 
 /** Комплексы indoor без здания, открываемые как здание (значок плана на карте). */

@@ -81,6 +81,7 @@ export interface ViewCone { lngLat: [number, number]; azimuth: number; fov?: num
 
 export interface PluginBuilding {
   key: string;
+  surroundingsShown?: boolean;
   polygons: { outer: [number, number][]; inners: [number, number][][] }[];
 }
 let focusedBuilding: PluginBuilding | undefined;

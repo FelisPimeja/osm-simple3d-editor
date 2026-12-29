@@ -53,6 +53,26 @@ try {
     cloud.setData(data(2)); frames = []; drawPointClouds(renderer, new THREE.Matrix4()); assert.equal(frames.length, 1);
     cloud.dispose(); frames = []; drawPointClouds(renderer, new THREE.Matrix4()); assert.equal(frames.length, 0);
   });
+  test('clipping follows offsets, replacement and future chunks, and restores original point data', () => {
+    const cloud = createPointCloud(() => {}, () => {}), frames = [];
+    const renderer = { ...viewport(), render(scene) { frames.push(scene.children[0].geometry); } };
+    const polygon = { outer: [[-.0001,-.0001],[.0001,-.0001],[.0001,.0001],[-.0001,.0001]], inners: [] };
+    cloud.setClip({ polygons: [polygon], buffer: 2 });
+    const positions = new Float32Array([0,0,0, 100,0,0]);
+    cloud.setChunk('a',{origin:[0,0,0],positions});
+    drawPointClouds(renderer,new THREE.Matrix4());
+    assert.deepEqual([...frames.at(-1).index.array],[0]);
+    assert.equal(frames.at(-1).getAttribute('position').array, positions);
+    cloud.setOffset([-100,0,0]);
+    assert.deepEqual([...frames.at(-1).index.array],[1]);
+    cloud.setChunk('b',{origin:[0,0,0],positions}); frames.length=0;
+    drawPointClouds(renderer,new THREE.Matrix4());
+    assert.equal(frames.length,2);
+    for (const g of frames) assert.deepEqual([...g.index.array],[1]);
+    assert.throws(()=>cloud.setClip({polygons:[polygon],buffer:-1}),/Invalid/);
+    cloud.setClip(); for (const g of frames) assert.equal(g.index,null);
+    cloud.dispose();
+  });
 } finally { await vite.close(); }
 
 function viewport() {

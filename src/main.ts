@@ -68,7 +68,7 @@ import { isPhotoFiltered, PhotoLayer, PhotoViewer, photoFilterSettings, storedFi
 import { panoramax } from './view/panoramax';
 import { coveringAt, loadCatalog, type CatalogImagery } from './view/imagery-catalog';
 import { createStatusIndicator, STATUS_READY_MS } from './view/status-indicator';
-import { applyPluginsSetting, onPluginsChange, pluginTerrainChanged, pluginMapClick, pluginPointClick, pluginsSetting, setPluginHost } from './plugins';
+import { applyPluginsSetting, pluginBuildingChanged, onPluginsChange, pluginTerrainChanged, pluginMapClick, pluginPointClick, pluginsSetting, setPluginHost } from './plugins';
 import { renderPluginsPane } from './view/plugins-pane';
 import { mapillary } from './view/mapillary';
 import { fotoshi, fotoshiRequest } from './view/fotoshi';
@@ -4779,6 +4779,7 @@ const staleKeys = new Set<string>();
 function exitFocus(refreshTiles = true) {
   if (!focus) return;
   focus = undefined;
+  pluginBuildingChanged();
   syncTerrain();
   syncIssuesAllSetting();
   mapIssuesDirty = true;
@@ -20906,7 +20907,11 @@ function complexBox(): THREE.Box3 | undefined {
 }
 
 /** Сцена режима здания; у комплекса без здания объёмов нет — сцена по его рамке. */
+function notifyPluginBuilding(g: BuildingGroup) {
+  pluginBuildingChanged({ key: g.key, polygons: groupFeatures(g).flatMap(f => f.polygons.map(p => ({ outer: p.outer, inners: p.inners }))) });
+}
 function setFocusScene(g: BuildingGroup) {
+  notifyPluginBuilding(g);
   overpassLayer.setFocus(groupFeatures(g), bareOutlines(g), complexFocus.get(g.key)?.box);
 }
 
@@ -21950,6 +21955,7 @@ function onSessionChange(keys: string[]) {
   renderOutliner();
   // Высоты или контур поменялись (правка в свойствах, undo) — маркеры вершин «Формы» на новые места
   if (shapeTool.active) shapeTool.refresh();
+  if (focus) notifyPluginBuilding(focus);
 }
 
 const editsHistory = document.getElementById('edits-history')!;

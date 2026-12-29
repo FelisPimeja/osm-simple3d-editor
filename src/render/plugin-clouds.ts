@@ -1,3 +1,4 @@
+import { cloudClipIndex, type PointCloudClip } from './cloud-clip';
 import * as THREE from 'three';
 import { MercatorCoordinate } from 'maplibre-gl';
 import { cloudPointMaterial, type AdaptivePointSize } from './cloud-point-size';
@@ -18,6 +19,7 @@ export interface PointCloudOverlay {
   setOffset(offset: [number, number, number]): void;
   setPointSize(size: number | AdaptivePointSize): void;
   setVisible(on: boolean): void;
+  setClip(clip?: PointCloudClip): void;
   clear(): void;
   /** Move the map to the cloud's horizontal extent. */
   fit(bounds?: [number, number, number, number]): void;
@@ -33,7 +35,12 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
   points.frustumCulled = false;
   const entry: Entry = { points, uniforms, offset: [0, 0, 0] };
   entries.add(entry);
-  let disposed = false;
+  let disposed = false, clip: PointCloudClip | undefined;
+  const applyClip = () => {
+    if (!entry.origin) return;
+    const positions = points.geometry.getAttribute('position').array as Float32Array;
+    points.geometry.setIndex(clip ? new THREE.BufferAttribute(cloudClipIndex(positions, entry.origin, entry.offset, clip), 1) : null);
+  };
   const clear = () => { points.geometry.dispose(); points.geometry = new THREE.BufferGeometry(); entry.origin = undefined; repaint(); };
   return {
     setData(data) {
@@ -56,9 +63,9 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
       geometry.computeBoundingBox();
       points.geometry.dispose(); points.geometry = geometry;
       material.vertexColors = !!data.colors; material.color.set(data.colors ? 0xffffff : 0xffcc66); material.needsUpdate = true;
-      entry.origin = [...data.origin]; repaint();
+      entry.origin = [...data.origin]; applyClip(); repaint();
     },
-    setOffset(offset) { if (!disposed && offset.length === 3 && offset.every(Number.isFinite)) { entry.offset = [...offset]; repaint(); } },
+    setOffset(offset) { if (!disposed && offset.length === 3 && offset.every(Number.isFinite)) { entry.offset = [...offset]; applyClip(); repaint(); } },
     setPointSize(size) {
       if (disposed) return;
       if (typeof size === 'number') {
@@ -73,6 +80,7 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
       }
       repaint();
     },
+    setClip(value) { if (disposed) return; clip = value; applyClip(); repaint(); },
     setVisible(on) { if (!disposed) { points.visible = on; repaint(); } },
     clear() { if (!disposed) clear(); },
     fit() {
@@ -118,7 +126,8 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
   type Block = { cloud: ReturnType<typeof createPointCloudChunk>; count: number; visible: boolean; bounds?: [number, number, number, number] };
   const blocks = new Map<string, Block>();
   let count = 0, visible = true, disposed = false, offset: [number, number, number] = [0, 0, 0], size: number | AdaptivePointSize = 2;
-  const make = () => { const block: Block = { cloud: createPointCloudChunk(repaint, b => { block.bounds = b; }), count: 0, visible: true }; block.cloud.setOffset(offset); block.cloud.setPointSize(size); block.cloud.setVisible(visible); return block; };
+  let clip: PointCloudClip | undefined;
+  const make = () => { const block: Block = { cloud: createPointCloudChunk(repaint, b => { block.bounds = b; }), count: 0, visible: true }; block.cloud.setClip(clip); block.cloud.setOffset(offset); block.cloud.setPointSize(size); block.cloud.setVisible(visible); return block; };
   const remove = (id: string) => { const block = blocks.get(id); if (!block) return; count -= block.count; block.cloud.dispose(); blocks.delete(id); };
   blocks.set('__local', make());
   const setChunk = (id: string, data: PointCloudData) => {
@@ -131,6 +140,12 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
     count += next - block.count; block.count = next; blocks.set(id, block);
   };
   return {
+    setClip(value) {
+      if (disposed) return;
+      if (value && (!Number.isFinite(value.buffer) || value.buffer < 0 || value.buffer > 1000 || !value.polygons.length || value.polygons.some(p => [p.outer, ...p.inners].some(r => r.length < 3 || r.some(ll => ll.length !== 2 || !ll.every(Number.isFinite) || Math.abs(ll[0]) > 180 || Math.abs(ll[1]) > 85))))) throw new Error('Invalid point-cloud clip');
+      clip = value ? structuredClone(value) : undefined;
+      for (const b of blocks.values()) b.cloud.setClip(clip);
+    },
     setChunk, removeChunk: remove,
     setChunkVisible(id, on) { const b = blocks.get(id); if (b) { b.visible = on; b.cloud.setVisible(visible && on); } },
     setData(data) {

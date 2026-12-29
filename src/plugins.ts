@@ -79,6 +79,18 @@ export type MapClick = (lngLat: [number, number], info: { onObject: boolean; zoo
 /** Конус направления взгляда на карте: точка, азимут (° от севера), раствор (°). */
 export interface ViewCone { lngLat: [number, number]; azimuth: number; fov?: number }
 
+export interface PluginBuilding {
+  key: string;
+  polygons: { outer: [number, number][]; inners: [number, number][][] }[];
+}
+let focusedBuilding: PluginBuilding | undefined;
+const buildingListeners = new Set<(building: PluginBuilding | undefined) => void>();
+export function pluginBuildingChanged(building?: PluginBuilding) {
+  if (JSON.stringify(focusedBuilding) === JSON.stringify(building)) return;
+  focusedBuilding = building ? structuredClone(building) : undefined;
+  for (const cb of buildingListeners) try { cb(building ? structuredClone(building) : undefined); } catch (error) { console.warn('Plugin building:', error); }
+}
+
 export interface PluginView {
   bounds?: [number, number, number, number];
   center?: [number, number];
@@ -90,6 +102,7 @@ export interface PluginView {
 
 /** API для модулей плагинов (официальный список). */
 export interface PluginApi {
+  onBuildingChange(cb: (building: PluginBuilding | undefined) => void): void;
   apiVersion: number;
   /** Background loader indicator in the shared editor status bar; removed on disable. */
   createStatusIndicator(name: string): StatusIndicator;
@@ -355,6 +368,10 @@ async function activate(m: PluginManifest) {
     const h = host;
     const api: PluginApi = {
       apiVersion: PLUGIN_API, tr, lang,
+      onBuildingChange: cb => {
+        buildingListeners.add(cb); state.overlays.push(() => { buildingListeners.delete(cb); });
+        cb(focusedBuilding ? structuredClone(focusedBuilding) : undefined);
+      },
       createStatusIndicator: name => {
         const indicator = h.createStatusIndicator(name);
         state.overlays.push(() => indicator.dispose());

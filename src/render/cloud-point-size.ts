@@ -5,6 +5,8 @@ export interface AdaptivePointSize {
   /** Physical diameter of each point footprint, in scene metres. */
   diameter: number;
   /** CSS-pixel limits, independent of display pixel ratio. Defaults: 2 and 16. */
+  /** Limit footprints using the density of displayed points in screen space. */
+  screenDensity?: boolean;
   minPixels?: number;
   maxPixels?: number;
 }
@@ -25,24 +27,30 @@ const ADAPTIVE_SIZE = `
     float pixelsPerMetre = sqrt(max(0.0, 0.5 * (a + c + sqrt((a - c) * (a - c) + 4.0 * b * b))));
     gl_PointSize = clamp(cloudDiameter * pixelsPerMetre, cloudMinPixels * cloudPixelRatio, cloudMaxPixels * cloudPixelRatio);
   }
+  if (cloudAdaptive > 0.5 && cloudScreenDensity > 0.5) {
+    vec2 uv = gl_Position.xy / max(gl_Position.w, 0.000001) * 0.5 + 0.5;
+    float densitySize = texture2D(cloudDensity, clamp(uv, 0.0, 1.0)).r * cloudPixelRatio;
+    gl_PointSize = max(cloudMinPixels * cloudPixelRatio, min(gl_PointSize, densitySize));
+  }
   gl_PointSize = min(gl_PointSize, cloudHardwareMax);
 `;
 
 export function cloudPointMaterial() {
   const material = new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, color: 0xffcc66, toneMapped: false });
   const uniforms = {
+    cloudScreenDensity: { value: 0 }, cloudDensity: { value: null as THREE.DataTexture | null },
     cloudAdaptive: { value: 0 }, cloudDiameter: { value: 0.3 },
     cloudViewport: { value: new THREE.Vector2(1, 1) }, cloudPixelRatio: { value: 1 }, cloudManualRatio: { value: 1 },
     cloudMinPixels: { value: 2 }, cloudMaxPixels: { value: 16 }, cloudHardwareMax: { value: 64 },
   };
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = `uniform float cloudAdaptive, cloudDiameter, cloudPixelRatio, cloudManualRatio, cloudMinPixels, cloudMaxPixels, cloudHardwareMax;\nuniform vec2 cloudViewport;\n` + shader.vertexShader.replace('gl_PointSize = size;', ADAPTIVE_SIZE);
+    shader.vertexShader = `uniform sampler2D cloudDensity;\nuniform float cloudScreenDensity;\nuniform float cloudAdaptive, cloudDiameter, cloudPixelRatio, cloudManualRatio, cloudMinPixels, cloudMaxPixels, cloudHardwareMax;\nuniform vec2 cloudViewport;\n` + shader.vertexShader.replace('gl_PointSize = size;', ADAPTIVE_SIZE);
     shader.fragmentShader = 'uniform float cloudAdaptive;\n' + shader.fragmentShader.replace('void main() {', `void main() {
       if (cloudAdaptive > 0.5 && dot(gl_PointCoord - 0.5, gl_PointCoord - 0.5) > 0.25) discard;
     `);
   };
-  material.customProgramCacheKey = () => 'plugin-cloud-adaptive-size-v1';
+  material.customProgramCacheKey = () => 'plugin-cloud-adaptive-size-v2';
   return { material, uniforms };
 }
 

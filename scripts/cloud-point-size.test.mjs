@@ -6,6 +6,7 @@ import * as THREE from 'three';
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false, watch: null }, appType: 'custom' });
 try {
   const { projectedPointDiameter } = await vite.ssrLoadModule('/src/render/cloud-point-size.ts');
+  const {screenDensityDiameters,DENSITY_GRID}=await vite.ssrLoadModule('/src/render/cloud-screen-density.ts');
   const matrix = (eye, target = new THREE.Vector3()) => {
     const camera = new THREE.PerspectiveCamera(50, 4 / 3, 0.1, 1000);
     camera.position.copy(eye); camera.lookAt(target); camera.updateMatrixWorld();
@@ -27,5 +28,13 @@ try {
     const far = projectedPointDiameter(view, new THREE.Vector3(0, 3, 0), viewport, 0.2);
     assert.ok(near > far * 1.25);
     assert.ok(Number.isFinite(near) && Number.isFinite(far));
+  });
+  test('screen density shrinks crowded footprints and stays within the CSS pixel cap',()=>{
+    const samples=weight=>Array.from({length:DENSITY_GRID**2},(_,i)=>({x:(i%DENSITY_GRID+.5)/DENSITY_GRID,y:(Math.floor(i/DENSITY_GRID)+.5)/DENSITY_GRID,weight}));
+    const sparse=screenDensityDiameters(samples(1),800,600),dense=screenDensityDiameters(samples(100),800,600);
+    assert.ok(dense.every((v,i)=>v<sparse[i]));assert.ok(dense.every(v=>v>=1&&v<=6));
+    assert.ok(screenDensityDiameters([],800,600).every(v=>v===6));
+    assert.deepEqual(screenDensityDiameters([{x:-1,y:0,weight:10000},{x:NaN,y:0,weight:2}],800,600),screenDensityDiameters([],800,600));
+    const small=screenDensityDiameters(samples(100),400,300);assert.ok(small[500]<dense[500]);
   });
 } finally { await vite.close(); }

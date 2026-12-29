@@ -98,6 +98,21 @@ try {
       cloud.setHiddenClasses([0]);cloud.setData({origin:[0,0,0],positions});frames.length=0;drawPointClouds(renderer,new THREE.Matrix4());assert.deepEqual([...frames.at(-1).index.array],[]);
     }finally{cloud.dispose()}
   });
+  test('adaptive density samples only displayed indices, updates after class filters and leaves manual sizing alone',()=>{
+    const cloud=createPointCloud(()=>{},()=>{});let material;
+    const renderer={...viewport(),render(scene){material=scene.children[0].material}};
+    const positions=new Float32Array(3000),classifications=new Uint8Array(1000).fill(6);
+    try{
+      cloud.setData({origin:[0,0,0],positions,classifications});cloud.setPointSize({mode:'adaptive',diameter:1,minPixels:1,maxPixels:6});
+      drawPointClouds(renderer,new THREE.Matrix4());
+      const shader={uniforms:{},vertexShader:'gl_PointSize = size;',fragmentShader:'void main() {'};material.onBeforeCompile(shader);
+      assert.equal(shader.uniforms.cloudScreenDensity.value,1);
+      const dense=Array.from(shader.uniforms.cloudDensity.value.image.data);assert.ok(dense.some(v=>v<6));
+      cloud.setHiddenClasses([6]);drawPointClouds(renderer,new THREE.Matrix4());assert.ok(shader.uniforms.cloudDensity.value.image.data.every(v=>v===6));
+      cloud.setPointSize(3);assert.equal(shader.uniforms.cloudAdaptive.value,0);assert.equal(shader.uniforms.cloudScreenDensity.value,0);assert.equal(material.size,3);
+      cloud.setPointSize({mode:'adaptive',diameter:1,screenDensity:false});assert.equal(shader.uniforms.cloudScreenDensity.value,0);
+    }finally{cloud.dispose()}
+  });
 } finally { await vite.close(); }
 
 function viewport() {

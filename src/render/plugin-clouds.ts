@@ -1,3 +1,4 @@
+import { screenDensityDiameters, DENSITY_GRID, type DensitySample } from './cloud-screen-density';
 import { cloudClipIndex, type PointCloudClip } from './cloud-clip';
 import * as THREE from 'three';
 import { MercatorCoordinate } from 'maplibre-gl';
@@ -29,10 +30,12 @@ export interface PointCloudOverlay {
 }
 type Entry = { uniforms: ReturnType<typeof cloudPointMaterial>['uniforms']; points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
 const entries = new Set<Entry>();
+let densityRevision = 0, densityKey = "", densityTexture: THREE.DataTexture | undefined;
 const camera = new THREE.Camera();
 const scene = new THREE.Scene();
 
-function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, number, number, number]) => void): Omit<PointCloudOverlay, 'setChunk' | 'removeChunk' | 'setChunkVisible'> & { dispose(): void } {
+function createPointCloudChunk(onRepaint: () => void, fit: (bounds: [number, number, number, number]) => void): Omit<PointCloudOverlay, 'setChunk' | 'removeChunk' | 'setChunkVisible'> & { dispose(): void } {
+  const repaint = () => { densityRevision++; onRepaint(); };
   const { material, uniforms } = cloudPointMaterial();
   const points = new THREE.Points(new THREE.BufferGeometry(), material);
   points.frustumCulled = false;
@@ -82,12 +85,12 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
       if (disposed) return;
       if (typeof size === 'number') {
         if (!Number.isFinite(size)) return;
-        material.size = Math.min(20, Math.max(1, size)); uniforms.cloudAdaptive.value = 0;
+        material.size = Math.min(20, Math.max(1, size)); uniforms.cloudAdaptive.value = 0; uniforms.cloudScreenDensity.value = 0;
       } else {
         const min = size.minPixels ?? 2, max = size.maxPixels ?? 16;
         if (size.mode !== 'adaptive' || !Number.isFinite(size.diameter) || size.diameter <= 0
           || !Number.isFinite(min) || !Number.isFinite(max) || min < 1 || max < min || max > 64) throw new Error('Invalid adaptive point size');
-        uniforms.cloudAdaptive.value = 1; uniforms.cloudDiameter.value = size.diameter;
+        uniforms.cloudAdaptive.value = 1; uniforms.cloudScreenDensity.value = size.screenDensity !== false ? 1 : 0; uniforms.cloudDiameter.value = size.diameter;
         uniforms.cloudMinPixels.value = min; uniforms.cloudMaxPixels.value = max;
       }
       repaint();
@@ -103,7 +106,7 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
       const b = new MercatorCoordinate(c.x + (max.x + entry.offset[0]) * s, c.y - (max.y + entry.offset[1]) * s).toLngLat();
       fit([a.lng, a.lat, b.lng, b.lat]);
     },
-    dispose() { if (disposed) return; disposed = true; entries.delete(entry); points.geometry.dispose(); material.dispose(); repaint(); },
+    dispose() { if (disposed) return; disposed = true; entries.delete(entry); if (!entries.size) { densityTexture?.dispose(); densityTexture = undefined; densityKey = ""; } points.geometry.dispose(); material.dispose(); repaint(); },
   };
 }
 
@@ -113,15 +116,41 @@ export function drawPointClouds(renderer: THREE.WebGLRenderer, main: THREE.Matri
   const gl = renderer.getContext(), canvas = renderer.domElement;
   const ratio = canvas.clientWidth > 0 ? gl.drawingBufferWidth / canvas.clientWidth : renderer.getPixelRatio();
   const maxSize = pointSizeLimit(gl);
-  for (const { points, origin, offset, uniforms } of entries) {
-    if (!origin || !points.visible) continue;
+  const frames = [...entries].flatMap(entry => {
+    if (!entry.origin || !entry.points.visible) return [];
+    const { origin, offset } = entry;
+    const c = MercatorCoordinate.fromLngLat([origin[0], origin[1]], origin[2]), s = c.meterInMercatorCoordinateUnits();
+    const model = new THREE.Matrix4().makeTranslation(c.x + offset[0] * s, c.y - offset[1] * s, c.z + offset[2] * s).scale(new THREE.Vector3(s, -s, s));
+    return [{ entry, matrix: main.clone().multiply(model) }];
+  });
+  if (frames.some(f => f.entry.uniforms.cloudScreenDensity.value > 0)) {
+    const key = `${densityRevision},${canvas.clientWidth},${gl.drawingBufferHeight},${ratio},${main.elements.join(',')}`;
+    if (key !== densityKey) {
+      const samples: DensitySample[] = [], total = frames.reduce((sum, {entry}) => sum + (entry.points.geometry.index?.count ?? entry.points.geometry.getAttribute('position').count), 0);
+      const p = new THREE.Vector4();
+      for (const {entry, matrix} of frames) {
+        const geometry = entry.points.geometry, positions = geometry.getAttribute('position'), index = geometry.index;
+        const count = index?.count ?? positions.count, quota = Math.min(count, Math.max(1, Math.floor(8192 * count / Math.max(1, total))));
+        for (let i = 0; i < quota; i++) {
+          const slot = Math.floor((i + 0.5) * count / quota), id = index ? index.getX(slot) : slot;
+          p.set(positions.getX(id), positions.getY(id), positions.getZ(id), 1).applyMatrix4(matrix);
+          if (p.w <= 0 || Math.abs(p.z) > p.w) continue;
+          samples.push({x: p.x / p.w * 0.5 + 0.5, y: p.y / p.w * 0.5 + 0.5, weight: count / quota});
+        }
+      }
+      const data = screenDensityDiameters(samples, gl.drawingBufferWidth / ratio, gl.drawingBufferHeight / ratio);
+      if (!densityTexture) {
+        densityTexture = new THREE.DataTexture(data, DENSITY_GRID, DENSITY_GRID, THREE.RedFormat, THREE.FloatType);
+        densityTexture.minFilter = densityTexture.magFilter = THREE.NearestFilter;
+      } else densityTexture.image.data = data;
+      densityTexture.needsUpdate = true; densityKey = key;
+    }
+  }
+  for (const {entry: {points, uniforms}, matrix} of frames) {
     uniforms.cloudViewport.value.set(gl.drawingBufferWidth, gl.drawingBufferHeight);
     uniforms.cloudPixelRatio.value = ratio; uniforms.cloudManualRatio.value = ratio / renderer.getPixelRatio();
-    uniforms.cloudHardwareMax.value = maxSize;
-    const c = MercatorCoordinate.fromLngLat([origin[0], origin[1]], origin[2]), s = c.meterInMercatorCoordinateUnits();
-    const model = new THREE.Matrix4().makeTranslation(c.x + offset[0] * s, c.y - offset[1] * s, c.z + offset[2] * s)
-      .scale(new THREE.Vector3(s, -s, s));
-    camera.projectionMatrix.copy(main).multiply(model);
+    uniforms.cloudHardwareMax.value = maxSize; uniforms.cloudDensity.value = densityTexture ?? null;
+    camera.projectionMatrix.copy(matrix);
     scene.add(points);
     try { renderer.render(scene, camera); } finally { scene.remove(points); }
   }

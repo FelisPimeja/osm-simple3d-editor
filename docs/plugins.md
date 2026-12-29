@@ -238,4 +238,6 @@ Point clouds support `cloud.setClip({ polygons: [{ outer, inners }], buffer })`:
 
 Point data may include `classifications: Uint8Array`, one LAS class code per point (0–255). Missing classifications are treated as class 0. Feature-detect `cloud.setHiddenClasses` and call `cloud.setHiddenClasses([3, 4, 5])` to hide vegetation, or `cloud.setHiddenClasses([])` to restore all classes. Filters intersect building clipping, follow new/replaced blocks and offsets, and survive `clear`. They retain source buffers and do not change resident-point budgets or trigger downloads.
 
-LiDAR points is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.7; future plugin releases must update this catalog pin separately.
+LiDAR points is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.8; future plugin releases must update this catalog pin separately.
+
+Adaptive sizing now also caps footprints using a bounded screen-space density sample of displayed points, after clipping and class filtering. The density cap is at most 6 CSS pixels and respects `minPixels`; pass `screenDensity: false` to retain physical-only sizing. Fixed-pixel sizing is unaffected. Density is recomputed when camera, viewport or displayed geometry changes, rather than for every unchanged frame.

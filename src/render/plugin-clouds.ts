@@ -9,6 +9,8 @@ export interface PointCloudData {
   positions: Float32Array;
   /** Optional normalized sRGB bytes, three per point. */
   colors?: Uint8Array;
+  /** Optional LAS classification byte per point; missing classes are treated as 0. */
+  classifications?: Uint8Array;
 }
 export interface PointCloudOverlay {
   setData(data: PointCloudData): void;
@@ -20,6 +22,7 @@ export interface PointCloudOverlay {
   setPointSize(size: number | AdaptivePointSize): void;
   setVisible(on: boolean): void;
   setClip(clip?: PointCloudClip): void;
+  setHiddenClasses(classes: readonly number[]): void;
   clear(): void;
   /** Move the map to the cloud's horizontal extent. */
   fit(bounds?: [number, number, number, number]): void;
@@ -35,19 +38,28 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
   points.frustumCulled = false;
   const entry: Entry = { points, uniforms, offset: [0, 0, 0] };
   entries.add(entry);
-  let disposed = false, clip: PointCloudClip | undefined;
+  let disposed = false, clip: PointCloudClip | undefined, classifications: Uint8Array | undefined;
+  let hiddenClasses = new Set<number>();
   const applyClip = () => {
     if (!entry.origin) return;
     const positions = points.geometry.getAttribute('position').array as Float32Array;
-    points.geometry.setIndex(clip ? new THREE.BufferAttribute(cloudClipIndex(positions, entry.origin, entry.offset, clip), 1) : null);
+    let index = clip ? cloudClipIndex(positions, entry.origin, entry.offset, clip) : undefined;
+    if (hiddenClasses.size) {
+      const visible: number[] = [];
+      if (index) { for (const i of index) if (!hiddenClasses.has(classifications?.[i] ?? 0)) visible.push(i); }
+      else { for (let i = 0; i < positions.length / 3; i++) if (!hiddenClasses.has(classifications?.[i] ?? 0)) visible.push(i); }
+      index = new Uint32Array(visible);
+    }
+    points.geometry.setIndex(index ? new THREE.BufferAttribute(index, 1) : null);
   };
-  const clear = () => { points.geometry.dispose(); points.geometry = new THREE.BufferGeometry(); entry.origin = undefined; repaint(); };
+  const clear = () => { points.geometry.dispose(); points.geometry = new THREE.BufferGeometry(); entry.origin = undefined; classifications = undefined; repaint(); };
   return {
     setData(data) {
       if (disposed) return;
       if (data.positions.length % 3 || !data.positions.length || data.positions.length > 6_000_000
         || data.origin.length !== 3 || !data.origin.every(Number.isFinite) || Math.abs(data.origin[0]) > 180 || Math.abs(data.origin[1]) > 85
         || data.colors && data.colors.length !== data.positions.length) throw new Error('Invalid point cloud (maximum 2 million points)');
+      if (data.classifications && (!(data.classifications instanceof Uint8Array) || data.classifications.length !== data.positions.length / 3)) throw new Error('Invalid point classifications');
       if (!data.positions.every(Number.isFinite)) throw new Error('Non-finite point coordinates');
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
@@ -63,7 +75,7 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
       geometry.computeBoundingBox();
       points.geometry.dispose(); points.geometry = geometry;
       material.vertexColors = !!data.colors; material.color.set(data.colors ? 0xffffff : 0xffcc66); material.needsUpdate = true;
-      entry.origin = [...data.origin]; applyClip(); repaint();
+      entry.origin = [...data.origin]; classifications = data.classifications; applyClip(); repaint();
     },
     setOffset(offset) { if (!disposed && offset.length === 3 && offset.every(Number.isFinite)) { entry.offset = [...offset]; applyClip(); repaint(); } },
     setPointSize(size) {
@@ -81,6 +93,7 @@ function createPointCloudChunk(repaint: () => void, fit: (bounds: [number, numbe
       repaint();
     },
     setClip(value) { if (disposed) return; clip = value; applyClip(); repaint(); },
+    setHiddenClasses(value) { if (disposed) return; hiddenClasses = new Set(value); applyClip(); repaint(); },
     setVisible(on) { if (!disposed) { points.visible = on; repaint(); } },
     clear() { if (!disposed) clear(); },
     fit() {
@@ -127,7 +140,8 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
   const blocks = new Map<string, Block>();
   let count = 0, visible = true, disposed = false, offset: [number, number, number] = [0, 0, 0], size: number | AdaptivePointSize = 2;
   let clip: PointCloudClip | undefined;
-  const make = () => { const block: Block = { cloud: createPointCloudChunk(repaint, b => { block.bounds = b; }), count: 0, visible: true }; block.cloud.setClip(clip); block.cloud.setOffset(offset); block.cloud.setPointSize(size); block.cloud.setVisible(visible); return block; };
+  let hiddenClasses: number[] = [];
+  const make = () => { const block: Block = { cloud: createPointCloudChunk(repaint, b => { block.bounds = b; }), count: 0, visible: true }; block.cloud.setClip(clip); block.cloud.setHiddenClasses(hiddenClasses); block.cloud.setOffset(offset); block.cloud.setPointSize(size); block.cloud.setVisible(visible); return block; };
   const remove = (id: string) => { const block = blocks.get(id); if (!block) return; count -= block.count; block.cloud.dispose(); blocks.delete(id); };
   blocks.set('__local', make());
   const setChunk = (id: string, data: PointCloudData) => {
@@ -145,6 +159,12 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
       if (value && (!Number.isFinite(value.buffer) || value.buffer < 0 || value.buffer > 1000 || !value.polygons.length || value.polygons.some(p => [p.outer, ...p.inners].some(r => r.length < 3 || r.some(ll => ll.length !== 2 || !ll.every(Number.isFinite) || Math.abs(ll[0]) > 180 || Math.abs(ll[1]) > 85))))) throw new Error('Invalid point-cloud clip');
       clip = value ? structuredClone(value) : undefined;
       for (const b of blocks.values()) b.cloud.setClip(clip);
+    },
+    setHiddenClasses(value) {
+      if (disposed) return;
+      if (value.some(v => !Number.isInteger(v) || v < 0 || v > 255)) throw new Error('Invalid hidden point classes');
+      hiddenClasses = [...new Set(value)];
+      for (const b of blocks.values()) b.cloud.setHiddenClasses(hiddenClasses);
     },
     setChunk, removeChunk: remove,
     setChunkVisible(id, on) { const b = blocks.get(id); if (b) { b.visible = on; b.cloud.setVisible(visible && on); } },

@@ -233,3 +233,7 @@ Automatic footprints are circular, depth-tested, and grow as the camera approach
 Point clouds support `cloud.setClip({ polygons: [{ outer, inners }], buffer })`: a horizontal metre buffer of geographic polygons. Point centres outside the buffered union are hidden, including courtyard interiors beyond the buffer. Manual XY offsets and new blocks are respected. `cloud.setClip()` restores all points. Clipping only changes the render index, retaining cached geometry; it does not reduce source fetches or count against fewer resident points.
 
 `PluginBuilding.surroundingsShown` reports the focused scene’s Show Surroundings state. It is optional for compatibility with older builds. Point-cloud plugins can clip to the building when false and restore surrounding points when true.
+
+### Point classification filters
+
+Point data may include `classifications: Uint8Array`, one LAS class code per point (0–255). Missing classifications are treated as class 0. Feature-detect `cloud.setHiddenClasses` and call `cloud.setHiddenClasses([3, 4, 5])` to hide vegetation, or `cloud.setHiddenClasses([])` to restore all classes. Filters intersect building clipping, follow new/replaced blocks and offsets, and survive `clear`. They retain source buffers and do not change resident-point budgets or trigger downloads.

@@ -73,6 +73,31 @@ try {
     cloud.setClip(); for (const g of frames) assert.equal(g.index,null);
     cloud.dispose();
   });
+  test('class filters intersect clipping and persist across new blocks, replacements and clear', () => {
+    const cloud=createPointCloud(()=>{},()=>{}),frames=[];
+    const renderer={...viewport(),render(scene){frames.push(scene.children[0].geometry)}};
+    const positions=new Float32Array([0,0,0, 5,0,0, 100,0,0]),classifications=new Uint8Array([2,6,6]);
+    const data={origin:[0,0,0],positions,classifications};
+    try {
+      cloud.setHiddenClasses([6]);cloud.setChunk('a',data);
+      drawPointClouds(renderer,new THREE.Matrix4());assert.deepEqual([...frames.at(-1).index.array],[0]);
+      assert.equal(frames.at(-1).getAttribute('position').array,positions);
+      cloud.setClip({polygons:[{outer:[[-.0001,-.0001],[.0001,-.0001],[.0001,.0001],[-.0001,.0001]],inners:[]}],buffer:2});
+      cloud.setHiddenClasses([]);assert.deepEqual([...frames.at(-1).index.array],[0,1]);
+      cloud.setHiddenClasses([2]);assert.deepEqual([...frames.at(-1).index.array],[1]);
+      cloud.setChunk('b',data);frames.length=0;drawPointClouds(renderer,new THREE.Matrix4());
+      assert.equal(frames.length,2);for(const g of frames)assert.deepEqual([...g.index.array],[1]);
+      cloud.setOffset([-100,0,0]);for(const g of frames)assert.deepEqual([...g.index.array],[2]);
+      cloud.clear();cloud.setData(data);frames.length=0;drawPointClouds(renderer,new THREE.Matrix4());assert.deepEqual([...frames.at(-1).index.array],[2]);
+      cloud.setClip();assert.deepEqual([...frames.at(-1).index.array],[1,2]);
+      cloud.setHiddenClasses([2,6]);assert.deepEqual([...frames.at(-1).index.array],[]);
+      cloud.setHiddenClasses([]);assert.equal(frames.at(-1).index,null);
+      assert.throws(()=>cloud.setHiddenClasses([256]),/Invalid/);assert.throws(()=>cloud.setHiddenClasses([-1]),/Invalid/);
+      assert.throws(()=>cloud.setData({...data,classifications:new Uint8Array(2)}),/Invalid point classifications/);
+      assert.equal(frames.at(-1).getAttribute('position').array,positions);
+      cloud.setHiddenClasses([0]);cloud.setData({origin:[0,0,0],positions});frames.length=0;drawPointClouds(renderer,new THREE.Matrix4());assert.deepEqual([...frames.at(-1).index.array],[]);
+    }finally{cloud.dispose()}
+  });
 } finally { await vite.close(); }
 
 function viewport() {

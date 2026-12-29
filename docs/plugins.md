@@ -132,7 +132,7 @@ export function activate(api) {
 | `addPointCloudOverlay()` | Create a view-only 3D point cloud in the building renderer. See below. |
 | `addOverlayToggle(id, label, title, onChange, settings?)` | Add a checkbox to "Plugin layers". Optional `{ el, title, filtered, sync? }` adds collapsible per-layer settings with a modified-state indicator. Returns `{ set(on) }`; removed on disable. |
 | `createOffsetSettings({ getOffset, onChange, vertical? })` | Standard layer offset fields and reset, shared with imagery. Offsets are `{ east, north, up? }` in metres. Returns the settings object accepted by `addOverlayToggle`; `vertical: true` adds elevation. |
-| `isTerrainEnabled()`, `setTerrainEnabled(on)` | Read or change the editor terrain preference; updates its normal control and persistence. Terrain is temporarily unavailable in focused-building mode. |
+| `isTerrainEnabled()`, `setTerrainEnabled(on)` | Read or change the editor terrain preference; updates its normal control and persistence. |
 | `onTerrainChange(cb)` | Subscribe to terrain preference updates; removed on plugin disable. |
 | `lang` | UI language: `'ru'` or `'en'`. Plugins keep their own strings. |
 | `tr(text, params?)` | Translate an editor UI string (Russian source strings, see `src/i18n`). |

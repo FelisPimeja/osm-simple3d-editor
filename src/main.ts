@@ -1885,7 +1885,7 @@ const orbit = new CursorOrbit(map, (x, y) => {
   if (!hit && focus && shownLevel) {
     const p = overpassLayer.focusRay([x, y])?.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -shownLevel.floor), new THREE.Vector3());
     const ll = p && overpassLayer.focusToLngLat(p.x, p.y);
-    if (ll) return { lngLat: new maplibregl.LngLat(ll[0], ll[1]), altitude: shownLevel.floor };
+    if (ll) return { lngLat: new maplibregl.LngLat(ll[0], ll[1]), altitude: overpassLayer.focusAltitude(shownLevel.floor) };
   }
   // В режиме здания мимо геометрии — вокруг центра здания
   if (!hit && focus) { const c = overpassLayer.focusCenter(); if (c) return c; }
@@ -2190,14 +2190,14 @@ function probeFrameRate() {
 if (touchDevice) setInterval(probeFrameRate, 20_000);
 
 // Рельеф (эксперимент): terrain MapLibre из тайлов Mapterhorn и отметки объектов сцены по тем же тайлам.
-// Только на карте: в режиме здания рельеф снимается (инструменты работают на плоской земле)
+// В режиме здания локальный ноль инструментов поднят на отметку его основания.
 let demWaiting = false;
 const dem = new Dem(() => { if (demWaiting) return; demWaiting = true; afterGesture(() => { demWaiting = false; if (dem.active) { setGroundSampler((p) => dem.at(p), dem.revision); setGroundTiles((a, b, c, d) => dem.tilesIn(a, b, c, d), dem.epoch); refreshGround(); } }); });
 ground.coverage = (x0, y0, x1, y1) => dem.coverage(x0, y0, x1, y1);
 const DEM_SOURCE = 'terrain-dem';
 let terrainShown = false;
 function syncTerrain() {
-  const want = gfx.terrain && !focus && mapLoaded;
+  const want = gfx.terrain && mapLoaded;
   if (want === terrainShown) return;
   terrainShown = want;
   dem.setActive(want);

@@ -833,6 +833,8 @@ const GROUND_GRID_M = 4;
 class MeshGroup {
   /** Сцена режима здания (не тайл). */
   focusScene = false;
+  /** Absolute elevation of local z=0; focused tools keep building-relative heights. */
+  elevation = 0;
   readonly scene = new THREE.Scene();
   readonly origin: MercatorCoordinate;
   readonly metersToMerc: number;
@@ -902,6 +904,11 @@ class MeshGroup {
     const sun = lit(new THREE.DirectionalLight(0xffffff, 1.8));
     sun.position.set(-0.5, -1, 1.5);
     this.scene.add(this.ambient, this.hemi, sun);
+  }
+
+  setElevation(elevation: number) {
+    this.elevation = elevation;
+    this.model.elements[14] = elevation * this.metersToMerc;
   }
 
   applyLighting(o: GraphicsOptions) {
@@ -2417,6 +2424,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const c = lock ? new THREE.Vector2(...lock.center) : box.getCenter(new THREE.Vector2());
     const g = new MeshGroup([c.x, c.y]);
     g.focusScene = true;
+    g.setElevation(features.length ? groundFor(features[0]) : ground.at([c.x, c.y]));
     g.footprint = 0; // объекты нулевой высоты — точно на своём уровне: к ним привязываются следующие
     for (const k of flat) g.flat.add(k);
     g.contacts = buildContacts(g, features);
@@ -2425,9 +2433,9 @@ export class BuildingsLayer implements CustomLayerInterface {
     const [x0, y0] = g.toLocal([box.min.x, box.min.y]), [x1, y1] = g.toLocal([box.max.x, box.max.y]);
     const size = lock?.size ?? Math.ceil((Math.max(x1 - x0, y1 - y0) * 3 + 60) / 20) * 20;
     // Земля без заливки — видна только сетка; меш остаётся для попадания курсором
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(size, size),
+    const groundPlane = new THREE.Mesh(new THREE.PlaneGeometry(size, size),
       new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
-    ground.position.z = -0.02;
+    groundPlane.position.z = -0.02;
     const pts: Pt[] = features.length ? features.flatMap((f) => f.polygons.flatMap((p) => p.outer.map(g.toLocal)))
       : [[box.min.x, box.min.y], [box.max.x, box.min.y], [box.max.x, box.max.y], [box.min.x, box.max.y]].map((q) => g.toLocal(q as LonLat));
     this.focusAxes = lock ? lock.axes && { ...lock.axes } : orientedFrame(pts);
@@ -2448,7 +2456,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     gridFrame.add(grid);
     gridFrame.visible = this.gridVisible;
     this.gridFrame = gridFrame;
-    g.scene.add(ground, gridFrame);
+    g.scene.add(groundPlane, gridFrame);
     if (this.focusAxes) g.scene.add(this.trackGizmo(axesGizmo(this.focusAxes, { px: AXES_PX, occluded: true, faint: true })));
     this.install(FOCUS_GROUP, g);
     this.updateHiddenEdges();
@@ -5625,7 +5633,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (!hit) return;
     const ll = this.focusToLngLat(hit.p.x, hit.p.y);
     if (!ll) return;
-    return { kind: hit.kind, key: 'context-level', local: hit.p, lngLat: new LngLat(ll[0], ll[1]), altitude: hit.p.z, point: hit.px };
+    return { kind: hit.kind, key: 'context-level', local: hit.p, lngLat: new LngLat(ll[0], ll[1]), altitude: this.focusAltitude(hit.p.z), point: hit.px };
   }
 
   /** Привязки зданий карты (по группе — один раз): точки и рёбра низа и верха стен. */
@@ -5708,7 +5716,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const local = world(best).applyMatrix4(toFocus!);
     const ll = this.focusToLngLat(local.x, local.y);
     if (!ll) return;
-    return { kind: best.s.kind, key: best.s.key, local, lngLat: new LngLat(ll[0], ll[1]), altitude: local.z, point: best.px };
+    return { kind: best.s.kind, key: best.s.key, local, lngLat: new LngLat(ll[0], ll[1]), altitude: this.focusAltitude(local.z), point: best.px };
   }
 
   /** Привязки к объектам вне групп (ограждения) — в наброске и с окружением; подключает main.ts. */
@@ -5938,7 +5946,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (!best) return;
     const { s, px, along } = best;
     const merc = new MercatorCoordinate(g.origin.x + s.p.x * g.metersToMerc, g.origin.y - s.p.y * g.metersToMerc, 0);
-    return { kind: s.kind, key: s.key, local: s.p.clone(), lngLat: merc.toLngLat(), altitude: s.p.z, point: px, along, label: s.label, dist: s.dist, filletRadius: s.filletRadius };
+    return { kind: s.kind, key: s.key, local: s.p.clone(), lngLat: merc.toLngLat(), altitude: s.p.z + g.elevation, point: px, along, label: s.label, dist: s.dist, filletRadius: s.filletRadius };
   }
 
   /** Задержка курсора над вершиной с горизонтальными рёбрами взводит её якорем откладывания. */
@@ -7325,7 +7333,10 @@ export class BuildingsLayer implements CustomLayerInterface {
     return [(p.x / p.w + 1) / 2 * canvas.clientWidth, (1 - p.y / p.w) / 2 * canvas.clientHeight];
   }
 
-  /** Центр здания в режиме одного здания: координаты, высота (середина) и положение на экране. */
+  /** Convert a building-relative height to the absolute altitude used by map cameras. */
+  focusAltitude(z = 0): number { return z + (this.groups.get(FOCUS_GROUP)?.elevation ?? 0); }
+
+  /** Центр здания: координаты, абсолютная высота середины и положение на экране. */
   focusCenter(): { lngLat: LngLat; altitude: number; point: [number, number] } | undefined {
     const g = this.groups.get(FOCUS_GROUP);
     if (!this.focused || !g || !this.map) return;
@@ -7336,7 +7347,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     const canvas = this.map.getCanvas();
     const point: [number, number] = [(ndc.x + 1) / 2 * canvas.clientWidth, (1 - ndc.y) / 2 * canvas.clientHeight];
     const merc = new MercatorCoordinate(g.origin.x + p.x * g.metersToMerc, g.origin.y - p.y * g.metersToMerc, 0);
-    return { lngLat: merc.toLngLat(), altitude: p.z, point };
+    return { lngLat: merc.toLngLat(), altitude: p.z + g.elevation, point };
   }
 
   /** Заменяет содержимое группы (или создаёт её) — синхронно. */
@@ -7481,7 +7492,13 @@ export class BuildingsLayer implements CustomLayerInterface {
   }
 
   private rebuildGroundIn(key: string, g: MeshGroup) {
-    if (g.focusScene || this.groups.get(key) !== g) return;
+    if (this.groups.get(key) !== g) return;
+    if (g.focusScene) {
+      g.setElevation(g.items.length ? groundFor(g.items[0].feature) : ground.at(g.fromLocal([0, 0])));
+      if (this.lastMain) g.camera.projectionMatrix.copy(this.lastMain).multiply(g.model);
+      this.map?.triggerRepaint();
+      return;
+    }
     const stale = g.items.filter((it) => Math.abs((it.lift ?? 0) - (groundFor(it.feature) || 0)) > 0.01).map((it) => it.feature);
     if (stale.length) this.replaceItems(g, stale, true);
     else if (g.mesh) this.updateGroundAO(g, g.mesh.geometry);
@@ -8285,7 +8302,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     if (!best) return;
     const { g, p } = best;
     const merc = new MercatorCoordinate(g.origin.x + p.x * g.metersToMerc, g.origin.y - p.y * g.metersToMerc, 0);
-    return { key: best.key, lngLat: merc.toLngLat(), altitude: p.z, local: p };
+    return { key: best.key, lngLat: merc.toLngLat(), altitude: p.z + g.elevation, local: p };
   }
 
   /** Подсветить объект или несколько (группу type=building). */

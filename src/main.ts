@@ -14626,6 +14626,10 @@ function trackIndoor(key: string, f: IndoorFeature | undefined) {
     const line = f?.line && polygons?.[0]?.outerIds ? { ids: polygons[0].outerIds, coords: polygons[0].outer } : undefined;
     session.track({ key, version: 0, tags: { ...(f?.tags ?? {}) }, ...(line ? { line } : polygons ? { polygons } : {}) });
   }
+  const tracked = session.get(key);
+  if (tracked && focus && buildingIndoor(focus).some(item => indoorKey(item.key) === key)) {
+    tracked.commentBuildingKey = isSolo(focus) ? focus.members[0] : focus.key;
+  }
   indoorEdited.add(key);
 }
 
@@ -19027,6 +19031,10 @@ function autoNotchWalls(edits:ObjectEdit[]){
 
 /** Применить исправления одним шагом истории; исправления одного объекта накладываются по очереди. */
 function applyFixes(list: Issue[]) {
+  session.withAutoFix(() => applyValidatorFixes(list));
+}
+
+function applyValidatorFixes(list: Issue[]) {
   const notches=list.filter(i=>i.fix?.solidDoorWall);
   if(notches.length){
     if(!focus)setStatus(tr('Откройте здание для исправления выемки двери.'),true);
@@ -19264,7 +19272,7 @@ async function splitRoomsByLevel(list: Issue[]) {
   if (!created.length) return;
   for (const [key, members] of groupMembers) edits.push({ key, tags: { ...editGroups.get(key)!.tags }, members });
   for (const f of created) { indoorCreated.set(f.key, f); indoorEdited.add(f.key); }
-  session.editMany(edits);
+  session.withAutoFix(() => session.editMany(edits));
   setStatus(tr('Разделено по этажам: {n} копий. Отменить — Ctrl+Z.', { n: created.length }));
 }
 
@@ -21855,6 +21863,17 @@ function groupDateForm(g: BuildingGroup): string {
 /** Растёт с каждой правкой сессии — для кешей проверок поверх данных. */
 let sessionRevision = 0;
 function onSessionChange(keys: string[]) {
+  const indoorChanged = keys.some(k => indoorEdited.has(k));
+  if (indoorChanged) indoorEditRev++;
+  if (focus && keys.length) {
+    const indoor = new Set(buildingIndoor(focus).map(f => indoorKey(f.key)));
+    const facade = new Set(groupFeatures(focus).flatMap(f => f.polygons.flatMap(p => [p.outerIds ?? [], ...(p.innerIds ?? [])].flat())).map(id => `node/${id}`));
+    const parent = isSolo(focus) ? focus.members[0] : focus.key;
+    for (const key of keys) {
+      const f = session.get(key);
+      if (f && (indoor.has(key) || facade.has(key))) f.commentBuildingKey = parent;
+    }
+  }
   editorDebug.record('session.change', () => ({ keys, changes: session.changes(), depth: session.editDepth() }));
   sessionRevision++;
   osmWire?.changed();
@@ -21873,9 +21892,8 @@ function onSessionChange(keys: string[]) {
   if (infoEl.dataset.roadDebug && roadsDebug?.picks.some((q) => keys.includes(`way/${q.way.id}`))) showRoadsDebugInfo();
   if (keys.some((k) => k.startsWith('way/') || k.startsWith('node/'))) { overpass.refreshTrees(); syncFloraHighlight(); }
   // Правка тегов помещения (и её отмена) — план этажа и панель свойств по новым тегам
-  if (keys.some((k) => indoorEdited.has(k))) {
+  if (indoorChanged) {
     if (selectedRoomWalls.length) { selectIndoor(undefined); clearInfo(); }
-    indoorEditRev++;
     // Indoor-объект мог получить building:part (колонна стала частью здания) — в сцену здания
     syncStrayParts();
     // План — после правки, в конце задачи: код правки (разрез, ширина марша, новые объекты) обычно сам вызывает
@@ -22124,30 +22142,19 @@ let suggestedComment = '';
 let insertedSuggestion: string | undefined;
 
 function commentSuggestion(): string {
-  const groupKey = (key: string) => editGroups.get(key)?.key ?? groupOf(key)?.key;
-  const flora = floraChangeKeys();
-  // Ряды деревьев и леса (с путями-членами) — своей строкой: в комментарии о зданиях они были бы «зданиями»
-  const trees = session.changes().filter((c) => flora.has(c.key));
-  const treeLine = trees.length ? trn(trees.length, 'Деревья: ряды и леса ({n} объект)|Деревья: ряды и леса ({n} объекта)|Деревья: ряды и леса ({n} объектов)') : '';
-  const rest = session.changes().filter((c) => !flora.has(c.key) && (!c.feature.line || isIndoorChange(c) || c.feature.tags?.tunnel === 'building_passage' || isBarrierTags(c.feature.tags)));
-  if (!rest.length) return treeLine;
-  const text = suggestComment(rest, {
-    groupOf: (key) => { const g = groupKey(key); return g && g !== key ? g : undefined; },
-    isGroup: (key) => editGroups.has(key),
-    buildingName: (key) => {
+  return suggestComment(session.changes(), {
+    groupOf: key => {
+      const parent = groupOf(key)?.key ?? session.get(key)?.commentBuildingKey;
+      return parent ? groupOf(parent)?.key ?? parent : undefined;
+    },
+    isGroup: key => !!(editGroups.get(key) ?? groupOf(key)) && (session.get(key)?.tags.type === 'building' || editGroups.has(key)),
+    buildingName: key => {
       const g = editGroups.get(key) ?? groupOf(key);
-      return g ? commentBuildingName(g.tags, outlineTags(g)) : undefined;
+      return g ? commentBuildingName(g.tags, outlineTags(g)) : commentBuildingName(session.get(key)?.tags ?? overpass.get(key)?.feature.tags ?? overpass.findFeature(key)?.tags ?? {});
     },
-    fixedIssues: (key) => {
-      const before = session.originalTags(key), f = entity(key);
-      if (!before || !f) return false;
-      // Проблема — вид проверки и тег, о котором она (значение может меняться: 4m → 4)
-      const sig = (i: Issue) => `${i.code} ${i.text.split(/[=\s]/)[0]}`;
-      const now = new Set(validateTags(key, f.tags, 'hasParts' in f && !!f.hasParts).map(sig));
-      return validateTags(key, before, 'hasParts' in f && !!f.hasParts).some((i) => !now.has(sig(i)));
-    },
+    fixedTags: key => session.fixedTags(key),
+    floorNumbering,
   });
-  return treeLine ? `${text}\n${treeLine}` : text;
 }
 
 function renderUpload(count: number): string {
@@ -22776,14 +22783,14 @@ registerSetting({
     if (v !== 'ground' && v !== 'first') return 'same';
     if (v === floorNumbering) { setFloorNumbering(v); return 'same'; }
     setFloorNumbering(v);
-    renderLevels(); renderSelected();
+    renderLevels(); renderSelected(); renderChanges();
     return 'live';
   },
 });
 floorsSelect.addEventListener('change', () => {
   setFloorNumbering(floorsSelect.value as FloorNumbering);
   void saveSetting('floor-numbering');
-  renderLevels(); renderSelected();
+  renderLevels(); renderSelected(); renderChanges();
 });
 unitsSelect.addEventListener('change', () => {
   setUnitSystem(unitsSelect.value as UnitSystem);

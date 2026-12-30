@@ -1,5 +1,5 @@
 import type { TagChange } from './session';
-import { tr, lang } from '../i18n';
+import { tr, lang, type Lang } from '../i18n';
 
 /** Название для комментария: перевод отношения или контура, затем обычное name. */
 export function commentBuildingName(tags: Record<string, string>, outline?: Record<string, string>, language = lang): string | undefined {
@@ -7,197 +7,259 @@ export function commentBuildingName(tags: Record<string, string>, outline?: Reco
     .map((name) => name?.trim()).find((name) => !!name);
 }
 
-/** Что генератору нужно знать о зданиях: к какому отношению относится объект и как оно называется. */
+/** Context comes from live building membership, including unchanged parent objects. */
 export interface CommentContext {
-  /** Ключ отношения type=building, в которое входит объект (или сам ключ, если это отношение). */
   groupOf(key: string): string | undefined;
-  /** Является ли ключ отношением type=building. */
   isGroup(key: string): boolean;
-  /** Название здания на языке интерфейса, иначе name отношения или контура (outline). */
-  buildingName(groupKey: string): string | undefined;
-  /** Исправлены ли в объекте проблемы, найденные проверкой (были в исходных тегах, а теперь нет). */
-  fixedIssues?(key: string): boolean;
+  buildingName(key: string): string | undefined;
+  fixedTags?(key: string): string[];
+  floorNumbering?: 'ground' | 'first';
+  language?: 'ru' | 'en';
 }
 
-/** Что произошло со зданием — по этим признакам выбираются пункты комментария. */
-interface BuildingEdits {
-  added: number;
-  removed: number;
-  /** Изменены теги частей/контура. */
-  attributes: boolean;
-  /** Сдвинуты узлы частей. */
-  moved: boolean;
-  /** Удалены объекты (части или отдельные здания). */
-  deleted?: boolean;
-  /** Исправлены ошибки, найденные проверкой. */
-  fixed?: boolean;
-  indoorTags?: boolean;
+type Kind = keyof ReturnType<typeof kindNames>;
+function kindNames(language: Lang) { return {
+  building: tr('здания', undefined, language), part: tr('части здания', undefined, language),
+  entrance: tr('входы', undefined, language), window: tr('окна', undefined, language), door: tr('двери', undefined, language),
+  wall: tr('стены', undefined, language), room: tr('помещения', undefined, language), corridor: tr('коридоры', undefined, language),
+  column: tr('колонны', undefined, language), stairs: tr('лестницы', undefined, language), elevator: tr('лифты', undefined, language),
+  escalator: tr('эскалаторы', undefined, language), tree: tr('деревья', undefined, language), forest: tr('леса и ряды деревьев', undefined, language),
+  barrier: tr('ограждения', undefined, language), passage: tr('проезды', undefined, language), railway: tr('железнодорожные пути', undefined, language),
+  road: tr('дороги', undefined, language), poi: tr('сведения об организациях', undefined, language),
+  indoor: tr('элементы плана этажа', undefined, language), other: tr('объекты', undefined, language),
+} as const; }
+const yes = (v?: string) => !!v && v !== 'no';
+function kindOfTags(t: Record<string, string>): Kind | undefined {
+  if (yes(t['building:part'])) return 'part';
+  if (yes(t.building) || t.type === 'building') return 'building';
+  if (yes(t.entrance)) return 'entrance';
+  if (yes(t.window)) return 'window';
+  if (yes(t.door) || t.indoor === 'door') return 'door';
+  if ((t.highway === 'steps' || t.stairs === 'yes') && yes(t.conveying)) return 'escalator';
+  if (t.highway === 'elevator' || yes(t.elevator)) return 'elevator';
+  if (t.indoor === 'stairs' || t.highway === 'steps' || t.stairs === 'yes' || t.room === 'stairs' || t.room === 'steps') return 'stairs';
+  if (['wall', 'room', 'corridor', 'column'].includes(t.indoor)) return t.indoor as Kind;
+  if (t.room) return 'room';
+  if (t.natural === 'tree') return 'tree';
+  if (t.natural === 'wood' || t.natural === 'tree_row' || t.landuse === 'forest') return 'forest';
+  if (t.barrier) return 'barrier';
+  if (t.railway) return 'railway';
+  if (t.tunnel === 'building_passage') return 'passage';
+  if (t.highway) return 'road';
+  if (t.shop || t.office || t.amenity) return 'poi';
+  if (t.indoor) return 'indoor';
 }
-
-/** Однозначное исправление входа, ошибочно поставленного на внутренней двери. */
-function fixesIndoorDoor(c: TagChange): boolean {
-  return !c.created && !c.deleted && !c.members && !c.nodeMoves?.length && !c.wayNodes
-    && (c.before.indoor === undefined || c.before.indoor === 'door') && c.after.indoor === 'door'
-    && c.before.entrance === 'yes' && c.after.entrance === undefined
-    && c.after.door !== undefined
-    && c.diff.every((d) => d.tag === 'entrance' || d.tag === 'door' || d.tag === 'indoor');
+function component(c: TagChange): Kind {
+  return (c.deleted ? kindOfTags(c.before) : kindOfTags(c.after) ?? kindOfTags(c.before)) ?? 'other';
 }
-
-type IndoorComponent = 'door' | 'wall' | 'room' | 'corridor' | 'column' | 'stairs' | 'elevator' | 'escalator' | 'other';
-
-/** Prefer the original kind so deletion or removal of identifying tags remains an indoor edit. */
-function indoorComponent(c: TagChange): IndoorComponent | undefined {
-  if (c.before.building || c.before['building:part'] || c.after.building || c.after['building:part']) return;
-  for (const t of [c.before, c.after]) {
-    if (t.door || t.indoor === 'door' || (c.key.startsWith('node/') && t.entrance && t.level !== undefined)) return 'door';
-    if ((t.highway === 'steps' || t.stairs === 'yes') && t.conveying && t.conveying !== 'no') return 'escalator';
-    if (t.highway === 'elevator' || t.elevator === 'yes') return 'elevator';
-    if (t.indoor === 'stairs' || t.highway === 'steps' || t.stairs === 'yes') return 'stairs';
-    if (t.indoor === 'wall' || t.indoor === 'room' || t.indoor === 'corridor' || t.indoor === 'column') return t.indoor;
-    if (t.room && t.level !== undefined) return 'room';
-  }
-  if ([c.before, c.after].some(t => t.indoor || t.level !== undefined && (t.shop || t.amenity || t.office))) return 'other';
+export function isIndoorChange(c: TagChange): boolean {
+  return ['door', 'wall', 'room', 'corridor', 'column', 'stairs', 'elevator', 'escalator', 'indoor'].includes(component(c));
 }
+function categoryNames(language: Lang) { return {
+  height: tr('высота', undefined, language), floors: tr('этажность', undefined, language),
+  roofShape: tr('форма крыш', undefined, language), roofHeight: tr('высота крыш', undefined, language),
+  roofFloors: tr('этажность крыш', undefined, language), roofDirection: tr('направление крыш', undefined, language),
+  roofOrientation: tr('ориентация крыш', undefined, language), roofPitch: tr('наклон крыш', undefined, language),
+  name: tr('названия', undefined, language), use: tr('назначение', undefined, language),
+  roofColour: tr('цвет крыш', undefined, language), roofMaterial: tr('материал крыш', undefined, language),
+  facadeColour: tr('цвет фасадов', undefined, language), facadeMaterial: tr('материал фасадов', undefined, language),
+  roof: tr('параметры крыш', undefined, language), levels: tr('этажи размещения', undefined, language),
+  repeat: tr('повторение на этажах', undefined, language), business: tr('сведения об организациях', undefined, language),
+  tags: tr('теги', undefined, language), geometry: tr('геометрия', undefined, language),
+} as const; }
+type Category = keyof ReturnType<typeof categoryNames>;
+function category(tag: string): Category {
+  if (tag === 'height' || tag === 'min_height' || tag === 'building:eaves:height') return 'height';
+  if (['building:levels', 'building:min_level'].includes(tag)) return 'floors';
+  if (tag === 'roof:shape') return 'roofShape';
+  if (tag === 'roof:height') return 'roofHeight';
+  if (tag === 'roof:angle') return 'roofPitch';
+  if (tag === 'roof:levels') return 'roofFloors';
+  if (tag === 'roof:direction') return 'roofDirection';
+  if (tag === 'roof:orientation') return 'roofOrientation';
+  if (tag === 'roof:colour') return 'roofColour';
+  if (tag === 'roof:material') return 'roofMaterial';
+  if (tag === 'building:colour') return 'facadeColour';
+  if (['building:material', 'building:facade:material'].includes(tag)) return 'facadeMaterial';
+  if (tag.startsWith('roof:')) return 'roof';
+  if (tag === 'level') return 'levels';
+  if (tag === 'repeat_on') return 'repeat';
+  if (tag === 'name' || tag.startsWith('name:')) return 'name';
+  if (['building','building:use','building:part'].includes(tag)) return 'use';
+  if (/^(shop|office|amenity|brand|contact:|opening_hours)/.test(tag)) return 'business';
+  return 'tags';
+}
+interface Fact { action: 'add' | 'delete' | 'edit' | 'fix' | 'assemble' | 'members' | 'relationAdd' | 'relationDelete'; kind: Kind; detail?: Category; floors?: string; fix?: 'units' | 'door'; }
+interface Block { key?: string; facts: Fact[]; }
 
-export function isIndoorChange(c: TagChange): boolean { return indoorComponent(c) !== undefined; }
-
-type IndoorAction = 'created' | 'deleted' | 'tags' | 'geometry';
-
-/** Indoor changes use their own component names, including deleted objects and open wall ways. */
+/** Semantic objects only: supporting nodes never contribute feature counts. */
 export function suggestComment(changes: TagChange[], ctx: CommentContext): string {
-  if (changes.length && changes.every(fixesIndoorDoor)) return tr('Исправление тегов indoor');
-  const indoor = changes.filter(isIndoorChange);
-  const building = changes.filter(c => !isIndoorChange(c));
-  if (!indoor.length) return suggestBuildingComment(building, ctx);
-  const counts = new Map<IndoorAction, Map<IndoorComponent, number>>();
-  const add = (action: IndoorAction, kind: IndoorComponent) => {
-    let kinds = counts.get(action);
-    if (!kinds) counts.set(action, kinds = new Map());
-    kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
-  };
-  for (const c of indoor) {
-    const kind = indoorComponent(c)!;
-    if (c.deleted) add('deleted', kind);
-    else if (c.created) add('created', kind);
-    else {
-      if (c.diff.some(d => !d.tag.startsWith('('))) add('tags', kind);
-      if (c.nodeMoves?.length || c.wayNodes || c.members) add('geometry', kind);
+  const language = ctx.language ?? lang;
+  const kinds = kindNames(language), categories = categoryNames(language);
+  const floorText = (c: TagChange) => {
+    const t = c.deleted ? c.before : c.after;
+    const raw = [t.level, t.repeat_on].filter(Boolean).join(';');
+    if (!raw) return undefined;
+    // Do not guess malformed values or truncate a set of floors.
+    const values: number[] = [];
+    for (const token of raw.split(';')) {
+      const m = token.trim().match(/^(-?\d+(?:\.\d+)?)(?:\s*-\s*(-?\d+(?:\.\d+)?))?$/);
+      if (!m) return undefined;
+      const a = Number(m[1]), b = m[2] === undefined ? a : Number(m[2]);
+      if (b < a || b - a > 30) return undefined;
+      values.push(a, b);
+      for (let n = Math.ceil(a); n <= b; n++) values.push(n);
     }
-  }
-  const components: Record<IndoorComponent, string> = {
-    door: tr('двери'), wall: tr('стены'), room: tr('помещения'), corridor: tr('коридоры'), column: tr('колонны'),
-    stairs: tr('лестницы'), elevator: tr('лифты'), escalator: tr('эскалаторы'), other: tr('объекты плана'),
-  };
-  const actions: Record<IndoorAction, string> = {
-    created: tr('добавлены'), deleted: tr('удалены'), tags: tr('изменены теги'), geometry: tr('изменена геометрия'),
-  };
-  const lines = (compact: boolean) => [...counts].map(([action, kinds]) => {
-    const detail = compact ? String([...kinds.values()].reduce((sum, n) => sum + n, 0))
-      : [...kinds].map(([kind, n]) => `${components[kind]} (${n})`).join(', ');
-    return `${actions[action]}: ${detail}`;
-  });
-  const format = (compact: boolean) => `${tr('Поэтажные планы:')} ${lines(compact).join('; ')}`;
-  let text = format(false);
-  if (text.length > MAX_LENGTH) text = format(true);
-  if (!building.length) return text;
-  const buildings = suggestBuildingComment(building, ctx);
-  if (text.length + buildings.length + 2 <= MAX_LENGTH) return `${text}\n\n${buildings}`;
-  const combined = `${text}; ${tr('правки зданий')}`;
-  return combined.length <= MAX_LENGTH ? combined : `${format(true)}; ${tr('правки зданий')}`;
-}
+    const floors = [...new Set(values)].sort((a,b) => a-b).map(n => n >= 0 && ctx.floorNumbering === 'first' ? n + 1 : n);
+    const labels: string[] = [];
+    for (let i = 0; i < floors.length; i++) {
+      const a = floors[i];
+      if (a === 0 && ctx.floorNumbering === 'ground') { labels.push(tr('наземный', undefined, language)); continue; }
+      let j = i;
+      while (j + 1 < floors.length && floors[j + 1] === floors[j] + 1 && !(floors[j + 1] === 0 && ctx.floorNumbering === 'ground')) j++;
+      if (j - i >= 2) { labels.push(`${a}–${floors[j]}`); i = j; }
+      else labels.push(String(a));
+    }
+    if (labels.length > 6) return undefined;
+    if (floors.length === 1) return floors[0] === 0 && ctx.floorNumbering === 'ground'
+      ? tr('на наземном этаже', undefined, language) : tr('на этаже {floor}', { floor: labels[0] }, language);
+    return tr('этажи: {floors}', { floors: labels.join(', ') }, language);
 
-/**
- * Предлагаемый комментарий к пакету правок. Правки раскладываются по зданиям (отношениям type=building),
- * для каждого — заголовок с названием и пункты по видам правок. Объекты вне отношений — отдельным блоком.
- * Логику пунктов будем ветвить по мере появления новых инструментов.
- */
-function suggestBuildingComment(changes: TagChange[], ctx: CommentContext): string {
-  if (changes.length && changes.every(fixesIndoorDoor)) return tr('Исправление тегов indoor');
-  const buildings = new Map<string, BuildingEdits>();
-  const loose: BuildingEdits = { added: 0, removed: 0, attributes: false, moved: false };
-  const edits = (key: string | undefined) => {
-    if (!key) return loose;
-    let e = buildings.get(key);
-    if (!e) buildings.set(key, e = { added: 0, removed: 0, attributes: false, moved: false });
-    return e;
   };
-
-  // Отношения, созданные в этом пакете (новое здание из частей или из рассечённого отдельного здания)
-  const created = new Set(changes.filter((c) => c.created && ctx.isGroup(c.key)).map((c) => c.key));
-  const removedFromGroups = new Set(changes.flatMap((c) => (c.membersBefore ?? []).map((m) => `${m.type}/${m.ref}`)));
+  const blocks = new Map<string, Block>();
+  const add = (key: string | undefined, fact: Fact) => {
+    const id = key ?? '';
+    if (!blocks.has(id)) blocks.set(id, {key, facts: []});
+    blocks.get(id)!.facts.push(fact);
+  };
+  // Membership also provides grouping for deleted or newly attached parts.
+  const parents = new Map<string, string>();
+  for (const c of changes) if (ctx.isGroup(c.key) || c.before.type === 'building' || c.after.type === 'building')
+    for (const m of [...c.membersBefore ?? [], ...c.members ?? []]) parents.set(`${m.type}/${m.ref}`, c.key);
   for (const c of changes) {
-    if (ctx.isGroup(c.key)) {
-      // Состав отношения: сколько членов добавлено и убрано
-      const e = edits(c.key);
-      if (c.members) {
-        const id = (m: { type: string; ref: number }) => `${m.type}/${m.ref}`;
-        const was = new Set((c.membersBefore ?? []).map(id)), now = new Set(c.members.map(id));
-        e.added += c.members.filter((m) => !was.has(id(m))).length;
-        e.removed += (c.membersBefore ?? []).filter((m) => !now.has(id(m))).length;
-      }
+    const kind = component(c);
+    if (kind === 'other' && !Object.keys(c.before).length && !Object.keys(c.after).length) continue;
+    const group = ctx.isGroup(c.key) || c.before.type === 'building' || c.after.type === 'building';
+    const recorded = c.feature.commentBuildingKey;
+    const key = group ? c.key : ctx.groupOf(c.key) ?? parents.get(c.key)
+      ?? (recorded ? ctx.groupOf(recorded) ?? parents.get(recorded) ?? recorded : undefined)
+      ?? (kind === 'building' ? c.key : undefined);
+    const floors = floorText(c);
+    if (group && c.created) add(key, {action:(c.members ?? c.feature.relMembers)?.some(m => m.role === 'part') ? 'assemble' : 'relationAdd',kind});
+    else if (group && c.deleted) add(key, {action:'relationDelete',kind});
+    else if (c.deleted || c.created) add(key, {action:c.deleted ? 'delete':'add',kind,floors});
+    else if (!kindOfTags(c.before) && kindOfTags(c.after)) {
+      add(key, {action:'add',kind,floors});
+      continue;
+    } else if (kindOfTags(c.before) && !kindOfTags(c.after)) {
+      // Removing an opening's tags removes the opening even if its supporting node remains.
+      add(key, {action:'delete',kind,floors});
       continue;
     }
-    const e = edits(ctx.groupOf(c.key));
-    // Удалённая часть уже учтена как изменение состава её отношения
-    if (c.deleted) { if (!removedFromGroups.has(c.key)) e.deleted = true; continue; }
-    if (c.diff.some((d) => !d.tag.startsWith('('))) e.attributes = true;
-    if (fixesIndoorDoor(c)) e.indoorTags = true;
-    if (c.nodeMoves?.length) e.moved = true;
-    if (!c.created && ctx.fixedIssues?.(c.key)) e.fixed = true;
+    if (group && !c.created && !c.deleted && c.members) {
+      const id = (m: {type:string;ref:number;role:string}) => `${m.type}/${m.ref}/${m.role}`;
+      if (JSON.stringify(c.members.map(id).sort()) !== JSON.stringify((c.membersBefore ?? []).map(id).sort())) add(key,{action:'members',kind});
+    }
+    if (c.created || c.deleted) continue;
+    const details = new Set(c.diff.filter(d => !d.tag.startsWith('(')).map(d => category(d.tag)));
+    const geometry = !!(c.nodeMoves?.length || c.wayNodes || (!group && c.members));
+    if (geometry) details.add('geometry');
+    const fixed = ctx.fixedTags?.(c.key) ?? [];
+    if (fixed.length) {
+      const units = fixed.every(tag => ['height','min_height','roof:height'].includes(tag)
+        && /^[-+]?\d+(?:[.,]\d+)?\s*m$/.test(c.before[tag]?.trim() ?? '')
+        && Number(c.before[tag].replace(',', '.').replace(/\s*m$/, '')) === Number(c.after[tag]));
+      const door = fixed.every(tag => ['entrance','door','indoor'].includes(tag)) && c.after.indoor === 'door' && !c.after.entrance;
+      if (units || door) {
+        // Normalizing 4m → 4 changes notation, not the physical building height.
+        for (const tag of fixed) {
+          const detail = category(tag);
+          if (!c.diff.some(d => !d.tag.startsWith('(') && !fixed.includes(d.tag) && category(d.tag) === detail)) details.delete(detail);
+        }
+      }
+      add(key,{action:'fix',kind,fix:units ? 'units' : door ? 'door' : undefined});
+    }
+    for (const detail of details) add(key,{action:'edit',kind,detail,floors});
   }
-
-  const loosePoints = points(loose, false);
-  const names = [...buildings.keys()].map((k) => ctx.buildingName(k));
-
-  // 1. Подробно: по блоку на здание с пунктами
-  const blocks: string[] = [];
-  [...buildings].forEach(([key, e], i) => {
-    const name = names[i];
-    const title = created.has(key)
-      ? (name ? tr('Новое отношение здания «{name}»:', { name }) : tr('Новое отношение здания:'))
-      : name ? tr('«{name}»:', { name }) : tr('Правки в отношение здания:');
-    blocks.push([title, ...points(e, true)].join('\n'));
-  });
-  if (loosePoints.length) blocks.push([tr('Правки отдельных зданий:'), ...loosePoints].join('\n'));
-  const full = blocks.join('\n\n');
-  if (full.length <= MAX_LENGTH) return full;
-
-  // 2. Короче: общие пункты по всем зданиям и список названий
-  const all: BuildingEdits = { added: 0, removed: 0, attributes: false, moved: false };
-  for (const e of buildings.values()) {
-    all.added += e.added; all.removed += e.removed;
-    all.attributes ||= e.attributes; all.moved ||= e.moved; all.deleted ||= e.deleted; all.fixed ||= e.fixed; all.indoorTags ||= e.indoorTags;
+  const phrase = (f: Fact, compact: boolean) => {
+    const subject = kinds[f.kind];
+    if (f.action === 'assemble') return tr('части собраны в отношение type=building', undefined, language);
+    if (f.action === 'relationAdd') return tr('создано отношение type=building', undefined, language);
+    if (f.action === 'relationDelete') return tr('удалено отношение type=building', undefined, language);
+    if (f.action === 'members') return tr('изменён состав частей', undefined, language);
+    if (f.action === 'fix') {
+      if (f.fix === 'units') return tr('исправлены единицы измерения высоты', undefined, language);
+      if (f.fix === 'door') return tr('исправлены теги внутренних дверей', undefined, language);
+      return tr('исправлены ошибки тегов', undefined, language);
+    }
+    const at = !compact && f.floors ? ` (${f.floors})` : '';
+    if (f.action === 'add') return tr('добавлены: ', undefined, language) + subject + at;
+    if (f.action === 'delete') return tr('удалены: ', undefined, language) + subject + at;
+    const detail = f.detail!;
+    if (['building','part'].includes(f.kind)) return tr('уточнены: ', undefined, language) + categories[detail];
+    if (detail === 'tags' || detail === 'business' && f.kind === 'poi' || detail === 'name' && f.kind === 'poi') return tr('уточнены: ', undefined, language) + subject + at;
+    return tr('уточнены: ', undefined, language) + subject + ' — ' + categories[detail] + at;
+  };
+  const title = (b: Block, names: boolean) => {
+    if (!b.key) return '';
+    const name = names ? ctx.buildingName(b.key) : undefined;
+    return tr('Правки здания', undefined, language) + (name ? ` «${name}»` : '') + ': ';
+  };
+  const unique = (facts: Fact[], compact: boolean) => {
+    const lines: string[] = [];
+    for (const action of ['assemble', 'relationAdd', 'relationDelete', 'members', 'add', 'delete', 'edit', 'fix'] as const) {
+      const selected = facts.filter(f => f.action === action);
+      if (!selected.length) continue;
+      if (action === 'assemble' && selected.length > 1) {
+        lines.push(tr('части собраны в отношения type=building', undefined, language));
+      } else if (action === 'add' || action === 'delete') {
+        const byFloor = new Map<string, Set<string>>();
+        for (const f of selected) {
+          const floor = compact ? '' : f.floors ?? '';
+          if (!byFloor.has(floor)) byFloor.set(floor, new Set());
+          byFloor.get(floor)!.add(kinds[f.kind]);
+        }
+        for (const [floor, subjects] of byFloor) lines.push((action === 'add' ? tr('добавлены: ', undefined, language) : tr('удалены: ', undefined, language))
+          + [...subjects].join(', ') + (floor ? ` (${floor})` : ''));
+      } else if (action === 'edit') {
+        // Consolidate parameter names before sacrificing their meaning to the length limit.
+        for (const kind of ['building', 'part'] as const) {
+          const details = [...new Set(selected.filter(f => f.kind === kind).map(f => categories[f.detail!]))];
+          if (details.length) lines.push((kind === 'part' ? tr('уточнены параметры частей: ', undefined, language) : tr('уточнены: ', undefined, language)) + details.join(', '));
+        }
+        lines.push(...selected.filter(f => f.kind !== 'building' && f.kind !== 'part').map(f => phrase(f,compact)));
+      } else lines.push(...selected.map(f => phrase(f,compact)));
+    }
+    return [...new Set(lines)];
+  };
+  const render = (names: boolean, numbered: boolean, compact: boolean) => [...blocks.values()].map(b => {
+    const facts = unique(b.facts, compact);
+    return title(b,names) + (numbered && facts.length > 1 ? '\n' + facts.map((s,i)=>`${i+1}. ${s}`).join(';\n') : facts.join('; '));
+  }).join('\n\n');
+  for (const args of [[true,true,false],[true,false,false],[false,false,false]] as const) {
+    const text = render(args[0], args[1], args[2]);
+    if (text.length <= 250) return text;
   }
-  const allNew = [...buildings.keys()].every((k) => created.has(k));
-  const head = (list: string) => allNew
-    ? tr('Новые отношения зданий{list}:', { list }) : tr('Правки в отношения зданий{list}:', { list });
-  const named = names.filter((n): n is string => !!n).map((name) => tr('«{name}»', { name }));
-  const tail = [...(buildings.size ? points(all, true) : []), ...(loosePoints.length ? [tr('* правки отдельных зданий')] : [])];
-  const lines = (list: string) => (buildings.size ? [head(list), ...tail] : [tr('Правки отдельных зданий:'), ...loosePoints]).join('\n');
-  // Названий — сколько влезет, остальные — «и ещё N»
-  for (let n = named.length; n >= 0; n--) {
-    const rest = buildings.size - n;
-    const shown = named.slice(0, n).join(', ');
-    const list = n ? ' ' + (rest ? tr('{names} и ещё {rest}', { names: shown, rest }) : shown)
-      : buildings.size > 1 ? ` (${buildings.size})` : '';
-    const text = lines(list);
-    if (text.length <= MAX_LENGTH) return text;
+  // Drop names and floor detail before collapsing buildings. Keep semantic subjects.
+  const all = [...blocks.values()].flatMap(b => b.facts);
+  const summary = unique(all,true).join('; ');
+  if (summary.length <= 250) return summary;
+  // Merge actions across kinds, rather than replacing components with bare counts.
+  const merged: string[] = [];
+  for (const action of ['assemble','relationAdd','relationDelete','members','add','delete','edit','fix'] as const) {
+    const facts = all.filter(f => f.action === action);
+    if (!facts.length) continue;
+    if (action === 'fix') { merged.push(tr('исправлены ошибки тегов', undefined, language)); continue; }
+    if (['assemble','relationAdd','relationDelete','members'].includes(action)) { merged.push(phrase(facts[0],true)); continue; }
+    const subjects = [...new Set(facts.map(f => kinds[f.kind]))];
+    merged.push((action === 'add' ? tr('добавлены: ', undefined, language) : action === 'delete' ? tr('удалены: ', undefined, language) : tr('уточнены: ', undefined, language)) + subjects.join(', '));
   }
-  return lines('').slice(0, MAX_LENGTH - 1) + '…';
-}
-
-/** Ограничение длины комментария (в OSM — 255 символов, оставляем запас). */
-const MAX_LENGTH = 250;
-
-/** Пункты комментария; parts — правки частей здания (иначе — отдельных зданий вне отношений). */
-function points(e: BuildingEdits, parts: boolean): string[] {
-  const out: string[] = [];
-  if (e.added && !e.removed) out.push(tr('* добавлены новые части'));
-  else if (e.removed) out.push(tr('* изменён состав частей'));
-  if (e.attributes) out.push(parts ? tr('* изменены параметры отдельных частей') : tr('* изменены параметры отдельных зданий'));
-  if (e.deleted) out.push(parts ? tr('* удалены отдельные части') : tr('* удалены отдельные здания'));
-  if (e.moved) out.push(parts ? tr('* перемещены отдельные части') : tr('* перемещены отдельные здания'));
-  if (e.fixed) out.push(tr('* исправление ошибок'));
-  if (e.indoorTags) out.push(tr('* исправление тегов indoor'));
-  return out;
+  if (merged.join('; ').length <= 250) return merged.join('; ');
+  const tail = tr('; другие правки', undefined, language);
+  let result = '';
+  for (const line of merged) {
+    if ((result + (result?'; ':'') + line + tail).length > 250) continue;
+    result += (result?'; ':'') + line;
+  }
+  return result ? result + tail : tr('Правки объектов карты', undefined, language);
 }

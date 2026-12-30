@@ -58,13 +58,13 @@ export const locale = lang === 'ru' ? 'ru-RU' : 'en-US';
 type Params = Record<string, string | number>;
 
 const warned = new Set<string>();
-function lookup(ru: string): string {
-  if (lang === 'ru') return ru;
-  const s = DICTS[lang][ru];
+function lookup(ru: string, language = lang): string {
+  if (language === 'ru') return ru;
+  const s = DICTS[language][ru];
   if (s !== undefined) return s;
   if (import.meta.env?.DEV && !warned.has(ru)) {
     warned.add(ru);
-    console.warn(`[i18n] нет перевода (${lang}):`, ru);
+    console.warn(`[i18n] нет перевода (${language}):`, ru);
   }
   return ru;
 }
@@ -78,9 +78,10 @@ function fill(s: string, params?: Params): string {
  * Перевод строки. Ключ — русский текст литералом (иначе его не найдёт npm run i18n:check);
  * подстановки — {имя}: tr('Загружено {n} из {total}', { n, total }). Значения подставляются как есть —
  * в HTML экранируйте их заранее.
+ * language — явный язык для генерации текста; по умолчанию язык интерфейса.
  */
-export function tr(ru: string, params?: Params): string {
-  return fill(lookup(ru), params);
+export function tr(ru: string, params?: Params, language = lang): string {
+  return fill(lookup(ru, language), params);
 }
 
 /**

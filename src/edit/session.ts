@@ -11,6 +11,8 @@ export type Tags = Record<string, string>;
  */
 export interface Tagged {
   key: string; version: number; tags: Tags; relMembers?: OsmMember[]; polygons?: Polygon[];
+  /** Editor-only parent for facade/indoor comment grouping; persisted in draft snapshots. */
+  commentBuildingKey?: string;
   /** Путь-член мультиполигона (без своей геометрии здания): узлы по порядку и их координаты. */
   line?: Line;
   /** Путь отрезан от этого пути (при отправке его добавляют рядом с ним во все отношения, где был исходный). */
@@ -49,6 +51,8 @@ export interface TagChange {
 /** Правка одного объекта в шаге истории. before/after = null — объекта нет (создание и его отмена). */
 export interface Entry {
   key: string;
+  /** Tags actually changed by an explicitly invoked validator fix. Serialized with undo history. */
+  autoFixTags?: string[];
   before: Tags | null; after: Tags | null;
   mBefore?: OsmMember[]; mAfter?: OsmMember[];
   gBefore?: Polygon[]; gAfter?: Polygon[];
@@ -96,6 +100,41 @@ export interface SessionSnapshot {
  * Теги меняются на месте — рендер и панель всегда видят текущее состояние.
  */
 export class EditSession {
+  private applyingAutoFix = false;
+
+  /** Synchronous validator commits only; async fixes enter this scope after awaiting their data. */
+  withAutoFix<T>(edit: () => T): T {
+    const previous = this.applyingAutoFix;
+    this.applyingAutoFix = true;
+    try { return edit(); } finally { this.applyingAutoFix = previous; }
+  }
+
+  private annotateAutoFix(step: Entry[]) {
+    if (!this.applyingAutoFix) return;
+    for (const e of step) if (e.before && e.after) {
+      e.autoFixTags = [...new Set([...Object.keys(e.before), ...Object.keys(e.after)])]
+        .filter(tag => e.before![tag] !== e.after![tag]);
+    }
+  }
+
+  /** Latest effective writer must be an auto-fix, and the result must still differ from the baseline. */
+  fixedTags(key: string): string[] {
+    const current = this.get(key)?.tags, original = this.original.get(key);
+    if (!current || !original || this.created.has(key)) return [];
+    const seen = new Set<string>(), fixed: string[] = [];
+    for (const step of [...this.undoStack].reverse()) {
+      if (isView(step)) continue;
+      for (const e of [...step].reverse()) {
+        if (e.key !== key || !e.before || !e.after) continue;
+        for (const tag of new Set([...Object.keys(e.before), ...Object.keys(e.after)])) {
+          if (e.before[tag] === e.after[tag] || seen.has(tag)) continue;
+          seen.add(tag);
+          if (e.autoFixTags?.includes(tag) && current[tag] === e.after[tag] && current[tag] !== original[tag]) fixed.push(tag);
+        }
+      }
+    }
+    return fixed;
+  }
   private readonly features = new Map<string, Tagged>();
   private readonly original = new Map<string, Tags>();
   private readonly originalMembers = new Map<string, OsmMember[]>();
@@ -306,6 +345,7 @@ export class EditSession {
     if (!step.length) return;
     const last = this.undoStack.at(-1);
     if (merge && last && !isView(last)) {
+      this.annotateAutoFix(step);
       for (const e of step) this.apply(e.key, e.after, e.mAfter, e.gAfter, e.lAfter);
       last.push(...step);
       this.redoStack = [];
@@ -664,6 +704,11 @@ export class EditSession {
       for (const t of Object.keys(f.tags)) delete f.tags[t];
       Object.assign(f.tags, tags);
     }
+    for (const f of this.features.values()) if (f.commentBuildingKey) {
+      const parent = saved.get(f.commentBuildingKey);
+      if (parent?.newKey) f.commentBuildingKey = parent.newKey;
+      else if (deleted.includes(f.commentBuildingKey)) f.commentBuildingKey = undefined;
+    }
     this.undoStack = [];
     this.redoStack = [];
     this.onChange([...[...saved].map(([k, s]) => s.newKey ?? k), ...deleted]);
@@ -676,6 +721,7 @@ export class EditSession {
   beforeStep?: (keys: string[]) => Tagged | undefined;
 
   private push(step: Entry[]) {
+    this.annotateAutoFix(step);
     const c = this.beforeStep?.(step.map((e) => e.key));
     if (c && !this.features.has(c.key)) {
       this.features.set(c.key, c);

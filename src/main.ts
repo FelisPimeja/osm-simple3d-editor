@@ -1,3 +1,4 @@
+import { ChangesetSources, type SourceRecord } from './edit/changeset-sources';
 import { openDockPanel } from './view/plugin-panel';
 import { drawPointClouds } from './render/plugin-clouds';
 import { dropJitter } from './render/jitter';
@@ -443,7 +444,8 @@ if (server().imagery && basemapCtrl) {
 // просмотра. Окно открывается кликом по снимку на карте; закрыли окно — слои остаются, выключили слой его снимка — окно закрывается
 const PHOTOS_KEY = { id: 'photos' };
 let photoFilter = storedFilter(PHOTOS_KEY) ?? storedFilter(panoramax) ?? { type: 'all', from: '', to: '' };
-const photoViewer = new PhotoViewer(map, (service) => usedStreet.add(service.name));
+const changesetSources = new ChangesetSources();
+const photoViewer = new PhotoViewer(map, () => {});
 const photoLayers = [
   { service: panoramax, label: 'Panoramax',
     title: tr('Открытые уличные фото и панорамы 360°, разрешённые для OSM. Клик по стрелке — открыть снимок') },
@@ -630,7 +632,8 @@ if (server().imagery) setPluginHost({
     if (input) input.checked = on;
     saveGraphics(); syncGraphicsDeps(); applyGraphics();
   },
-  markUsed: (kind, name) => (kind === 'imagery' ? usedImagery : usedStreet).add(name),
+  markUsed: (kind, name) => changesetSources.markUsed(kind, name),
+  registerSource: source => changesetSources.register(source),
   addImagery: (im) => basemapCtrl?.addImagery(im),
   removeImagery: (id) => {
     basemapCtrl?.removeImagery(id);
@@ -774,25 +777,14 @@ function pickBasemap(id: string) {
   void saveSetting('basemap');
 }
 
-/**
- * Источники правок: спутниковые снимки, включённые с прошлой отправки, и открытые уличные фото — в теги changeset
- * (imagery_used — названия, source — «aerial imagery» / «streetlevel imagery», как в iD).
- */
-const usedImagery = new Set<string>();
-const usedStreet = new Set<string>();
-function noteSources() {
+/** Sample active reference sources when an OSM edit commits, rather than while browsing. */
+changesetSources.registerProvider(() => {
   const id = basemap;
-  if (id !== MAP_BASEMAP && id !== NO_BASEMAP) usedImagery.add(findImagery(id)?.name ?? id);
-  const shown = photoViewer.service;
-  if (shown) usedStreet.add(shown.name);
-}
-function sourceTags(): Record<string, string> {
-  // Свои подложки — без имён файлов (в них бывает лишнее), как «Custom» у iD
-  const used = [...usedImagery, ...usedStreet, ...(usedUnderlay ? ['Custom'] : [])];
-  if (!used.length) return {};
-  const source = [usedImagery.size ? 'aerial imagery' : '', usedStreet.size ? 'streetlevel imagery' : '', usedUnderlay ? 'custom imagery' : ''].filter(Boolean);
-  return { imagery_used: used.join(';').slice(0, 255), source: source.join(';') };
-}
+  return id !== MAP_BASEMAP && id !== NO_BASEMAP ? {kind: 'imagery', name: findImagery(id)?.name ?? id} : undefined;
+});
+changesetSources.registerProvider(() => photoViewer.service ? {kind: 'street', name: photoViewer.service.name} : undefined);
+function captureSources() { changesetSources.capture(); }
+function sourceTags(): Record<string, string> { return changesetSources.tags(); }
 
 /** Слои снимков и треков — по режиму (карта или здание). */
 function syncBasemapLayers() {
@@ -804,7 +796,6 @@ function syncBasemapLayers() {
   applyGpsTraces(map, gpsTraces);
   applyBasemap(map, id);
   syncPhotos();
-  noteSources();
   applyVectorStyle(id !== MAP_BASEMAP);
 }
 
@@ -1070,6 +1061,7 @@ const monoToggle = document.getElementById('mono-toggle') as HTMLInputElement;
  */
 let session = new EditSession([], onSessionChange);
 session.afterEdit = autoNotchWalls;
+session.onEdit = captureSources;
 session.guard = guardBuildingMemberWays;
 session.extraParents = (key) => relationParentsOf(key);
 session.beforeStep = (keys) => autoRelation(keys);
@@ -1355,8 +1347,9 @@ function syncIssuesAllSetting() { issuesAll.checked = storedIssuesAll(!!focus); 
 let sharedUnderlays: Underlay[] = [];
 /** Подложки здания режима; undefined — ещё не загружены или не в режиме здания. */
 let focusUnderlays: Underlay[] | undefined;
-/** С прошлой отправки были видны свои подложки — в теги changeset. */
-let usedUnderlay = false;
+/** Visible custom reference imagery, without local file names in changeset metadata. */
+let visibleUnderlay = false;
+changesetSources.register({kind: 'custom', name: 'Custom', isActive: () => visibleUnderlay});
 /** Подложки, которые сейчас в работе: общие и (в режиме здания) этого здания — в порядке отрисовки (последняя — поверх). */
 const currentUnderlays = () => [...sharedUnderlays, ...(focus ? focusUnderlays ?? [] : [])].sort((a, b) => underlayOrder(a) - underlayOrder(b));
 /** Выделенные подложки (id) — отдельно от объектов OSM; выделение может быть смешанным. */
@@ -1511,7 +1504,7 @@ function showUnderlays(menu = true) {
   // Выделенную подложку больше не видно (скрыли, сменили этаж или режим, удалили) — снять с выделения
   const kept = underlaySelection.filter((id) => shown.some((u) => u.id === id && u.visible));
   if (kept.length !== underlaySelection.length) { underlaySelection = kept; paintSelection(); renderSelected(); }
-  if (shown.some((u) => u.visible)) usedUnderlay = true;
+  visibleUnderlay = shown.some((u) => u.visible);
   // Подгоняемую подложку больше не видно (сменили этаж, режим) — подгонку закончить
 }
 
@@ -4852,7 +4845,7 @@ const snapEl = document.createElement('div');
 snapEl.className = 'snap-marker';
 snapEl.hidden = true;
 map.getContainer().appendChild(snapEl);
-const SNAP_LABELS = { vertex: tr('Вершина'), midpoint: tr('Середина'), center: tr('Центр'), shape: tr('Центр фигуры'), grid: tr('Сетка'), perpendicular: tr('Перпендикуляр'), edge: tr('На ребре'), extension: tr('Продолжение'), corner: tr('Продолжение соседних сторон'), tracking: tr('От вершины'), tracked: tr('Отложенная точка'), level: tr('Отметка этажа'), intersection: tr('Пересечение') } as const;
+const SNAP_LABELS = { lidar: tr('Точка LiDAR'), vertex: tr('Вершина'), midpoint: tr('Середина'), center: tr('Центр'), shape: tr('Центр фигуры'), grid: tr('Сетка'), perpendicular: tr('Перпендикуляр'), edge: tr('На ребре'), extension: tr('Продолжение'), corner: tr('Продолжение соседних сторон'), tracking: tr('От вершины'), tracked: tr('Отложенная точка'), level: tr('Отметка этажа'), intersection: tr('Пересечение') } as const;
 /** Текущая привязка под курсором — для будущих инструментов геометрии. */
 let currentSnap: SnapHit | undefined;
 
@@ -20133,10 +20126,11 @@ snapsBtn.addEventListener('click', () => toggleSnaps());
 const SNAP_KINDS: [SnapKind, string][] = [
   ['vertex', tr('Вершины')], ['midpoint', tr('Середины рёбер')], ['center', tr('Центры')], ['edge', tr('На ребре')],
   ['perpendicular', tr('Перпендикуляр')], ['extension', tr('Продолжение ребра')], ['corner', tr('Продолжение соседних сторон')], ['intersection', tr('Пересечения частей')], ['grid', tr('Узлы сетки')], ['shape', tr('Центр фигуры')],
-  ['tracking', tr('Откладывание от вершины')], ['level', tr('Этажи')],
+  ['tracking', tr('Откладывание от вершины')], ['level', tr('Этажи')], ['lidar', tr('Точки LiDAR')],
 ];
 /** Значки типов привязок: геометрия серая, сама точка привязки — полным цветом. */
 const SNAP_ICONS: Partial<Record<SnapKind, string>> = {
+  lidar: '<circle cx="10" cy="10" r="2" fill="currentColor"/><circle class="g" cx="4" cy="5" r="1"/><circle class="g" cx="15" cy="4" r="1"/><circle class="g" cx="5" cy="15" r="1"/><circle class="g" cx="16" cy="14" r="1"/>',
   vertex: '<path class="g" d="M4 17V4h13"/><rect x="2" y="2" width="4" height="4" fill="currentColor"/>',
   midpoint: '<path class="g" d="M2 13h16"/><path d="M10 7l3.5 6h-7z" fill="currentColor"/>',
   center: '<circle class="g" cx="10" cy="10" r="7"/><circle cx="10" cy="10" r="2" fill="currentColor"/>',
@@ -22447,11 +22441,6 @@ async function doUpload() {
     const res = await uploadEdits(edits, toJosm ? commentSuggestion() : uploadComment.trim(), (t) => panelStatus(t), toJosm,
       { ...sourceTags(), 'editor:mode': [...usedModes].join(';'), ...(underlaySteps.length ? { 'simple3d:underlays': underlaySteps.join(',') } : {}) });
     if (toJosm) pendingJosmUnderlays = [];
-    // Отправлено — источники считаем заново, с того, что включено сейчас
-    usedImagery.clear();
-    usedStreet.clear();
-    usedUnderlay = currentUnderlays().some((u) => u.visible);
-    noteSources();
     usedModes.clear();
     usedModes.add(uiMode());
     // Временные id узлов и путей → настоящие: в геометрии, членах отношений и в отправленных полигонах
@@ -22497,6 +22486,9 @@ async function doUpload() {
     for(const key of goneIndoor){indoorCreated.delete(key);indoorEdited.delete(key);indoorRelationSources.delete(key);}
     buildingIndoorCache=undefined;
     session.markSaved(saved, [...res.deleted, ...res.dropped]);
+    // Partial uploads retain provenance for edits still waiting to be saved.
+    if (!session.changes().length) changesetSources.clear();
+    scheduleAutosave();
     // Созданные пути получили настоящие id — им место в данных тайлов
     const createdWays: Feature3D[] = [];
     for (const [k, v] of saved) {
@@ -23792,7 +23784,7 @@ if (josmMode) watchJosmSelection((keys) => {
 
 /** Автосохранение правок (IndexedDB): что нужно, чтобы после перезагрузки продолжить с того же места. */
 interface AutosaveData {
-  session: SessionSnapshot; nextNewId: number;
+  session: SessionSnapshot; nextNewId: number; sources?: SourceRecord[];
   editGroups: [string, EditGroup][]; indoorEdited: string[]; indoorCreated: [string, IndoorFeature][];
 }
 /** В JOSM правки живут в его слое — сохранять нечего. */
@@ -23801,7 +23793,7 @@ const autosave = josmMode ? undefined : new Autosave<AutosaveData>(() => server(
 function editsSnapshot(): { count: number; data: AutosaveData } | undefined {
   const count = session.changes().length;
   if (!count && !session.hasDataHistory()) return undefined;
-  return { count, data: { session: session.snapshot(), nextNewId, editGroups: [...editGroups],
+  return { count, data: { session: session.snapshot(), sources: changesetSources.snapshot(), nextNewId, editGroups: [...editGroups],
     indoorEdited: [...indoorEdited], indoorCreated: [...indoorCreated] } };
 }
 function scheduleAutosave() {
@@ -23921,6 +23913,8 @@ function doClearEdits() {
 function resetSession() {
   session = new EditSession([], onSessionChange);
   session.afterEdit = autoNotchWalls;
+  session.onEdit = captureSources;
+  changesetSources.clear();
   session.guard = guardBuildingMemberWays;
   session.extraParents = (key) => relationParentsOf(key);
   sessionRevision++;
@@ -23937,6 +23931,7 @@ function resetSession() {
 function restoreEdits(rec: Pick<SavedEdits<AutosaveData>, 'count' | 'data'>) {
   const d = rec.data;
   const keys = session.restore(d.session);
+  changesetSources.restore(d.sources);
   syncSessionNodes(keys);
   nextNewId = Math.min(nextNewId, d.nextNewId);
   // Группа — тот же объект, что в сессии (из IndexedDB связь приходит сама, из JSON — нет)

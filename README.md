@@ -16,7 +16,7 @@ Usage statistics (changesets, users, edited keys; updated daily): https://felisp
 - 3D view of buildings and building parts on a MapLibre map, with roofs (flat, pyramidal, gabled, hipped and more).
 - Tag panel for `height`, `min_height`, `building:levels`, `building:min_level`, `roof:*` and colours, with undo/redo and a before/after diff.
 - Single-building mode: open one building in its own scene and edit its parts.
-- Geometry tools: draw polygons, split, extrude and move, with SketchUp-like snapping and guides.
+- Geometry tools: draw polygons, split, extrude and move, with SketchUp-like snapping and guides. The **LiDAR points** snap type uses a precise 3 px target for the tape measure and geometry tools, including push/pull; it respects point-cloud visibility, category filters and XYZ offsets.
 - `type=building` relations: create them and manage their members.
 - Indoor floor plans following the [Simple Indoor Tagging](https://wiki.openstreetmap.org/wiki/Simple_Indoor_Tagging) scheme: view levels in 3D and draw and edit rooms, corridors, areas, walls (as lines or, for thick walls, as `area=yes` polygons), columns and doors. Tools include split, merge, offset, a wall buffer and tracing along existing outlines; levels come from `level` and `repeat_on`.
 - Validator with automatic fixes, and a changeset comment generator.

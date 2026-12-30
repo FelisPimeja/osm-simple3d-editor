@@ -48,7 +48,7 @@ export class MeasureTool {
 
   start() {
     this.state = 'first';
-    this.onState(tr('Рулетка: кликните первую точку (привязки к вершинам, рёбрам, сетке). Esc — выйти.'));
+    this.onState(tr('Рулетка: кликните первую точку (привязки к вершинам, рёбрам, сетке и LiDAR). Esc — выйти.'));
   }
 
   stop() {
@@ -109,7 +109,7 @@ export class MeasureTool {
   /** Точка под курсором: привязка, поверхность объекта или земля. */
   private pointAt(point: [number, number]): THREE.Vector3 | undefined {
     if (this.locked !== undefined && this.a) return this.onAxis(point, this.axes()[this.locked]);
-    if (this.onPick && !this.layer.focusRay(point)) {
+    if (!this.layer.focusRay(point)) {
       const r = this.mapPoint?.(point, this.a?.z);
       this.snap = r?.snap;
       return r?.p;

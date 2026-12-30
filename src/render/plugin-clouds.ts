@@ -1,3 +1,4 @@
+import { pickCloudPoint } from './cloud-point-pick';
 import { screenDensityDiameters, DENSITY_GRID, type DensitySample } from './cloud-screen-density';
 import { cloudClipIndex, type PointCloudClip } from './cloud-clip';
 import * as THREE from 'three';
@@ -22,14 +23,17 @@ export interface PointCloudOverlay {
   setOffset(offset: [number, number, number]): void;
   setPointSize(size: number | AdaptivePointSize): void;
   setVisible(on: boolean): void;
+  /** Visible, nonempty geometry after block, category and footprint filters; independent of viewport. */
+  hasVisibleData(): boolean;
   setClip(clip?: PointCloudClip): void;
   setHiddenClasses(classes: readonly number[]): void;
   clear(): void;
   /** Move the map to the cloud's horizontal extent. */
   fit(bounds?: [number, number, number, number]): void;
 }
-type Entry = { uniforms: ReturnType<typeof cloudPointMaterial>['uniforms']; points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
+type Entry = { id: string; uniforms: ReturnType<typeof cloudPointMaterial>['uniforms']; points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
 const entries = new Set<Entry>();
+let nextEntry = 0;
 let densityRevision = 0, densityKey = "", densityTexture: THREE.DataTexture | undefined;
 const camera = new THREE.Camera();
 const scene = new THREE.Scene();
@@ -39,7 +43,7 @@ function createPointCloudChunk(onRepaint: () => void, fit: (bounds: [number, num
   const { material, uniforms } = cloudPointMaterial();
   const points = new THREE.Points(new THREE.BufferGeometry(), material);
   points.frustumCulled = false;
-  const entry: Entry = { points, uniforms, offset: [0, 0, 0] };
+  const entry: Entry = { id: `lidar/${++nextEntry}`, points, uniforms, offset: [0, 0, 0] };
   entries.add(entry);
   let disposed = false, clip: PointCloudClip | undefined, classifications: Uint8Array | undefined;
   let hiddenClasses = new Set<number>();
@@ -98,6 +102,7 @@ function createPointCloudChunk(onRepaint: () => void, fit: (bounds: [number, num
     setClip(value) { if (disposed) return; clip = value; applyClip(); repaint(); },
     setHiddenClasses(value) { if (disposed) return; hiddenClasses = new Set(value); applyClip(); repaint(); },
     setVisible(on) { if (!disposed) { points.visible = on; repaint(); } },
+    hasVisibleData() { return !disposed && points.visible && !!entry.origin && (points.geometry.index?.count ?? points.geometry.getAttribute('position')?.count ?? 0) > 0; },
     clear() { if (!disposed) clear(); },
     fit() {
       if (disposed || !entry.origin || !points.geometry.boundingBox) return;
@@ -110,6 +115,28 @@ function createPointCloudChunk(onRepaint: () => void, fit: (bounds: [number, num
   };
 }
 
+/** Shared cloud transform for rendering and exact-point snapping. */
+function cloudModel(entry: Entry): THREE.Matrix4 {
+  const origin = entry.origin!, offset = entry.offset;
+  const c = MercatorCoordinate.fromLngLat([origin[0], origin[1]], origin[2]), s = c.meterInMercatorCoordinateUnits();
+  return new THREE.Matrix4().makeTranslation(c.x + offset[0] * s, c.y - offset[1] * s, c.z + offset[2] * s).scale(new THREE.Vector3(s, -s, s));
+}
+
+export type PickedCloudPoint = { key: string; world: THREE.Vector3; point: [number, number] };
+/** Uses only currently displayed blocks, including category/footprint indices and manual XYZ offsets. */
+export function pickPointClouds(main: THREE.Matrix4, viewport: [number, number], cursor: [number, number], radius: number,
+  accept: (hit: PickedCloudPoint) => boolean = () => true): PickedCloudPoint | undefined {
+  let best: (PickedCloudPoint & {distance: number; depth: number}) | undefined;
+  for (const entry of entries) {
+    if (!entry.origin || !entry.points.visible) continue;
+    const geometry = entry.points.geometry, positions = geometry.getAttribute('position'), model = cloudModel(entry);
+    const hit = (index: number, point: [number, number]): PickedCloudPoint => ({key: entry.id, point, world: new THREE.Vector3().fromBufferAttribute(positions, index).applyMatrix4(model)});
+    const pick = pickCloudPoint(geometry, main.clone().multiply(model), viewport, cursor, radius, (index, point) => accept(hit(index, point)));
+    if (pick && (!best || pick.distance < best.distance - 1e-6 || Math.abs(pick.distance - best.distance) <= 1e-6 && pick.depth < best.depth)) best = {...hit(pick.index, pick.point), distance: pick.distance, depth: pick.depth};
+  }
+  return best;
+}
+
 /** Called in the building pass: shares its depth transform, including the focused-building mode. */
 export function drawPointClouds(renderer: THREE.WebGLRenderer, main: THREE.Matrix4): void {
   if (!entries.size) return;
@@ -118,10 +145,7 @@ export function drawPointClouds(renderer: THREE.WebGLRenderer, main: THREE.Matri
   const maxSize = pointSizeLimit(gl);
   const frames = [...entries].flatMap(entry => {
     if (!entry.origin || !entry.points.visible) return [];
-    const { origin, offset } = entry;
-    const c = MercatorCoordinate.fromLngLat([origin[0], origin[1]], origin[2]), s = c.meterInMercatorCoordinateUnits();
-    const model = new THREE.Matrix4().makeTranslation(c.x + offset[0] * s, c.y - offset[1] * s, c.z + offset[2] * s).scale(new THREE.Vector3(s, -s, s));
-    return [{ entry, matrix: main.clone().multiply(model) }];
+    return [{ entry, matrix: main.clone().multiply(cloudModel(entry)) }];
   });
   if (frames.some(f => f.entry.uniforms.cloudScreenDensity.value > 0)) {
     const key = `${densityRevision},${canvas.clientWidth},${gl.drawingBufferHeight},${ratio},${main.elements.join(',')}`;
@@ -195,6 +219,7 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
       hiddenClasses = [...new Set(value)];
       for (const b of blocks.values()) b.cloud.setHiddenClasses(hiddenClasses);
     },
+    hasVisibleData() { return !disposed && visible && [...blocks.values()].some(b => b.visible && b.cloud.hasVisibleData()); },
     setChunk, removeChunk: remove,
     setChunkVisible(id, on) { const b = blocks.get(id); if (b) { b.visible = on; b.cloud.setVisible(visible && on); } },
     setData(data) {

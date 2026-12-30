@@ -1,3 +1,5 @@
+import { pickPointClouds, type PickedCloudPoint } from './plugin-clouds';
+import { LIDAR_SNAP_RADIUS_PX } from './cloud-point-pick';
 import { indoorRoadLift, indoorRoadLiftShader, tramRailLift, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
 import { detectRingArcs, fitArcCircle } from '../edit/shape-arc';
 import { detectCircle } from '../edit/shape-circle';
@@ -1059,6 +1061,7 @@ export class BuildingsLayer implements CustomLayerInterface {
   private focused = false;
   /** Матрица проекции MapLibre из последнего кадра — чтобы проецировать сцену режима здания до её первой отрисовки. */
   private lastMain?: THREE.Matrix4;
+  private lastDrawMain?: THREE.Matrix4;
   /** Глубину не сжимать: рядом рисуются мосты с глубиной MapLibre, иначе здания всегда оказываются ближе них. */
   plainDepth: () => boolean = () => false;
   /** Свои объекты в проходе зданий (ограждения): main — матрица отрисовки (глубина как у зданий), plain — MapLibre. */
@@ -1138,6 +1141,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     }
     // Проекция кадра — и для инструментов, когда слой зданий скрыт (подгонка подложки на карте)
     this.lastMain = new THREE.Matrix4().fromArray(options.defaultProjectionData.mainMatrix as unknown as number[]);
+    this.lastDrawMain = this.drawMain(options);
     // Подложки: в режиме здания — его и общие, на карте (и в наброске на ней) — общие; список задаёт main.ts
     const underlays = this.underlays.size > 0;
     // В режиме контуров грани невидимы, но пишут глубину (прячут задние рёбра) — стоящие подложки рисуем до зданий,
@@ -5599,9 +5603,28 @@ export class BuildingsLayer implements CustomLayerInterface {
     const map3d = [...this.groups.keys()].some((k) => k !== FOCUS_GROUP);
     const cands = on ? [map3d ? this.mapGroupSnap(point, filter, radius, opts) : this.sketchSnap?.(point), this.extraSnap?.(point, radius, opts)].filter((h): h is SnapHit => !!h && filter(h.key)) : [];
     if (this.snapsEnabled && !this.snapsSuspended) { const b = this.contextBoxSnap(point, radius, opts); if (b) cands.push(b); }
+    const lidar = this.cloudSnap(point, filter, radius, opts);
+    if (lidar) cands.push(lidar);
     const result = [own, ...cands].filter((h): h is SnapHit => !!h && !opts.skip?.(h.local, h.key, h.kind)).sort((a, b) => d(a) - d(b))[0];
     this.debugSnap?.({ point, radius, opts, enabled: this.snapsEnabled, suspended: this.snapsSuspended, own, candidates: cands, result });
     return result;
+  }
+
+  /** Exact LiDAR coordinates, expressed in the same scene frame as the calling tool. */
+  private cloudSnap(point: [number, number], filter: (key: string) => boolean, radius: number, opts: SnapOpts, frame?: MercatorCoordinate): SnapHit | undefined {
+    if (!this.snapsEnabled || this.snapsSuspended || this.snapKindsOff.has('lidar') || !this.map || !this.lastMain || (!this.inZoomRange && !this.focused && !this.sketching)) return;
+    const group = this.groups.get(FOCUS_GROUP);
+    if (!group && !frame) return;
+    const inverse = group?.model.clone().invert(), scale = frame?.meterInMercatorCoordinateUnits();
+    const local = (hit: PickedCloudPoint) => frame
+      ? new THREE.Vector3((hit.world.x - frame.x) / scale!, -(hit.world.y - frame.y) / scale!, hit.world.z / scale!)
+      : hit.world.clone().applyMatrix4(inverse!);
+    const canvas = this.map.getCanvas();
+    const hit = pickPointClouds(this.lastDrawMain ?? this.lastMain, [canvas.clientWidth, canvas.clientHeight], point, Math.min(radius, LIDAR_SNAP_RADIUS_PX),
+      hit => filter(hit.key) && !opts.skip?.(local(hit), hit.key, 'lidar'));
+    if (!hit) return;
+    const mercator = new MercatorCoordinate(hit.world.x, hit.world.y, hit.world.z);
+    return {kind: 'lidar', key: hit.key, local: local(hit), lngLat: mercator.toLngLat(), altitude: mercator.toAltitude(), point: hit.point};
   }
 
   /** Привязки к коробкам этажей окружения (режим здания): углы и середины низа и верха, рёбра. */
@@ -6088,7 +6111,8 @@ export class BuildingsLayer implements CustomLayerInterface {
   /** Привязка к зданиям карты в режиме карты (сцены здания нет): local — в метрах вокруг frame, как mapRay. */
   mapModeSnap(point: [number, number], frame: MercatorCoordinate): SnapHit | undefined {
     if (!this.snapsEnabled || this.snapsSuspended) return;
-    return this.mapGroupSnap(point, () => true, SNAP_RADIUS_PX, {}, frame);
+    const candidates = [this.mapGroupSnap(point, () => true, SNAP_RADIUS_PX, {}, frame), this.cloudSnap(point, () => true, SNAP_RADIUS_PX, {}, frame)];
+    return candidates.filter((h): h is SnapHit => !!h).sort((a, b) => Math.hypot(a.point[0] - point[0], a.point[1] - point[1]) - Math.hypot(b.point[0] - point[0], b.point[1] - point[1]))[0];
   }
 
   /** Луч из камеры в мировых координатах Меркатора (направление не нормировано). */
@@ -10238,7 +10262,7 @@ function shellPiecesImpl(shell: Shell, ax: number, ay: number, bx: number, by: n
   return pieces;
 }
 
-export type SnapKind = 'level' | 'vertex' | 'midpoint' | 'center' | 'shape' | 'grid' | 'perpendicular' | 'edge' | 'extension' | 'corner' | 'tracking' | 'tracked' | 'intersection';
+export type SnapKind = 'lidar' | 'level' | 'vertex' | 'midpoint' | 'center' | 'shape' | 'grid' | 'perpendicular' | 'edge' | 'extension' | 'corner' | 'tracking' | 'tracked' | 'intersection';
 /** Ключ привязки к узлу сетки основания: фильтр snapAt пропускает его, если инструменту нужна и сетка. */
 export const GRID_SNAP_KEY = '@grid';
 /** axis, dist — у оси откладывания: номер оси якоря и расстояние от него со знаком. */
@@ -10290,7 +10314,7 @@ const SNAP_SELECTED_BONUS_PX = 8;
 /** Заслонённые привязки «дальше» на столько px — выигрывают, только если видимых рядом нет. */
 const SNAP_HIDDEN_PENALTY_PX = 100;
 /** Точка на ребре — последней: курсор у ребра почти всегда, она не должна перебивать вершины и середины. */
-const SNAP_PRIORITY: Record<SnapKind, number> = { vertex: 0, midpoint: 1, perpendicular: 1, shape: 1, grid: 2, center: 2, extension: 4, corner: 1, edge: 3, tracked: 0, tracking: 2, level: 1, intersection: 0.5 };
+const SNAP_PRIORITY: Record<SnapKind, number> = { lidar: 0, vertex: 0, midpoint: 1, perpendicular: 1, shape: 1, grid: 2, center: 2, extension: 4, corner: 1, edge: 3, tracked: 0, tracking: 2, level: 1, intersection: 0.5 };
 /** Как далеко за конец ребра тянется его продолжение, м. */
 const EXTENSION_M = 30;
 /** Продолжение ловит курсор ближе обычного (px): иначе срабатывает почти везде вокруг здания. */

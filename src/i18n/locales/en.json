@@ -568,7 +568,7 @@
   "Нужно хотя бы три точки.": "At least three points are needed.",
   "Контур вырожден: у него нет площади.": "The outline is degenerate: it has no area.",
   "Стороны контура пересекаются.": "The outline’s sides intersect.",
-  "Рулетка: кликните первую точку (привязки к вершинам, рёбрам, сетке). Esc — выйти.": "Tape measure: click the first point (snaps to vertices, edges, grid). Esc to exit.",
+  "Рулетка: кликните первую точку (привязки к вершинам, рёбрам, сетке и LiDAR). Esc — выйти.": "Tape measure: click the first point (snaps to vertices, edges, grid and LiDAR). Esc to exit.",
   "Рулетка: кликните вторую точку. Esc — отмена.": "Tape measure: click the second point. Esc to cancel.",
   "Рулетка: кликните первую точку следующего замера. Esc — выйти.": "Tape measure: click the first point of the next measurement. Esc to exit.",
   "Замер": "Measured",
@@ -2075,5 +2075,7 @@
   "location=underground противоречит building:levels={levels}: building:levels задаёт число надземных этажей. Проверьте расположение здания; подземные этажи задаются building:levels:underground.": "location=underground conflicts with building:levels={levels}: building:levels specifies the number of above-ground floors. Check the building location; underground floors are specified by building:levels:underground.",
   "По высоте": "Elevation",
   "Сдвиг вверх (минус — вниз), м": "Shift up (negative — down), m",
-  "Настройки смещения слоя": "Layer offset settings"
+  "Настройки смещения слоя": "Layer offset settings",
+  "Точки LiDAR": "LiDAR points",
+  "Точка LiDAR": "LiDAR point"
 }

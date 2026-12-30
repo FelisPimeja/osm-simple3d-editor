@@ -179,7 +179,7 @@ function parseDiffResult(xml: string): Pick<UploadResult, 'versions' | 'newKeys'
  * кто-то ещё — ConflictError, ничего не отправляется.
  */
 export async function uploadEdits(edits: TagEdit[], comment: string, onStatus: (s: string) => void = () => {}, to?: string,
-  /** Доп. теги changeset (источники: imagery_used, source). */
+  /** Доп. теги changeset (источники: imagery_used, source, source:<kind>). */
   extraTags: Record<string, string> = {}): Promise<UploadResult> {
   target = to;
   onApiWait((seconds) => onStatus(tr('Лимит скачивания OSM API исчерпан — ждём {seconds} с и повторяем…', { seconds })));

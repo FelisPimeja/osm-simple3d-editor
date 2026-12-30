@@ -145,7 +145,8 @@ export function activate(api) {
 | `setViewCone({ lngLat, azimuth, fov? })` | Show the viewing direction on the map (azimuth in degrees from north). Call with no argument to remove it. |
 | `addRasterOverlay({ attribution, minzoom?, maxzoom, loadTile })` | Add a raster coverage overlay. `loadTile(z, x, y, signal)` returns a PNG/JPEG `ArrayBuffer` in Web Mercator (256 px). Returns `{ setVisible(on) }`; initially hidden, restored after style changes, removed when the plugin is disabled. Requests are aborted through `signal`. |
 | `addPointOverlay({ attribution, iconSvg, minzoom?, loadPoints, onClick })` | Add upright point symbols from GeoJSON. `loadPoints([west, south, east, north], zoom, signal)` returns a FeatureCollection; point properties include `id` and optional `height` (metres above ground). `onClick(id)` runs when the rendered icon is clicked, before building selection and generic `onMapClick` searches. Returns `{ setVisible(on) }`; requests cancel when the view changes or the layer is disabled. Restored after style changes and removed with the plugin. |
-| `markUsed('street' \| 'imagery', name)` | Record a source for the changeset: `source=streetlevel imagery` or `imagery_used`. Call it when the user actually sees the content. |
+| `registerSource({ kind, name, isActive })` | Register a reference source sampled when an OSM data operation commits. `isActive()` must report whether the layer/content is currently available to the mapper. Returns an idempotent unregister function and is also cleaned up on plugin disable. Use a stable public dataset name, without private file paths or URLs. Feature-detect on older editors. |
+| `markUsed(kind, name)` | Explicitly record a changeset source immediately (legacy API). `imagery` and `street` retain their existing mapping; `lidar` and other kinds use `source:<kind>`. Prefer `registerSource` for layer-based sources so browsing alone does not count as usage. |
 
 Everything a plugin registered (imagery, photo layers, toggles, click handlers, windows, the cone) is removed automatically when the plugin is disabled.
 
@@ -202,11 +203,31 @@ Current builds also include geographic `bounds` and `center` for dataset discove
 
 View updates include camera movement, pitch, resize and terrain camera changes; identical snapshots are suppressed. Listeners are removed when the plugin is disabled. The editor supplies rendering and camera state only; HTTP Range, hierarchy/LOD selection, bounded caches and decoding remain in the plugin. A plugin should enforce a smaller memory budget than the API's absolute resource limits and account for in-flight decoding.
 
-Altitudes use the editor scene's datum: the flat map has ground at zero; with terrain, ground uses the selected DEM heights. The API does not transform vertical datums or drape points onto terrain. Use a manual Z offset when necessary. Rendering shares the building depth transform and remains visible when building opacity is zero. In wireframe mode, point clouds are drawn before the invisible building depth pass, so building volumes do not occlude points inside or behind them; building edges are drawn afterwards. Point-to-point depth testing is retained. At intermediate building opacity the buildings are composited separately, so mutual depth occlusion is approximate. Clouds are rendered at the editor's 3D zoom levels. Point clouds do not participate in selection, snapping, undo, OSM uploads, or automatic source tagging. Visibility is initially on. All cloud resources are removed when the plugin is disabled.
+Altitudes use the editor scene's datum: the flat map has ground at zero; with terrain, ground uses the selected DEM heights. The API does not transform vertical datums or drape points onto terrain. Use a manual Z offset when necessary. Rendering shares the building depth transform and remains visible when building opacity is zero. In wireframe mode, point clouds are drawn before the invisible building depth pass, so building volumes do not occlude points inside or behind them; building edges are drawn afterwards. Point-to-point depth testing is retained. At intermediate building opacity the buildings are composited separately, so mutual depth occlusion is approximate. Clouds are rendered at the editor's 3D zoom levels. Displayed point-cloud coordinates are available to the shared **LiDAR points** snap type (enabled by default, 3 CSS pixel radius). Tape measure and geometry tools, including push/pull, use these exact coordinates with current XYZ offsets, category filters and footprint clipping. Hidden layers/blocks and discarded points are excluded. The snap-type menu, global snapping switch and temporary Alt suspension apply. Point clouds do not participate in object selection, undo or OSM geometry uploads. Changeset attribution is separate: plugins can register a reference source; no source tags are added to individual OSM objects. Visibility is initially on. All cloud resources are removed when the plugin is disabled.
 
 File loaders, projection libraries, controls, sample data and their tests live in the separate [osm-simple3d-lidar](https://github.com/FelisPimeja/osm-simple3d-lidar) repository. The editor only supplies the point-cloud rendering API and overlay controls. Install the plugin as a custom plugin using the instructions in its README; it requires an editor build with this API extension.
 
 LiDAR 0.7.10 uses `addOverlayAction` for **Open Lamlash Sample**, which creates an independent sample layer. Local-file settings show the file picker first, then reveal cloud controls after file selection. Point categories and offsets have collapsed sections. Regional coverage layers keep their own toggles; manual URL/index source selection has been removed from the plugin interface. These changes require an editor build with the layer-action API. Reload the current editor before enabling LiDAR 0.7.10.
+
+### Changeset source registration
+
+Source tracking lives in `src/edit/changeset-sources.ts`; it is independent of plugins, rendering and upload transport. Built-in imagery, the open street-photo viewer and visible custom underlays use the same tracker as registered plugin sources. Ordinary browsing, layer toggles, measurements, previews, undo/redo, restoring edits and saving baselines do not sample registered sources. New data operations, including merged geometry operations, do. The retained set is cumulative for the editing batch; undoing an edit does not remove a previously recorded source.
+
+`kind: 'imagery'` writes `source=aerial imagery`; `street` writes `streetlevel imagery`; `custom` writes `custom imagery`. These legacy categories share `imagery_used`. Other lowercase kinds (letters, digits, `_` and `-`, up to 40 characters) write `source=<kind>` plus `source:<kind>=<dataset names>`: for example `source=lidar` and `source:lidar=Environment Agency England LiDAR 2022`. Multiple categories and datasets are deduplicated and separated with semicolons. Tag values are bounded to 255 characters; names are normalized as plain text.
+
+```js
+const stopSource = api.registerSource?.({
+  kind: 'lidar',
+  name: 'Environment Agency England LiDAR 2022',
+  isActive: () => enabled && cloud.hasVisibleData(),
+});
+// Optional explicit cleanup; plugin disable also unregisters it.
+stopSource?.();
+```
+
+`cloud.hasVisibleData()` reports whether the cloud has nonempty, visible geometry after layer/block visibility, category filtering and footprint clipping. It does not test the current camera frustum or occlusion. Feature-detect this method on older editors. An inactive or unregistered source is no longer sampled, while evidence already recorded for pending edits remains. Callback failures are isolated from editing.
+
+Recorded sources are included in autosave and copied-edit snapshots. They survive failed uploads and remain for outstanding edits after partial uploads. A completed upload or an explicit session reset clears the accumulated set while keeping source registrations. Old saved edits without source metadata restore normally, without inventing their earlier sources. The legacy `markUsed` method remains an immediate explicit report for existing plugins.
 
 ### Docked controls and layer alignment
 
@@ -241,6 +262,6 @@ Point clouds support `cloud.setClip({ polygons: [{ outer, inners }], buffer })`:
 
 Point data may include `classifications: Uint8Array`, one LAS class code per point (0–255). Missing classifications are treated as class 0. Feature-detect `cloud.setHiddenClasses` and call `cloud.setHiddenClasses([3, 4, 5])` to hide vegetation, or `cloud.setHiddenClasses([])` to restore all classes. Filters intersect building clipping, follow new/replaced blocks and offsets, and survive `clear`. They retain source buffers and do not change resident-point budgets or trigger downloads.
 
-LiDAR data is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.10; future plugin releases must update this catalog pin separately.
+LiDAR data is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.11; future plugin releases must update this catalog pin separately.
 
 Adaptive sizing now also caps footprints using a bounded screen-space density sample of displayed points, after clipping and class filtering. The density cap is at most 6 CSS pixels and respects `minPixels`; pass `screenDensity: false` to retain physical-only sizing. Fixed-pixel sizing is unaffected. Density is recomputed when camera, viewport or displayed geometry changes, rather than for every unchanged frame.

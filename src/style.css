@@ -257,6 +257,7 @@ body.mobile:has(#mobile-card:not([hidden])) #right-col { bottom: calc(var(--mobi
   border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.45);
 }
 .snap-marker[hidden] { display: none; }
+.snap-marker.lidar { background: #2563eb; border-radius: 50%; width: 6px; height: 6px; margin: -4px 0 0 -4px; }
 .snap-marker.vertex { background: #16a34a; }
 .snap-marker.midpoint { background: #0891b2; border: 0; box-shadow: none; width: 14px; height: 12px; margin: -8px 0 0 -7px;
   clip-path: polygon(50% 0, 100% 100%, 0 100%); }

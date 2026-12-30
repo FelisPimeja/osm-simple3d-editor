@@ -1,3 +1,4 @@
+import type { ChangesetSource } from './edit/changeset-sources';
 /**
  * Плагины: функциональность вне ядра, подключаемая пользователем (вкладка «Плагины» панели настроек).
  *
@@ -140,8 +141,9 @@ export interface PluginApi {
   openPanel(title: string, options?: { dock: 'right' }): PluginPanel;
   /** Конус взгляда на карте; undefined — убрать. */
   setViewCone(cone?: ViewCone): void;
-  /** Источник правок для changeset: снимки (imagery_used) или уличные фото (source=streetlevel imagery). */
-  markUsed(kind: 'imagery' | 'street', name: string): void;
+  /** Explicit source report; use registerSource for layer-based sources sampled at edit time. */
+  markUsed(kind: string, name: string): void;
+  registerSource(source: ChangesetSource): () => void;
 }
 
 /** Что редактор делает с содержимым плагинов (задаёт main.ts после построения меню). */
@@ -156,7 +158,8 @@ export interface PluginHost {
   isTerrainEnabled(): boolean;
   setTerrainEnabled(on: boolean): void;
   removeOverlayToggle(id: string): void;
-  markUsed(kind: 'imagery' | 'street', name: string): void;
+  markUsed(kind: string, name: string): void;
+  registerSource(source: ChangesetSource): () => void;
   addImagery(im: Imagery): void;
   removeImagery(id: string): void;
   addPhotoService(s: PhotoService, label: string, title: string): void;
@@ -456,6 +459,13 @@ async function activate(m: PluginManifest) {
           .setLngLat(cone.lngLat).addTo(h.map);
       },
       markUsed: (kind, name) => h.markUsed(kind, name),
+      registerSource: source => {
+        const stop = h.registerSource(source);
+        let registered = true;
+        const dispose = () => { if (!registered) return; registered = false; stop(); };
+        state.overlays.push(dispose);
+        return dispose;
+      },
     };
     const dispose = mod.activate(api);
     if (dispose) state.dispose = dispose;

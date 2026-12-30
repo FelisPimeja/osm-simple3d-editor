@@ -272,6 +272,8 @@ export class EditSession {
   /** merge — дописать в последний шаг истории (следствие только что сделанной правки, отменяется вместе с ней). */
   /** После каждой правки (не дописанной в шаг): следствия, которые редактор достраивает сам. */
   afterEdit?: (edits: ObjectEdit[]) => void;
+  /** Committed data operations only: excludes undo/redo, restore, saved baselines and view history. */
+  onEdit?: () => void;
   /** Проверка шага до применения: строка — шаг отклонён (ничего не меняется), причина — пользователю. */
   guard?: (edits: ObjectEdit[]) => string | undefined;
   editMany(edits: ObjectEdit[], merge = false) {
@@ -307,6 +309,7 @@ export class EditSession {
       for (const e of step) this.apply(e.key, e.after, e.mAfter, e.gAfter, e.lAfter);
       last.push(...step);
       this.redoStack = [];
+      this.onEdit?.();
       this.notify(step);
     } else {
       this.push(step);
@@ -690,6 +693,7 @@ export class EditSession {
     this.undoStack.push(step);
     this.redoStack = [];
     for (const e of step) this.apply(e.key, e.after, e.mAfter, e.gAfter, e.lAfter);
+    this.onEdit?.();
     this.notify(step);
   }
 

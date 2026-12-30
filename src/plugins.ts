@@ -172,6 +172,9 @@ export interface PluginHost {
 export interface PluginEntry { source: 'catalog' | string; manifest: PluginManifest }
 
 const STORE_KEY = 'osm3d.plugins';
+const DEFAULT_PLUGINS = ['lidar-prototype'];
+const DISABLED_DEFAULTS_KEY = 'osm3d.plugins.disabled-defaults';
+const disabledDefaults = new Set<string>();
 const MANIFEST_FILE = 'simple3d-plugin.json';
 type PluginModule = { activate(api: PluginApi): void | (() => void) };
 const MODULES = import.meta.glob<PluginModule>('./plugins/*.ts');
@@ -293,6 +296,10 @@ async function fetchWithFallback(input: string): Promise<{ manifest: PluginManif
 
 let entries: PluginEntry[] = [];
 try {
+  const raw: unknown = JSON.parse(localStorage.getItem(DISABLED_DEFAULTS_KEY) ?? '[]');
+  if (Array.isArray(raw)) for (const id of raw) if (DEFAULT_PLUGINS.includes(id)) disabledDefaults.add(id);
+} catch { /* без хранилища */ }
+try {
   const raw = JSON.parse(localStorage.getItem(STORE_KEY) ?? '[]') as PluginEntry[];
   for (const e of Array.isArray(raw) ? raw : []) {
     try {
@@ -303,8 +310,14 @@ try {
   }
 } catch { /* без хранилища */ }
 
+for (const id of DEFAULT_PLUGINS) {
+  const manifest = CATALOG.find(c => c.id === id);
+  if (manifest && !disabledDefaults.has(id) && !entries.some(e => e.manifest.id === id)) entries.push({ source: 'catalog', manifest });
+}
+
 function store() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(entries)); } catch { /* до перезагрузки */ }
+  try { localStorage.setItem(DISABLED_DEFAULTS_KEY, JSON.stringify([...disabledDefaults])); } catch { /* до перезагрузки */ }
 }
 
 export const pluginEntries = (): readonly PluginEntry[] => entries;
@@ -518,6 +531,9 @@ function remove(id: string, save = true) {
 export function enableCatalog(id: string, on: boolean) {
   const m = CATALOG.find((c) => c.id === id);
   if (!m) return;
+  if (DEFAULT_PLUGINS.includes(id)) {
+    if (on) disabledDefaults.delete(id); else disabledDefaults.add(id);
+  }
   if (on) add({ source: 'catalog', manifest: m }); else remove(id);
   onChange();
 }
@@ -536,13 +552,14 @@ export async function addCustom(input: string, confirmCode: (m: PluginManifest) 
 }
 
 export function removePlugin(id: string) {
+  if (DEFAULT_PLUGINS.includes(id)) disabledDefaults.add(id);
   remove(id);
   onChange();
 }
 
 /** Для профиля: id официальных и ссылки своих через пробел, до 255 знаков (не влезшие — только в этом браузере). */
 export function pluginsSetting(): string | undefined {
-  let out = '';
+  let out = [...disabledDefaults].map(id => `!${id}`).join(' ');
   for (const e of entries) {
     const v = e.source === 'catalog' ? e.manifest.id : e.source;
     if (/\s/.test(v)) continue;
@@ -555,8 +572,15 @@ export function pluginsSetting(): string | undefined {
 /** Список из профиля: подключить недостающие, снять лишние. Свои грузятся заново (асинхронно). */
 export function applyPluginsSetting(v: string | undefined): boolean {
   const want = new Set((v ?? '').split(/\s+/).filter(Boolean));
+  const disabled = DEFAULT_PLUGINS.filter(id => want.delete(`!${id}`));
+  for (const id of DEFAULT_PLUGINS) {
+    if (disabled.includes(id)) want.delete(id); else want.add(id);
+  }
+  const defaultsChanged = disabled.length !== disabledDefaults.size || disabled.some(id => !disabledDefaults.has(id));
+  disabledDefaults.clear();
+  for (const id of disabled) disabledDefaults.add(id);
   const have = new Set(entries.map((e) => (e.source === 'catalog' ? e.manifest.id : e.source)));
-  if (want.size === have.size && [...want].every((x) => have.has(x))) return false;
+  if (!defaultsChanged && want.size === have.size && [...want].every((x) => have.has(x))) return false;
   for (const e of [...entries]) if (!want.has(e.source === 'catalog' ? e.manifest.id : e.source)) remove(e.manifest.id);
   for (const w of want) {
     if (have.has(w)) continue;

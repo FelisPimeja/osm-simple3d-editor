@@ -2100,5 +2100,15 @@
   "ориентация крыш": "roof orientation",
   "наклон крыш": "roof pitch",
   "названия": "names",
-  "назначение": "use"
+  "назначение": "use",
+  "защищённость от осадков": "weather protection",
+  "тип тоннелей": "tunnel type",
+  "проезд через здание": "building passage",
+  "отделка фасадов": "facade finish",
+  "Правки: {names}": "Edits: {names}",
+  "Правки зданий": "Building edits",
+  "изменена геометрия: {objects}": "geometry changed: {objects}",
+  "созданы отношения type=building": "type=building relations created",
+  "удалены отношения type=building": "type=building relations deleted",
+  "{names} и ещё {count}": "{names} and {count} more"
 }

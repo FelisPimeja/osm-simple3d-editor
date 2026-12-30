@@ -66,6 +66,8 @@ function categoryNames(language: Lang) { return {
   roof: tr('параметры крыш', undefined, language), levels: tr('этажи размещения', undefined, language),
   repeat: tr('повторение на этажах', undefined, language), business: tr('сведения об организациях', undefined, language),
   tags: tr('теги', undefined, language), geometry: tr('геометрия', undefined, language),
+  covered: tr('защищённость от осадков', undefined, language), tunnel: tr('тип тоннелей', undefined, language),
+  passage: tr('проезд через здание', undefined, language), facade: tr('отделка фасадов', undefined, language),
 } as const; }
 type Category = keyof ReturnType<typeof categoryNames>;
 function category(tag: string): Category {
@@ -82,6 +84,8 @@ function category(tag: string): Category {
   if (tag === 'building:colour') return 'facadeColour';
   if (['building:material', 'building:facade:material'].includes(tag)) return 'facadeMaterial';
   if (tag.startsWith('roof:')) return 'roof';
+  if (tag === 'covered') return 'covered';
+  if (tag === 'tunnel') return 'tunnel';
   if (tag === 'level') return 'levels';
   if (tag === 'repeat_on') return 'repeat';
   if (tag === 'name' || tag.startsWith('name:')) return 'name';
@@ -89,7 +93,7 @@ function category(tag: string): Category {
   if (/^(shop|office|amenity|brand|contact:|opening_hours)/.test(tag)) return 'business';
   return 'tags';
 }
-interface Fact { action: 'add' | 'delete' | 'edit' | 'fix' | 'assemble' | 'members' | 'relationAdd' | 'relationDelete'; kind: Kind; detail?: Category; floors?: string; fix?: 'units' | 'door'; }
+interface Fact { action: 'add' | 'delete' | 'edit' | 'fix' | 'assemble' | 'members' | 'relationAdd' | 'relationDelete'; kind: Kind; detail?: Category; floors?: string; fix?: 'units' | 'door'; passage?: boolean; }
 interface Block { key?: string; facts: Fact[]; }
 
 /** Semantic objects only: supporting nodes never contribute feature counts. */
@@ -179,87 +183,178 @@ export function suggestComment(changes: TagChange[], ctx: CommentContext): strin
       }
       add(key,{action:'fix',kind,fix:units ? 'units' : door ? 'door' : undefined});
     }
-    for (const detail of details) add(key,{action:'edit',kind,detail,floors});
+    for (const detail of details) add(key,{action:'edit',kind,detail,floors,passage:detail === 'tunnel' && c.after.tunnel === 'building_passage'});
   }
-  const phrase = (f: Fact, compact: boolean) => {
-    const subject = kinds[f.kind];
-    if (f.action === 'assemble') return tr('части собраны в отношение type=building', undefined, language);
-    if (f.action === 'relationAdd') return tr('создано отношение type=building', undefined, language);
-    if (f.action === 'relationDelete') return tr('удалено отношение type=building', undefined, language);
-    if (f.action === 'members') return tr('изменён состав частей', undefined, language);
-    if (f.action === 'fix') {
-      if (f.fix === 'units') return tr('исправлены единицы измерения высоты', undefined, language);
-      if (f.fix === 'door') return tr('исправлены теги внутренних дверей', undefined, language);
-      return tr('исправлены ошибки тегов', undefined, language);
-    }
-    const at = !compact && f.floors ? ` (${f.floors})` : '';
-    if (f.action === 'add') return tr('добавлены: ', undefined, language) + subject + at;
-    if (f.action === 'delete') return tr('удалены: ', undefined, language) + subject + at;
-    const detail = f.detail!;
-    if (['building','part'].includes(f.kind)) return tr('уточнены: ', undefined, language) + categories[detail];
-    if (detail === 'tags' || detail === 'business' && f.kind === 'poi' || detail === 'name' && f.kind === 'poi') return tr('уточнены: ', undefined, language) + subject + at;
-    return tr('уточнены: ', undefined, language) + subject + ' — ' + categories[detail] + at;
+  interface Clause { text: string; priority: number; }
+  type Detail = 'full' | 'compact' | 'brief';
+  const actions = ['assemble', 'relationAdd', 'relationDelete', 'members', 'add', 'delete', 'edit', 'fix'] as const;
+  const updated = tr('уточнены: ', undefined, language);
+  const relationText = (action: Fact['action'], count: number) => {
+    if (action === 'assemble') return count > 1
+      ? tr('части собраны в отношения type=building', undefined, language)
+      : tr('части собраны в отношение type=building', undefined, language);
+    if (action === 'relationAdd') return count > 1
+      ? tr('созданы отношения type=building', undefined, language)
+      : tr('создано отношение type=building', undefined, language);
+    if (action === 'relationDelete') return count > 1
+      ? tr('удалены отношения type=building', undefined, language)
+      : tr('удалено отношение type=building', undefined, language);
+    return tr('изменён состав частей', undefined, language);
   };
-  const title = (b: Block, names: boolean) => {
-    if (!b.key) return '';
-    const name = names ? ctx.buildingName(b.key) : undefined;
-    return tr('Правки здания', undefined, language) + (name ? ` «${name}»` : '') + ': ';
+  const briefCategory = (detail: Category): Category => {
+    if (detail.startsWith('roof')) return 'roof';
+    if (detail.startsWith('facade')) return 'facade';
+    return detail;
   };
-  const unique = (facts: Fact[], compact: boolean) => {
-    const lines: string[] = [];
-    for (const action of ['assemble', 'relationAdd', 'relationDelete', 'members', 'add', 'delete', 'edit', 'fix'] as const) {
+  const clauses = (facts: Fact[], detail: Detail, collective = false): Clause[] => {
+    const result: Clause[] = [];
+    const push = (text: string, priority: number) => result.push({ text, priority });
+    for (const action of actions) {
       const selected = facts.filter(f => f.action === action);
       if (!selected.length) continue;
-      if (action === 'assemble' && selected.length > 1) {
-        lines.push(tr('части собраны в отношения type=building', undefined, language));
+      if (['assemble', 'relationAdd', 'relationDelete', 'members'].includes(action)) {
+        push(relationText(action, selected.length), action === 'assemble' ? 90 : 75);
+      } else if (action === 'fix') {
+        for (const fix of new Set(selected.map(f => f.fix))) push(fix === 'units'
+          ? tr('исправлены единицы измерения высоты', undefined, language)
+          : fix === 'door' ? tr('исправлены теги внутренних дверей', undefined, language)
+          : tr('исправлены ошибки тегов', undefined, language), 90);
       } else if (action === 'add' || action === 'delete') {
         const byFloor = new Map<string, Set<string>>();
         for (const f of selected) {
-          const floor = compact ? '' : f.floors ?? '';
+          const floor = detail === 'full' ? f.floors ?? '' : '';
           if (!byFloor.has(floor)) byFloor.set(floor, new Set());
           byFloor.get(floor)!.add(kinds[f.kind]);
         }
-        for (const [floor, subjects] of byFloor) lines.push((action === 'add' ? tr('добавлены: ', undefined, language) : tr('удалены: ', undefined, language))
-          + [...subjects].join(', ') + (floor ? ` (${floor})` : ''));
-      } else if (action === 'edit') {
-        // Consolidate parameter names before sacrificing their meaning to the length limit.
-        for (const kind of ['building', 'part'] as const) {
-          const details = [...new Set(selected.filter(f => f.kind === kind).map(f => categories[f.detail!]))];
-          if (details.length) lines.push((kind === 'part' ? tr('уточнены параметры частей: ', undefined, language) : tr('уточнены: ', undefined, language)) + details.join(', '));
+        for (const [floor, subjects] of byFloor) push((action === 'add'
+          ? tr('добавлены: ', undefined, language) : tr('удалены: ', undefined, language))
+          + [...subjects].join(', ') + (floor ? ` (${floor})` : ''), 85);
+      } else {
+        // Keep 3D parameters as parameters, including in the shortest mixed summaries.
+        const building = selected.filter(f => f.kind === 'building' || f.kind === 'part');
+        const parameterGroups = collective ? [building] : [building.filter(f => f.kind === 'building'), building.filter(f => f.kind === 'part')];
+        for (const group of parameterGroups) {
+          if (!group.length) continue;
+          const details = [...new Set(group.map(f => detail === 'brief' ? briefCategory(f.detail!) : f.detail!))];
+          // In brief summaries, an unspecific tag edit must not crowd out actual parameters.
+          const shown = detail === 'brief' && details.length > 1 ? details.filter(d => d !== 'tags') : details;
+          const prefix = !collective && group[0].kind === 'part'
+            ? tr('уточнены параметры частей: ', undefined, language) : updated;
+          push(prefix + shown.map(d => categories[d]).join(', '), shown.some(d => !['tags', 'geometry'].includes(d)) ? 100 : 55);
         }
-        lines.push(...selected.filter(f => f.kind !== 'building' && f.kind !== 'part').map(f => phrase(f,compact)));
-      } else lines.push(...selected.map(f => phrase(f,compact)));
+        // Group equal actions across component kinds and floors before dropping their meaning.
+        const byDetail = new Map<string, { fact: Fact; subjects: Set<string> }>();
+        for (const f of selected.filter(f => f.kind !== 'building' && f.kind !== 'part')) {
+          const floor = detail === 'full' ? f.floors ?? '' : '';
+          const key = JSON.stringify([f.detail, floor, f.passage]);
+          if (!byDetail.has(key)) byDetail.set(key, { fact: { ...f, floors: floor }, subjects: new Set() });
+          byDetail.get(key)!.subjects.add(kinds[f.kind]);
+        }
+        for (const { fact: f, subjects } of byDetail.values()) {
+          const at = f.floors ? ` (${f.floors})` : '';
+          const subject = [...subjects].join(', ');
+          if (f.detail === 'tags') push(updated + subject + at, 40);
+          else if (f.detail === 'geometry') push(tr('изменена геометрия: {objects}', { objects: subject }, language) + at, 80);
+          else {
+            const property = categories[f.detail!] + (f.passage ? ` (${categories.passage})` : '');
+            // Avoid repeating 'business details — business details'.
+            const simple = subjects.size === 1 && f.kind === 'poi' && ['business', 'name'].includes(f.detail!);
+            push(updated + subject + (simple ? '' : ' — ' + property) + at,
+              ['covered', 'tunnel'].includes(f.detail!) ? 95 : 70);
+          }
+        }
+      }
     }
-    return [...new Set(lines)];
+    // Equal rendered clauses can arise from different object kinds; retain the highest priority.
+    const unique = new Map<string, Clause>();
+    for (const c of result) if (!unique.has(c.text) || unique.get(c.text)!.priority < c.priority) unique.set(c.text, c);
+    return [...unique.values()];
   };
-  const render = (names: boolean, numbered: boolean, compact: boolean) => [...blocks.values()].map(b => {
-    const facts = unique(b.facts, compact);
-    return title(b,names) + (numbered && facts.length > 1 ? '\n' + facts.map((s,i)=>`${i+1}. ${s}`).join(';\n') : facts.join('; '));
-  }).join('\n\n');
-  for (const args of [[true,true,false],[true,false,false],[false,false,false]] as const) {
-    const text = render(args[0], args[1], args[2]);
-    if (text.length <= 250) return text;
+  interface RenderBlock { keys: string[]; facts: Fact[]; }
+  // Anonymous buildings are a collective group, rather than a stack of indistinguishable headings.
+  const renderBlocks: RenderBlock[] = [];
+  const anonymous: RenderBlock = { keys: [], facts: [] };
+  for (const b of blocks.values()) {
+    if (b.key && !ctx.buildingName(b.key)) { anonymous.keys.push(b.key); anonymous.facts.push(...b.facts); }
+    else renderBlocks.push({ keys: b.key ? [b.key] : [], facts: b.facts });
   }
-  // Drop names and floor detail before collapsing buildings. Keep semantic subjects.
+  if (anonymous.facts.length) renderBlocks.push(anonymous);
+  // Identical named blocks can share a heading without changing attribution.
+  const matching = new Map<string, RenderBlock>();
+  for (let i = 0; i < renderBlocks.length; i++) {
+    const b = renderBlocks[i];
+    if (!b.keys.length) continue;
+    const signature = JSON.stringify(clauses(b.facts, 'full').map(c => c.text).sort());
+    const previous = matching.get(signature);
+    if (previous) { previous.keys.push(...b.keys); previous.facts.push(...b.facts); renderBlocks.splice(i--, 1); }
+    else matching.set(signature, b);
+  }
+  const namesOf = (keys: string[]) => [...new Set(keys.map(key => ctx.buildingName(key)).filter((name): name is string => !!name))];
+  const quotedNames = (names: string[]) => names.map(name => `«${name}»`).join(', ');
+  const title = (b: RenderBlock, short: boolean) => {
+    if (!b.keys.length) return '';
+    const names = namesOf(b.keys);
+    const shown = names.length && names.length < b.keys.length
+      ? tr('{names} и ещё {count}', { names: quotedNames(names), count: b.keys.length - names.length }, language) : quotedNames(names);
+    if (short && names.length) return shown + ': ';
+    return (b.keys.length > 1 ? tr('Правки зданий', undefined, language) : tr('Правки здания', undefined, language))
+      + (names.length ? ' ' + shown : '') + ': ';
+  };
+  const renderBlock = (b: RenderBlock, detail: Detail, numbered: boolean, shortTitle: boolean) => {
+    const head = title(b, shortTitle);
+    const lines = clauses(b.facts, detail).map(c => c.text);
+    // Never start a loose-object list with an empty heading/newline.
+    return head + (head && numbered && lines.length > 1
+      ? '\n' + lines.map((s, i) => `${i + 1}. ${s}`).join(';\n') : lines.join('; '));
+  };
+  const render = (bs: RenderBlock[], detail: Detail, numbered = false, shortTitle = false) =>
+    bs.map(b => renderBlock(b, detail, numbered, shortTitle)).join('\n\n');
+  const maxLength = 250;
+  // Keep the full per-building attribution whenever it fits.
+  for (const numbered of [true, false]) {
+    const text = render(renderBlocks, 'full', numbered);
+    if (text.length <= maxLength) return text;
+  }
+  // Compact repeated building actions collectively BEFORE discarding known building names.
+  const buildings = renderBlocks.filter(b => b.keys.length);
+  const loose = renderBlocks.filter(b => !b.keys.length);
+  const collective: RenderBlock[] = buildings.length
+    ? [{ keys: buildings.flatMap(b => b.keys), facts: buildings.flatMap(b => b.facts) }, ...loose] : loose;
+  for (const detail of ['full', 'compact', 'brief'] as const) {
+    for (const short of [false, true]) {
+      const text = render(collective, detail, false, short);
+      if (text.length <= maxLength) return text;
+    }
+  }
   const all = [...blocks.values()].flatMap(b => b.facts);
-  const summary = unique(all,true).join('; ');
-  if (summary.length <= 250) return summary;
-  // Merge actions across kinds, rather than replacing components with bare counts.
-  const merged: string[] = [];
-  for (const action of ['assemble','relationAdd','relationDelete','members','add','delete','edit','fix'] as const) {
-    const facts = all.filter(f => f.action === action);
-    if (!facts.length) continue;
-    if (action === 'fix') { merged.push(tr('исправлены ошибки тегов', undefined, language)); continue; }
-    if (['assemble','relationAdd','relationDelete','members'].includes(action)) { merged.push(phrase(facts[0],true)); continue; }
-    const subjects = [...new Set(facts.map(f => kinds[f.kind]))];
-    merged.push((action === 'add' ? tr('добавлены: ', undefined, language) : action === 'delete' ? tr('удалены: ', undefined, language) : tr('уточнены: ', undefined, language)) + subjects.join(', '));
+  const names = namesOf(buildings.flatMap(b => b.keys));
+  const summary = clauses(all, 'brief', true);
+  // Global summaries do not assign loose indoor/facade objects to a particular named building.
+  const globalTitle = (shown: string[]) => {
+    if (!shown.length) return '';
+    const list = shown.length < names.length ? tr('{names} и ещё {count}', { names: quotedNames(shown), count: names.length - shown.length }, language) : quotedNames(shown);
+    return tr('Правки: {names}', { names: list }, language) + '; ';
+  };
+  const body = summary.map(c => c.text).join('; ');
+  for (let n = names.length; n >= 0; n--) {
+    const text = globalTitle(names.slice(0, n)) + body;
+    if (text.length <= maxLength) return text;
   }
-  if (merged.join('; ').length <= 250) return merged.join('; ');
+  // Allocate space by meaning, not by which long list happens to occur first.
+  // Retain a modest name budget alongside the most important actions/parameters.
+  const shownNames: string[] = [];
+  for (const name of names) if (globalTitle([...shownNames, name]).length <= 85) shownNames.push(name);
+  const prefix = globalTitle(shownNames);
   const tail = tr('; другие правки', undefined, language);
-  let result = '';
-  for (const line of merged) {
-    if ((result + (result?'; ':'') + line + tail).length > 250) continue;
-    result += (result?'; ':'') + line;
+  const selected = new Set<number>();
+  let length = prefix.length;
+  for (const { c, index } of summary.map((c, index) => ({ c, index })).sort((a, b) => b.c.priority - a.c.priority || a.index - b.index)) {
+    const extra = c.text.length + (selected.size ? 2 : 0);
+    if (length + extra + tail.length <= maxLength) { selected.add(index); length += extra; }
   }
-  return result ? result + tail : tr('Правки объектов карты', undefined, language);
+  const kept = summary.filter((_, index) => selected.has(index)).map(c => c.text);
+  if (kept.length) return prefix + kept.join('; ') + (selected.size < summary.length ? tail : '');
+  // A single exceptionally long clause can still fit once names are omitted.
+  const first = [...summary].sort((a, b) => b.priority - a.priority).find(c => c.text.length + tail.length <= maxLength);
+  return first ? first.text + tail : tr('Правки объектов карты', undefined, language);
 }

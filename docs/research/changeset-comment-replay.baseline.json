@@ -1,0 +1,570 @@
+{
+  "generatorRevision": "29e6491",
+  "baselineRevision": "29e6491",
+  "generatorSha256": "7d11bf36724cf00981233b394b7a55f1ca75968effc78e84d11ea80cadcd796e",
+  "variants": "ru/en × first/ground; no autofix provenance; explicit building relations in diff only",
+  "results": [
+    {
+      "number": 1,
+      "id": 193998090,
+      "title": "Одно здание: крыша и фасад",
+      "original": "Edits to individual buildings: * changed properties of some buildings",
+      "proposed": "Правки здания: уточнены форма и цвет крыши, цвет и материал фасада.",
+      "variants": {
+        "ru/first": "Правки здания: уточнены: цвет фасадов, материал фасадов, цвет крыш, форма крыш",
+        "ru/ground": "Правки здания: уточнены: цвет фасадов, материал фасадов, цвет крыш, форма крыш",
+        "en/first": "Building edits: updated: facade colour, facade material, roof colour, roof shapes",
+        "en/ground": "Building edits: updated: facade colour, facade material, roof colour, roof shapes"
+      },
+      "rawCounts": {
+        "modify": 1
+      },
+      "tagChangeCount": 1,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 2,
+      "id": 193854761,
+      "title": "Несколько зданий: высоты и крыши",
+      "original": "Edits to individual buildings: * changed properties of some buildings",
+      "proposed": "Правки зданий: уточнены высоты, форма, высота и цвет крыш, цвет фасадов.",
+      "variants": {
+        "ru/first": "Правки здания: уточнены: цвет фасадов, высота, цвет крыш\n\nПравки здания: уточнены: цвет фасадов, высота, цвет крыш, высота крыш\n\nПравки здания: уточнены: цвет фасадов, высота, цвет крыш, форма крыш",
+        "ru/ground": "Правки здания: уточнены: цвет фасадов, высота, цвет крыш\n\nПравки здания: уточнены: цвет фасадов, высота, цвет крыш, высота крыш\n\nПравки здания: уточнены: цвет фасадов, высота, цвет крыш, форма крыш",
+        "en/first": "Building edits: updated: facade colour, height, roof colour\n\nBuilding edits: updated: facade colour, height, roof colour, roof height\n\nBuilding edits: updated: facade colour, height, roof colour, roof shapes",
+        "en/ground": "Building edits: updated: facade colour, height, roof colour\n\nBuilding edits: updated: facade colour, height, roof colour, roof height\n\nBuilding edits: updated: facade colour, height, roof colour, roof shapes"
+      },
+      "rawCounts": {
+        "modify": 3
+      },
+      "tagChangeCount": 3,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 3,
+      "id": 193839440,
+      "title": "Узкая правка: ориентация крыш",
+      "original": "Edits to individual buildings: * changed properties of some buildings",
+      "proposed": "Правки зданий: уточнена ориентация крыш.",
+      "variants": {
+        "ru/first": "Правки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш",
+        "ru/ground": "Правки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш\n\nПравки здания: уточнены: ориентация крыш",
+        "en/first": "updated: roof orientation",
+        "en/ground": "updated: roof orientation"
+      },
+      "rawCounts": {
+        "modify": 6
+      },
+      "tagChangeCount": 6,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 4,
+      "id": 191159736,
+      "title": "Этажность и валидация",
+      "original": "Правки отдельных зданий: * изменены параметры отдельных зданий * исправление ошибок",
+      "proposed": "Правки здания: уточнена этажность; исправлены ошибки тегов.",
+      "variants": {
+        "ru/first": "Правки здания: уточнены: этажность",
+        "ru/ground": "Правки здания: уточнены: этажность",
+        "en/first": "Building edits: updated: floor counts",
+        "en/ground": "Building edits: updated: floor counts"
+      },
+      "rawCounts": {
+        "modify": 1
+      },
+      "tagChangeCount": 1,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 5,
+      "id": 193912794,
+      "title": "Объект другого типа ошибочно назван зданием",
+      "original": "Edits to individual buildings: * changed properties of some buildings",
+      "proposed": "Уточнены теги железнодорожного тоннеля.",
+      "variants": {
+        "ru/first": "уточнены: железнодорожные пути",
+        "ru/ground": "уточнены: железнодорожные пути",
+        "en/first": "updated: railways",
+        "en/ground": "updated: railways"
+      },
+      "rawCounts": {
+        "modify": 1
+      },
+      "tagChangeCount": 1,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 6,
+      "id": 191169707,
+      "title": "Именованное здание: новое отношение",
+      "original": "New building relation “Collegiata di San Lorenzo (Duomo)”: * added new parts * changed properties of some parts",
+      "proposed": "Правки здания «Collegiata di San Lorenzo (Duomo)»: части собраны в отношение type=building; уточнены высоты.",
+      "variants": {
+        "ru/first": "Правки здания «Collegiata di San Lorenzo (Duomo)»: \n1. части собраны в отношение type=building;\n2. добавлены: части здания;\n3. уточнены параметры частей: высота",
+        "ru/ground": "Правки здания «Collegiata di San Lorenzo (Duomo)»: \n1. части собраны в отношение type=building;\n2. добавлены: части здания;\n3. уточнены параметры частей: высота",
+        "en/first": "Building edits «Collegiata di San Lorenzo (Duomo)»: \n1. parts assembled into a type=building relation;\n2. added: building parts;\n3. building parts updated: height",
+        "en/ground": "Building edits «Collegiata di San Lorenzo (Duomo)»: \n1. parts assembled into a type=building relation;\n2. added: building parts;\n3. building parts updated: height"
+      },
+      "rawCounts": {
+        "create": 19,
+        "modify": 4
+      },
+      "tagChangeCount": 23,
+      "supportingObjects": 16,
+      "movedNodeCount": 0,
+      "knownGroups": 1,
+      "historicalOutlines": [
+        {
+          "key": "way/1065971152",
+          "version": 7,
+          "at": "2026-10-28T22:31:39Z"
+        }
+      ]
+    },
+    {
+      "number": 7,
+      "id": 191143194,
+      "title": "Два именованных здания",
+      "original": "New building relation “St. Georg und Katharina”: * added new parts * changed properties of some parts  New building relation “Denken-Kapelle”: * added new parts * changed properties of some parts",
+      "proposed": "Правки зданий «St. Georg und Katharina» и «Denken-Kapelle»: части собраны в отношения type=building; уточнены высоты, форма и направление крыш.",
+      "variants": {
+        "ru/first": "Правки здания: части собраны в отношение type=building; добавлены: части здания; уточнены параметры частей: высота, направление крыш, форма крыш\n\nПравки здания: части собраны в отношение type=building; добавлены: части здания",
+        "ru/ground": "Правки здания: части собраны в отношение type=building; добавлены: части здания; уточнены параметры частей: высота, направление крыш, форма крыш\n\nПравки здания: части собраны в отношение type=building; добавлены: части здания",
+        "en/first": "Building edits: parts assembled into a type=building relation; added: building parts; building parts updated: height, roof direction, roof shapes\n\nBuilding edits: parts assembled into a type=building relation; added: building parts",
+        "en/ground": "Building edits: parts assembled into a type=building relation; added: building parts; building parts updated: height, roof direction, roof shapes\n\nBuilding edits: parts assembled into a type=building relation; added: building parts"
+      },
+      "rawCounts": {
+        "create": 6,
+        "modify": 1
+      },
+      "tagChangeCount": 7,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 2,
+      "historicalOutlines": [
+        {
+          "key": "way/56220325",
+          "version": 16,
+          "at": "2026-10-28T11:31:53Z"
+        },
+        {
+          "key": "way/1085798097",
+          "version": 3,
+          "at": "2026-10-28T11:31:53Z"
+        }
+      ]
+    },
+    {
+      "number": 8,
+      "id": 192930556,
+      "title": "Много отношений и window=no",
+      "original": "New building relations (21): * added new parts * edits to individual buildings",
+      "proposed": "Правки зданий: части собраны в 21 отношение type=building; уточнены высоты, этажность и параметры крыш.",
+      "variants": {
+        "ru/first": "части собраны в отношения type=building; уточнены: этажность крыш, этажность, высота, форма крыш, теги; уточнены параметры частей: теги",
+        "ru/ground": "части собраны в отношения type=building; уточнены: этажность крыш, этажность, высота, форма крыш, теги; уточнены параметры частей: теги",
+        "en/first": "parts assembled into type=building relations; updated: roof floor counts, floor counts, height, roof shapes, tags; building parts updated: tags",
+        "en/ground": "parts assembled into type=building relations; updated: roof floor counts, floor counts, height, roof shapes, tags; building parts updated: tags"
+      },
+      "rawCounts": {
+        "create": 21,
+        "modify": 32
+      },
+      "tagChangeCount": 53,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 21,
+      "historicalOutlines": [
+        {
+          "key": "way/269742103",
+          "version": 13,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1569059723",
+          "version": 1,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/52915854",
+          "version": 10,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/52088456",
+          "version": 7,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/179547587",
+          "version": 5,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409420678",
+          "version": 1,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409420669",
+          "version": 2,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409420676",
+          "version": 2,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409420682",
+          "version": 1,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409420684",
+          "version": 4,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409461587",
+          "version": 2,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409461591",
+          "version": 2,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409461596",
+          "version": 4,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409495429",
+          "version": 2,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409506861",
+          "version": 2,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409592001",
+          "version": 2,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409592002",
+          "version": 3,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/52303931",
+          "version": 12,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409685291",
+          "version": 1,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409685292",
+          "version": 1,
+          "at": "2026-12-06T17:25:34Z"
+        },
+        {
+          "key": "way/1409685293",
+          "version": 1,
+          "at": "2026-12-06T17:25:34Z"
+        }
+      ]
+    },
+    {
+      "number": 9,
+      "id": 191252253,
+      "title": "Стены: изменение уровней",
+      "original": "Поэтажные планы: изменены теги: стены (2)",
+      "proposed": "Уточнены уровни размещения двух стен.",
+      "variants": {
+        "ru/first": "уточнены: стены — этажи размещения (на этаже 1)",
+        "ru/ground": "уточнены: стены — этажи размещения (на наземном этаже)",
+        "en/first": "updated: walls — floor assignments (on floor 1)",
+        "en/ground": "updated: walls — floor assignments (on the ground floor)"
+      },
+      "rawCounts": {
+        "modify": 2
+      },
+      "tagChangeCount": 2,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 10,
+      "id": 191211443,
+      "title": "Колонна на нескольких уровнях",
+      "original": "Поэтажные планы: изменены теги: колонны (1)",
+      "proposed": "Уточнены уровни размещения колонны.",
+      "variants": {
+        "ru/first": "уточнены: колонны — этажи размещения (этажи: -1, 1)",
+        "ru/ground": "уточнены: колонны — этажи размещения (этажи: -1, наземный)",
+        "en/first": "updated: columns — floor assignments (floors: -1, 1)",
+        "en/ground": "updated: columns — floor assignments (floors: -1, ground)"
+      },
+      "rawCounts": {
+        "modify": 1
+      },
+      "tagChangeCount": 1,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 11,
+      "id": 192506350,
+      "title": "Входы скрыты за дверями и зданиями",
+      "original": "Поэтажные планы: изменены теги: двери (7)  Правки отдельных зданий: * изменены параметры отдельных зданий",
+      "proposed": "Уточнены типы входов и признак защищённости от осадков.",
+      "variants": {
+        "ru/first": "\n1. уточнены: входы;\n2. уточнены: входы (на этаже 1)",
+        "ru/ground": "\n1. уточнены: входы;\n2. уточнены: входы (на наземном этаже)",
+        "en/first": "\n1. updated: entrances;\n2. updated: entrances (on floor 1)",
+        "en/ground": "\n1. updated: entrances;\n2. updated: entrances (on the ground floor)"
+      },
+      "rawCounts": {
+        "modify": 27
+      },
+      "tagChangeCount": 27,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 12,
+      "id": 193342159,
+      "title": "Смешанный пакет: окна, двери, отношение, деревья",
+      "original": "Поэтажные планы: изменены теги: двери (2)  Новое отношение здания: * добавлены новые части * изменены параметры отдельных частей * перемещены отдельные части  Правки отдельных зданий: * изменены параметры отдельных зданий Деревья: ряды и леса (1 объект)",
+      "proposed": "Правки здания: части собраны в отношение type=building; уточнены окна, двери и геометрия частей. Также изменены объекты растительности.",
+      "variants": {
+        "ru/first": "части собраны в отношение type=building; добавлены: окна, части здания; удалены: окна; уточнены: геометрия; уточнены: деревья — геометрия; уточнены: входы; уточнены: входы — этажи размещения",
+        "ru/ground": "части собраны в отношение type=building; добавлены: окна, части здания; удалены: окна; уточнены: геометрия; уточнены: деревья — геометрия; уточнены: входы; уточнены: входы — этажи размещения",
+        "en/first": "parts assembled into a type=building relation; added: windows, building parts; deleted: windows; updated: geometry; updated: trees — geometry; updated: entrances; updated: entrances — floor assignments",
+        "en/ground": "parts assembled into a type=building relation; added: windows, building parts; deleted: windows; updated: geometry; updated: trees — geometry; updated: entrances; updated: entrances — floor assignments"
+      },
+      "rawCounts": {
+        "create": 28,
+        "modify": 12
+      },
+      "tagChangeCount": 36,
+      "supportingObjects": 4,
+      "movedNodeCount": 1,
+      "knownGroups": 1,
+      "historicalOutlines": []
+    },
+    {
+      "number": 13,
+      "id": 192936080,
+      "title": "Смешанный пакет: двери и 3D, без добавления окон",
+      "original": "Indoor plans: tags edited: doors (1)  New building relations “Iglesia de San Juan Bautista” and 1 more: * added new parts * changed properties of some parts * fixed validation issues * edits to individual buildings",
+      "proposed": "Правки зданий: части собраны в отношения type=building; уточнены высоты, высота, этажность и направление крыш, теги двери; исправлены ошибки тегов.",
+      "variants": {
+        "ru/first": "части собраны в отношения type=building; уточнены: теги; уточнены параметры частей: высота, направление крыш, высота крыш, этажность крыш, теги; уточнены: входы; уточнены: входы — этажи размещения",
+        "ru/ground": "части собраны в отношения type=building; уточнены: теги; уточнены параметры частей: высота, направление крыш, высота крыш, этажность крыш, теги; уточнены: входы; уточнены: входы — этажи размещения",
+        "en/first": "parts assembled into type=building relations; updated: tags; building parts updated: height, roof direction, roof height, roof floor counts, tags; updated: entrances; updated: entrances — floor assignments",
+        "en/ground": "parts assembled into type=building relations; updated: tags; building parts updated: height, roof direction, roof height, roof floor counts, tags; updated: entrances; updated: entrances — floor assignments"
+      },
+      "rawCounts": {
+        "create": 2,
+        "modify": 6
+      },
+      "tagChangeCount": 8,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 2,
+      "historicalOutlines": [
+        {
+          "key": "way/512659567",
+          "version": 5,
+          "at": "2026-12-06T19:57:19Z"
+        },
+        {
+          "key": "way/865138185",
+          "version": 4,
+          "at": "2026-12-06T19:57:19Z"
+        }
+      ]
+    },
+    {
+      "number": 14,
+      "id": 191136339,
+      "title": "Смешанный пакет: 3D и пункты выдачи",
+      "original": "Поэтажные планы: изменены теги: помещения (2)  Правки в отношения зданий «Жилой комплекс \"Седьмое небо\"» и ещё 3: * добавлены новые части * изменены параметры отдельных частей * правки отдельных зданий",
+      "proposed": "Правки зданий: добавлены части; уточнены высоты и параметры крыш. Обновлены сведения о пунктах выдачи Wildberries и Ozon.",
+      "variants": {
+        "ru/first": "части собраны в отношения type=building; уточнены параметры частей: высота, форма крыш, направление крыш, высота крыш, назначение; уточнены: помещения — сведения об организациях; уточнены: помещения — названия; уточнены: помещения",
+        "ru/ground": "части собраны в отношения type=building; уточнены параметры частей: высота, форма крыш, направление крыш, высота крыш, назначение; уточнены: помещения — сведения об организациях; уточнены: помещения — названия; уточнены: помещения",
+        "en/first": "parts assembled into type=building relations; building parts updated: height, roof shapes, roof direction, roof height, use; updated: rooms — business details; updated: rooms — names; updated: rooms",
+        "en/ground": "parts assembled into type=building relations; building parts updated: height, roof shapes, roof direction, roof height, use; updated: rooms — business details; updated: rooms — names; updated: rooms"
+      },
+      "rawCounts": {
+        "create": 3,
+        "modify": 50
+      },
+      "tagChangeCount": 53,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 3,
+      "historicalOutlines": [
+        {
+          "key": "relation/6334904",
+          "version": 3,
+          "at": "2026-10-28T08:38:09Z"
+        },
+        {
+          "key": "relation/7691560",
+          "version": 4,
+          "at": "2026-10-28T08:38:09Z"
+        },
+        {
+          "key": "relation/17948426",
+          "version": 3,
+          "at": "2026-10-28T08:38:09Z"
+        }
+      ]
+    },
+    {
+      "number": 15,
+      "id": 193476702,
+      "title": "Крупная переработка одного комплекса",
+      "original": "“The Greenery Mall”: * added new parts * changed properties of some parts * moved some parts",
+      "proposed": "Правки здания «The Greenery Mall»:\n1. добавлены части, изменена их геометрия;\n2. уточнены высоты и этажность частей;\n3. уточнены форма и этажность крыш.",
+      "variants": {
+        "ru/first": "Правки здания «The Greenery Mall»: \n1. изменён состав частей;\n2. добавлены: части здания;\n3. уточнены: геометрия;\n4. уточнены параметры частей: высота, геометрия, этажность, форма крыш, этажность крыш\n\nуточнены: входы — геометрия (на этаже 1)",
+        "ru/ground": "Правки здания «The Greenery Mall»: \n1. изменён состав частей;\n2. добавлены: части здания;\n3. уточнены: геометрия;\n4. уточнены параметры частей: высота, геометрия, этажность, форма крыш, этажность крыш\n\nуточнены: входы — геометрия (на наземном этаже)",
+        "en/first": "Building edits «The Greenery Mall»: building part membership changed; added: building parts; updated: geometry; building parts updated: height, geometry, floor counts, roof shapes, roof floor counts\n\nupdated: entrances — geometry (on floor 1)",
+        "en/ground": "Building edits: building part membership changed; added: building parts; updated: geometry; building parts updated: height, geometry, floor counts, roof shapes, roof floor counts\n\nupdated: entrances — geometry (on the ground floor)"
+      },
+      "rawCounts": {
+        "create": 401,
+        "modify": 105,
+        "delete": 31
+      },
+      "tagChangeCount": 509,
+      "supportingObjects": 432,
+      "movedNodeCount": 70,
+      "knownGroups": 1,
+      "historicalOutlines": []
+    },
+    {
+      "number": 16,
+      "id": 193256756,
+      "title": "Крупный indoor-пакет с окнами",
+      "original": "Indoor plans: geometry changed: 13; tags edited: 6; deleted: 7; added: 186  Edits to a building relation: * moved some parts  Edits to individual buildings: * changed properties of some buildings * moved some buildings",
+      "proposed": "Добавлены и изменены элементы планов этажей, удалены отдельные элементы; уточнены окна и геометрия здания.",
+      "variants": {
+        "ru/first": "добавлены: окна, двери, стены, помещения, колонны, элементы плана этажа; удалены: стены, элементы плана этажа; уточнены: входы, помещения, стены, элементы плана этажа, двери, колонны, лестницы",
+        "ru/ground": "добавлены: окна, двери, стены, помещения, колонны, элементы плана этажа; удалены: стены, элементы плана этажа; уточнены: входы, помещения, стены, элементы плана этажа, двери, колонны, лестницы",
+        "en/first": "added: windows, doors, walls, rooms, columns, floor plan elements; deleted: walls, floor plan elements; updated: entrances, rooms, walls, floor plan elements, doors, columns, stairs",
+        "en/ground": "added: windows, doors, walls, rooms, columns, floor plan elements; deleted: walls, floor plan elements; updated: entrances, rooms, walls, floor plan elements, doors, columns, stairs"
+      },
+      "rawCounts": {
+        "create": 690,
+        "modify": 28,
+        "delete": 104
+      },
+      "tagChangeCount": 816,
+      "supportingObjects": 592,
+      "movedNodeCount": 2,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 17,
+      "id": 191026070,
+      "title": "Очень крупный смешанный пакет",
+      "original": "Indoor plans: geometry changed: walls (4); added: walls (4); building edits",
+      "proposed": "Правки зданий: уточнены высоты частей, форма, высота и направление крыш. На планах этажей добавлены стены и изменена их геометрия.",
+      "variants": {
+        "ru/first": "изменён состав частей; добавлены: стены; удалены: части здания; уточнены: двери, части здания, лестницы, элементы плана этажа, стены, здания",
+        "ru/ground": "изменён состав частей; добавлены: стены; удалены: части здания; уточнены: двери, части здания, лестницы, элементы плана этажа, стены, здания",
+        "en/first": "building part membership changed; added: walls; deleted: building parts; updated: doors, building parts, stairs, floor plan elements, walls, buildings",
+        "en/ground": "building part membership changed; added: walls; deleted: building parts; updated: doors, building parts, stairs, floor plan elements, walls, buildings"
+      },
+      "rawCounts": {
+        "create": 338,
+        "modify": 2025,
+        "delete": 72
+      },
+      "tagChangeCount": 2435,
+      "supportingObjects": 2397,
+      "movedNodeCount": 1990,
+      "knownGroups": 1,
+      "historicalOutlines": []
+    },
+    {
+      "number": 18,
+      "id": 190621149,
+      "title": "Большой план этажей с повторениями",
+      "original": "Indoor plans: tags edited: rooms (71), doors (4); added: rooms (217)",
+      "proposed": "Добавлено 217 помещений; уточнены уровни размещения помещений и дверей, включая повторение элементов на нескольких уровнях.",
+      "variants": {
+        "ru/first": "добавлены: помещения; уточнены: двери — этажи размещения; уточнены: двери — повторение на этажах; уточнены: помещения — этажи размещения",
+        "ru/ground": "добавлены: помещения; уточнены: двери — этажи размещения; уточнены: двери — повторение на этажах; уточнены: помещения — этажи размещения",
+        "en/first": "added: rooms; updated: doors — floor assignments; updated: doors — repetition on floors; updated: rooms — floor assignments",
+        "en/ground": "added: rooms; updated: doors — floor assignments; updated: doors — repetition on floors; updated: rooms — floor assignments"
+      },
+      "rawCounts": {
+        "create": 217,
+        "modify": 75
+      },
+      "tagChangeCount": 292,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    },
+    {
+      "number": 19,
+      "id": 193715764,
+      "title": "Удачный ручной комментарий — ориентир",
+      "original": "Holbeck: Roof shapes and orientations.",
+      "proposed": "Holbeck: уточнены форма и направление крыш.",
+      "variants": {
+        "ru/first": "уточнены: направление крыш, форма крыш",
+        "ru/ground": "уточнены: направление крыш, форма крыш",
+        "en/first": "updated: roof direction, roof shapes",
+        "en/ground": "updated: roof direction, roof shapes"
+      },
+      "rawCounts": {
+        "modify": 622
+      },
+      "tagChangeCount": 622,
+      "supportingObjects": 0,
+      "movedNodeCount": 0,
+      "knownGroups": 0,
+      "historicalOutlines": []
+    }
+  ]
+}

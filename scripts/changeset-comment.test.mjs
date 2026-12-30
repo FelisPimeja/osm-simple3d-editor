@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { before, after, test } from 'node:test';
 import { createServer } from 'vite';
+import { readFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 let vite, suggestComment, isIndoorChange, commentBuildingName, EditSession;
 const ctx={groupOf:()=>undefined,isGroup:()=>false,buildingName:()=>undefined,language:'en',floorNumbering:'ground'};
 const change=(key,before,after,extra={})=>({key,feature:{key,version:1,tags:after},before,after,created:false,diff:[...new Set([...Object.keys(before),...Object.keys(after)])].filter(k=>before[k]!==after[k]).map(tag=>({tag,from:before[tag],to:after[tag]})),...extra});
@@ -184,4 +186,54 @@ test('unit normalization does not claim a physical height change or hide another
  assert.match(s,/height units fixed/);assert.doesNotMatch(s,/updated: height/);
  const mixed=text([change('way/2',{building:'yes',height:'3'},{building:'yes',height:'6'}),fix],{groupOf:()=> 'relation/1',fixedTags:key=>key==='way/1'?['height']:[]});
  assert.match(mixed,/updated: height/);assert.match(mixed,/height units fixed/);
+});
+
+const realCases=JSON.parse(gunzipSync(readFileSync(new URL('../docs/research/changeset-comment-replay.inputs.json.gz',import.meta.url)))).cases;
+function realComment(number,language='en',floorNumbering='first') {
+ const c=realCases.find(c=>c.number===number);
+ return text(c.changes,{language,floorNumbering,groupOf:key=>c.parents[key],isGroup:key=>c.groups.includes(key),buildingName:key=>commentBuildingName(c.names[key]??{},undefined,language),fixedTags:()=>[]});
+}
+for(const language of ['ru','en'])for(const numbering of ['first','ground']) {
+ test(`all 19 real changesets: ${language}/${numbering} respect length, formatting and semantic regressions`,()=>{
+  for(const c of realCases){
+   const s=realComment(c.number,language,numbering);
+   assert.ok(s.trim());assert.ok(s.length<=250,`${c.id}: ${s.length}`);
+   assert.equal(s,s.trim(),`${c.id}: whitespace`);
+   assert.doesNotMatch(s,/^\s*1\./,`${c.id}: list without heading`);
+  }
+  const orientation=realComment(3,language,numbering);
+  assert.equal(orientation.split('\n\n').length,1);
+  assert.equal((orientation.match(language==='ru'?/ориентация крыш/g:/roof orientation/g)??[]).length,1);
+  const churches=realComment(7,language,numbering);
+  assert.match(churches,/St\. Georg und Katharina/);assert.match(churches,/Denken-Kapelle/);
+  assert.match(realComment(13,language,numbering),/Iglesia de San Juan Bautista/);
+  const palace=realComment(17,language,numbering);
+  assert.match(palace,language==='ru'?/Патриаршие палаты/:/Patriarch's Palace/);
+  for(const pattern of language==='ru'?[/высота/,/крыш/,/этажность/,/стены/]:[/height/,/roof/,/floor counts/,/walls/])assert.match(palace,pattern);
+  assert.match(realComment(11,language,numbering),language==='ru'?/защищённость от осадков/:/weather protection/);
+  assert.match(realComment(5,language,numbering),language==='ru'?/тип тоннелей.*проезд через здание/:/tunnel type.*building passage/);
+  assert.doesNotMatch(realComment(8,language,numbering),language==='ru'?/добавлены: окна/:/added: windows/);
+  assert.doesNotMatch(realComment(4,language,numbering),language==='ru'?/исправлены/:/fixed/);
+ });
+}
+test('covered changes are described without guessing a canopy or the direction of protection',()=>{
+ for(const [from,to] of [['yes','no'],['no','yes']]) {
+  const c=change('node/1',{entrance:'yes',covered:from},{entrance:'yes',covered:to});
+  const s=text([c]);assert.match(s,/entrances.*weather protection/);assert.doesNotMatch(s,/canopy|added:|deleted:/);
+ }
+});
+test('tunnel conversion is directional and independent of the transport classification',()=>{
+ const passage=change('way/1',{railway:'rail',tunnel:'yes'},{railway:'rail',tunnel:'building_passage'});
+ assert.match(text([passage]),/railways.*tunnel type.*building passage/);
+ const reversed=change('way/1',passage.after,passage.before);
+ assert.match(text([reversed]),/railways.*tunnel type/);assert.doesNotMatch(text([reversed]),/building passage/);
+});
+test('identical named buildings share a header, while distinct edits retain their attribution when they fit',()=>{
+ const a=change('way/1',{building:'yes',height:'3'},{building:'yes',height:'4'});
+ const b=change('way/2',{building:'yes',height:'3'},{building:'yes',height:'5'});
+ const c=change('way/3',{building:'yes','roof:shape':'flat'},{building:'yes','roof:shape':'gabled'});
+ const s=text([a,b,c],{buildingName:key=>({'way/1':'Hall','way/2':'Library','way/3':'Church'})[key]});
+ assert.match(s,/Hall.*Library.*updated: height/);
+ assert.match(s,/Church.*updated: roof shapes/);
+ assert.equal((s.match(/updated: height/g)??[]).length,1);
 });

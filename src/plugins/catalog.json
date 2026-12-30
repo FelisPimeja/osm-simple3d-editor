@@ -72,11 +72,11 @@
     {
       "id": "lidar-prototype",
       "apiVersion": 1,
-      "version": "0.7.11",
+      "version": "0.7.12",
       "name": "LiDAR data",
       "description": "View LAS/LAZ and stream regional LiDAR sources in the layers panel: Slovenia, NOAA Southern Tampa Bay and Environment Agency England. View only.",
       "homepage": "https://github.com/FelisPimeja/osm-simple3d-lidar",
-      "module": "https://cdn.jsdelivr.net/gh/FelisPimeja/osm-simple3d-lidar@ee21a38c048daa6278e8d247edb1d1ccb14a7da9/dist/plugin.js"
+      "module": "https://cdn.jsdelivr.net/gh/FelisPimeja/osm-simple3d-lidar@ec827e118d80ca40d5418c1b6e12f9a963320fb0/dist/plugin.js"
     }
   ]
 }

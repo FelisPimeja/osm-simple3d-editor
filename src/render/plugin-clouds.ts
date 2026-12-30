@@ -1,3 +1,5 @@
+import { checkedAppearance, cloudHeightRange, type PointCloudAppearance } from './cloud-appearance';
+import { cloudEdlDepth, disposeCloudEdl } from './cloud-edl';
 import { pickCloudPoint } from './cloud-point-pick';
 import { screenDensityDiameters, DENSITY_GRID, type DensitySample } from './cloud-screen-density';
 import { cloudClipIndex, type PointCloudClip } from './cloud-clip';
@@ -22,6 +24,9 @@ export interface PointCloudOverlay {
   setChunkVisible(id: string, on: boolean): void;
   setOffset(offset: [number, number, number]): void;
   setPointSize(size: number | AdaptivePointSize): void;
+  setAppearance(appearance: PointCloudAppearance): void;
+  /** Effective range shared by all displayed blocks, including the vertical offset. */
+  getHeightRange(): [number, number] | undefined;
   setVisible(on: boolean): void;
   /** Visible, nonempty geometry after block, category and footprint filters; independent of viewport. */
   hasVisibleData(): boolean;
@@ -31,19 +36,20 @@ export interface PointCloudOverlay {
   /** Move the map to the cloud's horizontal extent. */
   fit(bounds?: [number, number, number, number]): void;
 }
-type Entry = { id: string; uniforms: ReturnType<typeof cloudPointMaterial>['uniforms']; points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
+type Display = { appearance: PointCloudAppearance; range?: [number, number]; dirty: boolean };
+type Entry = { display: Display; id: string; uniforms: ReturnType<typeof cloudPointMaterial>['uniforms']; points: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>; origin?: PointCloudData['origin']; offset: [number, number, number] };
 const entries = new Set<Entry>();
 let nextEntry = 0;
 let densityRevision = 0, densityKey = "", densityTexture: THREE.DataTexture | undefined;
 const camera = new THREE.Camera();
 const scene = new THREE.Scene();
 
-function createPointCloudChunk(onRepaint: () => void, fit: (bounds: [number, number, number, number]) => void): Omit<PointCloudOverlay, 'setChunk' | 'removeChunk' | 'setChunkVisible'> & { dispose(): void } {
-  const repaint = () => { densityRevision++; onRepaint(); };
+function createPointCloudChunk(display: Display, onRepaint: () => void, fit: (bounds: [number, number, number, number]) => void): Omit<PointCloudOverlay, 'setChunk' | 'removeChunk' | 'setChunkVisible' | 'setAppearance' | 'getHeightRange'> & { dispose(): void } {
+  const repaint = (heightChanged = true) => { if (heightChanged) display.dirty = true; densityRevision++; onRepaint(); };
   const { material, uniforms } = cloudPointMaterial();
   const points = new THREE.Points(new THREE.BufferGeometry(), material);
   points.frustumCulled = false;
-  const entry: Entry = { id: `lidar/${++nextEntry}`, points, uniforms, offset: [0, 0, 0] };
+  const entry: Entry = { display, id: `lidar/${++nextEntry}`, points, uniforms, offset: [0, 0, 0] };
   entries.add(entry);
   let disposed = false, clip: PointCloudClip | undefined, classifications: Uint8Array | undefined;
   let hiddenClasses = new Set<number>();
@@ -97,7 +103,7 @@ function createPointCloudChunk(onRepaint: () => void, fit: (bounds: [number, num
         uniforms.cloudAdaptive.value = 1; uniforms.cloudScreenDensity.value = size.screenDensity !== false ? 1 : 0; uniforms.cloudDiameter.value = size.diameter;
         uniforms.cloudMinPixels.value = min; uniforms.cloudMaxPixels.value = max;
       }
-      repaint();
+      repaint(false);
     },
     setClip(value) { if (disposed) return; clip = value; applyClip(); repaint(); },
     setHiddenClasses(value) { if (disposed) return; hiddenClasses = new Set(value); applyClip(); repaint(); },
@@ -111,8 +117,21 @@ function createPointCloudChunk(onRepaint: () => void, fit: (bounds: [number, num
       const b = new MercatorCoordinate(c.x + (max.x + entry.offset[0]) * s, c.y - (max.y + entry.offset[1]) * s).toLngLat();
       fit([a.lng, a.lat, b.lng, b.lat]);
     },
-    dispose() { if (disposed) return; disposed = true; entries.delete(entry); if (!entries.size) { densityTexture?.dispose(); densityTexture = undefined; densityKey = ""; } points.geometry.dispose(); material.dispose(); repaint(); },
+    dispose() { if (disposed) return; disposed = true; entries.delete(entry); if (!entries.size) { densityTexture?.dispose(); densityTexture = undefined; densityKey = ""; } points.geometry.dispose(); material.dispose(); releaseUnusedEdl(); repaint(); },
   };
+}
+
+function releaseUnusedEdl() {
+  if (![...entries].some(entry => entry.display.appearance.edl)) disposeCloudEdl();
+}
+function displayRange(display: Display): [number, number] | undefined {
+  if (display.appearance.heightRange) return display.appearance.heightRange;
+  if (display.dirty) {
+    display.range = cloudHeightRange([...entries].filter(e => e.display === display && e.origin && e.points.visible)
+      .map(e => ({geometry: e.points.geometry, originZ: e.origin![2], offsetZ: e.offset[2]})));
+    display.dirty = false;
+  }
+  return display.range;
 }
 
 /** Shared cloud transform for rendering and exact-point snapping. */
@@ -170,13 +189,40 @@ export function drawPointClouds(renderer: THREE.WebGLRenderer, main: THREE.Matri
       densityTexture.needsUpdate = true; densityKey = key;
     }
   }
-  for (const {entry: {points, uniforms}, matrix} of frames) {
+  const perspective = main.elements[3] !== 0 || main.elements[7] !== 0 || main.elements[11] !== 0;
+  for (const {entry} of frames) {
+    const {uniforms} = entry, range = (entry.display.appearance.colorMode === 'height' ? displayRange(entry.display) : undefined) ?? [0, 1], origin = entry.origin![2] + entry.offset[2];
     uniforms.cloudViewport.value.set(gl.drawingBufferWidth, gl.drawingBufferHeight);
     uniforms.cloudPixelRatio.value = ratio; uniforms.cloudManualRatio.value = ratio / renderer.getPixelRatio();
     uniforms.cloudHardwareMax.value = maxSize; uniforms.cloudDensity.value = densityTexture ?? null;
-    camera.projectionMatrix.copy(matrix);
-    scene.add(points);
-    try { renderer.render(scene, camera); } finally { scene.remove(points); }
+    uniforms.cloudHeightMode.value = Number(entry.display.appearance.colorMode === 'height');
+    uniforms.cloudHeightRange.value.set(range[0] - origin, range[1] - origin);
+    uniforms.cloudEdlPerspective.value = Number(perspective);
+    uniforms.cloudEdlRadius.value = 2 * ratio;
+  }
+  const draw = (frame: typeof frames[number]) => {
+    camera.projectionMatrix.copy(frame.matrix);
+    scene.add(frame.entry.points);
+    try { renderer.render(scene, camera); } finally { scene.remove(frame.entry.points); }
+  };
+  for (const display of new Set(frames.map(f => f.entry.display))) {
+    const group = frames.filter(f => f.entry.display === display);
+    let depth: THREE.Texture | undefined;
+    if (display.appearance.edl) {
+      try {
+        for (const f of group) {
+          f.entry.uniforms.cloudDepthPass.value = 1;
+          f.entry.uniforms.cloudEdlEnabled.value = 0;
+          f.entry.uniforms.cloudEdlDepth.value = null;
+        }
+        depth = cloudEdlDepth(renderer, gl.drawingBufferWidth, gl.drawingBufferHeight, () => group.forEach(draw));
+      } finally { for (const f of group) f.entry.uniforms.cloudDepthPass.value = 0; }
+    }
+    for (const f of group) {
+      f.entry.uniforms.cloudEdlEnabled.value = Number(!!depth);
+      f.entry.uniforms.cloudEdlDepth.value = depth ?? null;
+      draw(f);
+    }
   }
 }
 
@@ -191,10 +237,11 @@ function pointSizeLimit(gl: WebGLRenderingContext | WebGL2RenderingContext): num
 export function createPointCloud(repaint: () => void, fit: (bounds: [number, number, number, number]) => void): PointCloudOverlay & { dispose(): void } {
   type Block = { cloud: ReturnType<typeof createPointCloudChunk>; count: number; visible: boolean; bounds?: [number, number, number, number] };
   const blocks = new Map<string, Block>();
+  const display: Display = {appearance: {colorMode: 'classification', edl: false}, dirty: true};
   let count = 0, visible = true, disposed = false, offset: [number, number, number] = [0, 0, 0], size: number | AdaptivePointSize = 2;
   let clip: PointCloudClip | undefined;
   let hiddenClasses: number[] = [];
-  const make = () => { const block: Block = { cloud: createPointCloudChunk(repaint, b => { block.bounds = b; }), count: 0, visible: true }; block.cloud.setClip(clip); block.cloud.setHiddenClasses(hiddenClasses); block.cloud.setOffset(offset); block.cloud.setPointSize(size); block.cloud.setVisible(visible); return block; };
+  const make = () => { const block: Block = { cloud: createPointCloudChunk(display, repaint, b => { block.bounds = b; }), count: 0, visible: true }; block.cloud.setClip(clip); block.cloud.setHiddenClasses(hiddenClasses); block.cloud.setOffset(offset); block.cloud.setPointSize(size); block.cloud.setVisible(visible); return block; };
   const remove = (id: string) => { const block = blocks.get(id); if (!block) return; count -= block.count; block.cloud.dispose(); blocks.delete(id); };
   blocks.set('__local', make());
   const setChunk = (id: string, data: PointCloudData) => {
@@ -219,6 +266,8 @@ export function createPointCloud(repaint: () => void, fit: (bounds: [number, num
       hiddenClasses = [...new Set(value)];
       for (const b of blocks.values()) b.cloud.setHiddenClasses(hiddenClasses);
     },
+    setAppearance(value) { if (disposed) return; display.appearance = checkedAppearance(value); releaseUnusedEdl(); repaint(); },
+    getHeightRange() { const range = disposed ? undefined : displayRange(display); return range ? [...range] : undefined; },
     hasVisibleData() { return !disposed && visible && [...blocks.values()].some(b => b.visible && b.cloud.hasVisibleData()); },
     setChunk, removeChunk: remove,
     setChunkVisible(id, on) { const b = blocks.get(id); if (b) { b.visible = on; b.cloud.setVisible(visible && on); } },

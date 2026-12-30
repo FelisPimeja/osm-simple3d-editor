@@ -1,3 +1,4 @@
+import { disposeCloudEdlRenderer } from './cloud-edl';
 import { pickPointClouds, type PickedCloudPoint } from './plugin-clouds';
 import { LIDAR_SNAP_RADIUS_PX } from './cloud-point-pick';
 import { indoorRoadLift, indoorRoadLiftShader, tramRailLift, ROAD_DEPTH_OFFSET } from './indoor-road-lift';
@@ -1118,6 +1119,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     this.shadeBuf?.dispose(); this.shadeBuf = undefined;
     this.shadeTarget = undefined;
     if (this.composite) { this.composite.target.dispose(); this.composite.material.dispose(); this.composite = undefined; }
+    if (this.renderer) disposeCloudEdlRenderer(this.renderer);
     this.renderer?.dispose();
     this.renderer = undefined;
   }

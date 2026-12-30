@@ -209,6 +209,16 @@ File loaders, projection libraries, controls, sample data and their tests live i
 
 LiDAR 0.7.10 uses `addOverlayAction` for **Open Lamlash Sample**, which creates an independent sample layer. Local-file settings show the file picker first, then reveal cloud controls after file selection. Point categories and offsets have collapsed sections. Regional coverage layers keep their own toggles; manual URL/index source selection has been removed from the plugin interface. These changes require an editor build with the layer-action API. Reload the current editor before enabling LiDAR 0.7.10.
 
+### Point-cloud appearance
+
+`cloud.setAppearance({ colorMode: 'classification' | 'height', heightRange?: [min, max], edl?: boolean })` changes display uniforms without replacing point buffers. The default is classification colouring with EDL off. Height mode uses interpolated Viridis colours; Z is the source elevation plus the layer’s vertical offset, in metres in the scene datum. Fixed bounds must be finite and increasing; out-of-range values clamp to the endpoint colours. This is not height above ground and does not transform vertical datums.
+
+Without fixed bounds, the editor estimates the 2nd–98th percentile from at most 8,192 displayed points across the entire overlay, accounting for category/footprint filters and block visibility. Every block shares one range, so tile origins do not produce colour seams. `cloud.getHeightRange()` returns a copy of the effective range or `undefined` if the automatic range has no displayed data. Camera movement alone does not recalculate it; loading, filtering, offsets and block visibility can change it. The plugin can store fixed limits to keep colours stable across streaming and reloads.
+
+EDL (Eye-Dome Lighting) adds a packed log-depth prepass for each enabled layer, then shades its points using neighbouring depth samples. It works with classification or height colours and reuses a single RGBA8/depth render target per renderer, sequentially across layers. The map/building depth buffer is preserved, including the wireframe draw order. EDL respects point footprints, clipping and category filters. It adds a rendering pass and a viewport-sized GPU target outside the plugin’s point-data budget; targets resize with the canvas and are freed when no EDL owners remain or the renderer is removed. No floating-point colour-buffer extension is required.
+
+Feature-detect both methods on older editors. The LiDAR settings disable these controls with an update notice when the editor lacks the appearance API.
+
 ### Changeset source registration
 
 Source tracking lives in `src/edit/changeset-sources.ts`; it is independent of plugins, rendering and upload transport. Built-in imagery, the open street-photo viewer and visible custom underlays use the same tracker as registered plugin sources. Ordinary browsing, layer toggles, measurements, previews, undo/redo, restoring edits and saving baselines do not sample registered sources. New data operations, including merged geometry operations, do. The retained set is cumulative for the editing batch; undoing an edit does not remove a previously recorded source.
@@ -262,6 +272,6 @@ Point clouds support `cloud.setClip({ polygons: [{ outer, inners }], buffer })`:
 
 Point data may include `classifications: Uint8Array`, one LAS class code per point (0–255). Missing classifications are treated as class 0. Feature-detect `cloud.setHiddenClasses` and call `cloud.setHiddenClasses([3, 4, 5])` to hide vegetation, or `cloud.setHiddenClasses([])` to restore all classes. Filters intersect building clipping, follow new/replaced blocks and offsets, and survive `clear`. They retain source buffers and do not change resident-point budgets or trigger downloads.
 
-LiDAR data is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.11; future plugin releases must update this catalog pin separately.
+LiDAR data is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.12; future plugin releases must update this catalog pin separately.
 
 Adaptive sizing now also caps footprints using a bounded screen-space density sample of displayed points, after clipping and class filtering. The density cap is at most 6 CSS pixels and respects `minPixels`; pass `screenDensity: false` to retain physical-only sizing. Fixed-pixel sizing is unaffected. Density is recomputed when camera, viewport or displayed geometry changes, rather than for every unchanged frame.

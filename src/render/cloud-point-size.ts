@@ -1,3 +1,4 @@
+import { CLOUD_APPEARANCE_VERTEX, CLOUD_APPEARANCE_POSITION, CLOUD_APPEARANCE_FRAGMENT, CLOUD_DEPTH_FRAGMENT } from './cloud-appearance';
 import * as THREE from 'three';
 
 export interface AdaptivePointSize {
@@ -38,6 +39,9 @@ const ADAPTIVE_SIZE = `
 export function cloudPointMaterial() {
   const material = new THREE.PointsMaterial({ size: 2, sizeAttenuation: false, color: 0xffcc66, toneMapped: false });
   const uniforms = {
+    cloudHeightMode: { value: 0 }, cloudHeightRange: { value: new THREE.Vector2(0, 1) },
+    cloudDepthPass: { value: 0 }, cloudEdlEnabled: { value: 0 }, cloudEdlPerspective: { value: 1 },
+    cloudEdlRadius: { value: 2 }, cloudEdlDepth: { value: null as THREE.Texture | null },
     cloudScreenDensity: { value: 0 }, cloudDensity: { value: null as THREE.DataTexture | null },
     cloudAdaptive: { value: 0 }, cloudDiameter: { value: 0.3 },
     cloudViewport: { value: new THREE.Vector2(1, 1) }, cloudPixelRatio: { value: 1 }, cloudManualRatio: { value: 1 },
@@ -45,12 +49,13 @@ export function cloudPointMaterial() {
   };
   material.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = `uniform sampler2D cloudDensity;\nuniform float cloudScreenDensity;\nuniform float cloudAdaptive, cloudDiameter, cloudPixelRatio, cloudManualRatio, cloudMinPixels, cloudMaxPixels, cloudHardwareMax;\nuniform vec2 cloudViewport;\n` + shader.vertexShader.replace('gl_PointSize = size;', ADAPTIVE_SIZE);
-    shader.fragmentShader = 'uniform float cloudAdaptive;\n' + shader.fragmentShader.replace('void main() {', `void main() {
+    shader.vertexShader = CLOUD_APPEARANCE_VERTEX + `uniform sampler2D cloudDensity;\nuniform float cloudScreenDensity;\nuniform float cloudAdaptive, cloudDiameter, cloudPixelRatio, cloudManualRatio, cloudMinPixels, cloudMaxPixels, cloudHardwareMax;\nuniform vec2 cloudViewport;\n` + shader.vertexShader.replace('gl_PointSize = size;', CLOUD_APPEARANCE_POSITION + ADAPTIVE_SIZE);
+    shader.fragmentShader = CLOUD_APPEARANCE_FRAGMENT + 'uniform float cloudAdaptive;\n' + shader.fragmentShader.replace('void main() {', `void main() {
       if (cloudAdaptive > 0.5 && dot(gl_PointCoord - 0.5, gl_PointCoord - 0.5) > 0.25) discard;
-    `);
+      ${CLOUD_DEPTH_FRAGMENT}
+    `).replace('#include <color_fragment>', '#include <color_fragment>\nif (cloudHeightMode > 0.5) diffuseColor.rgb = cloudViridis(cloudHeight);\ndiffuseColor.rgb *= cloudEdlShade();');
   };
-  material.customProgramCacheKey = () => 'plugin-cloud-adaptive-size-v2';
+  material.customProgramCacheKey = () => 'plugin-cloud-appearance-v3';
   return { material, uniforms };
 }
 

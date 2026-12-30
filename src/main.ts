@@ -17185,24 +17185,53 @@ function levelCopies(f: IndoorFeature, all: IndoorFeature[]): Map<number, Indoor
 
 type RepeatMode = 'copies' | 'repeat_on' | 'level';
 
+/** Facade selection uses node IDs rather than the floor-plan selection. */
+function repeatSelection(): IndoorFeature[] {
+  if (!focus) return [];
+  if (shownLevel) return indoorSelection.filter(f => !f.key.endsWith('#poi'));
+  const all = buildingIndoor(focus);
+  const features = groupFeatures(focus).map(withEntranceEdits);
+  return selectedEntrances().flatMap(id => {
+    const key = `node/${id}`;
+    const existing = all.find(f => f.key === key);
+    if (existing) return [existing];
+    for (const feature of features) {
+      const node = [...(feature.entrances ?? []), ...(feature.windows ?? [])].find(e => e.id === id);
+      if (!node) continue;
+      let point = node.at;
+      for (const polygon of feature.polygons) {
+        for (const [ring, ids] of [[polygon.outer, polygon.outerIds], ...polygon.inners.map((r, i) => [r, polygon.innerIds?.[i]] as const)] as [LonLat[], number[] | undefined][]) {
+          const index = ids?.indexOf(id) ?? -1;
+          if (index >= 0) point = ring[index];
+        }
+      }
+      if (!point) continue;
+      const tags = session.get(key)?.tags ?? node.tags;
+      const levels = [...new Set([...parseLevels(tags.level), ...parseLevels(tags.repeat_on)])];
+      return [{key, kind: 'poi' as const, point, polygons: [], tags, levels: levels.length ? levels : [0]}];
+    }
+    return [];
+  });
+}
+
 /** «Повторять на этажах…»: галки по этажам здания, способ — отдельные копии, repeat_on или один объект на нескольких этажах. */
 function openRepeatDialog() {
-  if (!focus || !shownLevel) return;
-  const fs = indoorSelection.filter((f) => !f.key.endsWith('#poi'));
+  if (!focus) return;
+  const fs = repeatSelection();
   if (!fs.length) return;
   const all = buildingIndoor(focus);
   const copies = fs.map((f) => levelCopies(f, all));
-  const own = new Set(fs.flatMap((f) => parseLevels(f.tags.level)));
+  const ownLevels = (f: IndoorFeature) => { const ns = parseLevels(f.tags.level); return ns.length ? ns : [0]; };
   const repeatOn = fs.map((f) => parseLevels(f.tags.repeat_on));
   const mode: RepeatMode = repeatOn.some((r) => r.length) ? 'repeat_on' : fs.every((f) => parseLevels(f.tags.level).length > 1)
     // Стена и колонна проходят сквозь этажи одним элементом: копии по этажам им не нужны
     || fs.every((f) => f.kind === 'wall' || f.kind === 'column') ? 'level' : 'copies';
-  const levels = [...panelLevels].sort((a, b) => b - a);
+  const levels = [...new Set([...panelLevels, ...fs.flatMap(f => f.levels)])].sort((a, b) => b - a);
   const rows = levels.map((n) => {
-    const isOwn = fs.every((f) => parseLevels(f.tags.level).includes(n));
-    const has = fs.map((f, i) => isOwn || copies[i].has(n) || repeatOn[i].includes(n) || parseLevels(f.tags.level).includes(n));
+    const isOwn = fs.every((f) => ownLevels(f).includes(n));
+    const has = fs.map((f, i) => isOwn || copies[i].has(n) || repeatOn[i].includes(n) || ownLevels(f).includes(n));
     const all = has.every(Boolean), some = has.some(Boolean);
-    return `<li><label><input type="checkbox" data-repeat-level="${n}"${all ? ' checked' : ''}${isOwn && n === shownLevel!.n ? ' disabled' : ''}${!all && some ? ' data-mixed' : ''}> ${esc(levelLabel(n))}</label></li>`;
+    return `<li><label><input type="checkbox" data-repeat-level="${n}"${all ? ' checked' : ''}${isOwn && (!shownLevel || n === shownLevel.n) ? ' disabled' : ''}${!all && some ? ' data-mixed' : ''}> ${esc(levelLabel(n))}</label></li>`;
   }).join('');
   const radio = (m: RepeatMode, label: string, hint: string) => `<label class="repeat-mode"><input type="radio" name="repeat-mode" value="${m}"${m === mode ? ' checked' : ''}> ${label}<span class="hint">${hint}</span></label>`;
   showPopup(`<h3>${tr('Повторять на этажах')}</h3>
@@ -17232,7 +17261,8 @@ function openRepeatDialog() {
 
 /** Применить «Повторять на этажах»: копии создаются и удаляются, repeat_on или level пишутся одним шагом истории. */
 function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], checked: Map<number, boolean>, mode: RepeatMode): string | undefined {
-  if (!focus || !shownLevel) return;
+  if (!focus) return;
+  const facadeIds = !shownLevel ? selectedEntrances() : [];
   const all = buildingIndoor(focus);
   const edits: ObjectEdit[] = [];
   const made: IndoorFeature[] = [];
@@ -17348,16 +17378,17 @@ function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], 
     // Один объект: этажи — в repeat_on или в level; отдельные копии на этих этажах больше не нужны
     fs.forEach((f, i) => {
       const own = parseLevels(f.tags.level);
-      const cur = new Set(mode === 'repeat_on' ? parseLevels(f.tags.repeat_on) : own.filter((n) => n !== shownLevel!.n));
-      for (const [n, want] of checked) if (n !== shownLevel!.n) { if (want) cur.add(n); else cur.delete(n); }
+      const base = shownLevel?.n ?? own[0] ?? 0;
+      const cur = new Set(mode === 'repeat_on' ? parseLevels(f.tags.repeat_on) : own.filter((n) => n !== base));
+      for (const [n, want] of checked) if (n !== base) { if (want) cur.add(n); else cur.delete(n); }
       for (const [n, copy] of copies[i]) if (cur.has(n) || checked.get(n) === false) drop(copy);
       const list = (xs: number[]) => [...new Set(xs)].sort((a, b) => a - b).join(';');
       const tags = { ...f.tags };
       if (mode === 'repeat_on') {
-        if (cur.size) tags.repeat_on = list([...cur].filter((n) => !own.includes(n))); else delete tags.repeat_on;
+        if (cur.size) tags.repeat_on = list([...cur].filter((n) => !(own.length ? own : [0]).includes(n))); else delete tags.repeat_on;
         if (tags.repeat_on === '') delete tags.repeat_on;
       } else {
-        tags.level = list([shownLevel!.n, ...cur]);
+        tags.level = list([base, ...cur]);
         delete tags.repeat_on;
       }
       const key = indoorKey(f.key);
@@ -17372,7 +17403,8 @@ function applyRepeat(fs: IndoorFeature[], copies: Map<number, IndoorFeature>[], 
   indoorEditRev++;
   renderLevels();
   // Выделение — прежнее
-  selectIndoorMany(fs.map((f) => buildingIndoorFor(indoorKey(f.key))).filter((f): f is IndoorFeature => !!f));
+  if (facadeIds.length) facadeIds.forEach((id, i) => selectEntrance(id, i > 0));
+  else selectIndoorMany(fs.map((f) => buildingIndoorFor(indoorKey(f.key))).filter((f): f is IndoorFeature => !!f));
   setStatus(tr('Этажи: копий создано {made}, убрано {removed}.', { made: made.length, removed: removed.size })
     + (skipped ? ' ' + tr('Пропущено: {n}.', { n: skipped }) : ''));
   return;
@@ -19785,7 +19817,7 @@ function openCtxMenu(x: number, y: number, where: 'list' | 'scene' | 'empty' | '
     ${inScene
       ? showAll
       : `<li><button type="button" data-ctx="show"${anyHidden ? '' : ' disabled'}>${tr('Показать объекты')}${n}</button></li>`}
-    ${fitOutlineItem(keys)}${joinRoofs}${distribute}${align}<li><button type="button" data-ctx="exclude"${keys.length ? '' : ' disabled'}>${tr('Исключить из модели')}${n}</button></li>
+    ${fitOutlineItem(keys)}${joinRoofs}${distribute}${align}${!shownLevel && ents.length ? `<li><button type="button" data-ctx="indoor-repeat">${tr('Повторять на этажах…')}${ents.length > 1 ? ` (${ents.length})` : ''}</button></li>` : ''}<li><button type="button" data-ctx="exclude"${keys.length ? '' : ' disabled'}>${tr('Исключить из модели')}${n}</button></li>
     <li><button type="button" data-ctx="delete"${keys.length ? '' : ' disabled'}>${tr('Удалить')}${n}${kbd('Del')}</button></li>${inScene ? '' : showAll}${snaps}${exit}`;
   placeCtxMenu(x, y);
 }

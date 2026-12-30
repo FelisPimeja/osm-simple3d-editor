@@ -5,6 +5,37 @@ import {test} from 'node:test';
 import {createServer,transformWithOxc} from 'vite';
 const main=await readFile(new URL('../src/main.ts',import.meta.url),'utf8');
 const code=(await transformWithOxc(main.slice(main.indexOf('function applyRepeat('),main.indexOf('/**\n * R / L / C / N на плане')),'main.ts')).code;
+const selectionCode=(await transformWithOxc(main.slice(main.indexOf('function repeatSelection('),main.indexOf('/** «Повторять на этажах…»')),'main.ts')).code;
+test('facade repeat selection resolves outline windows and entrances without a floor plan',()=>{
+ const window={id:1,tags:{window:'yes',level:'2'}};
+ const entrance={id:2,tags:{entrance:'yes'}};
+ const ctx={focus:{},shownLevel:undefined,indoorSelection:[],buildingIndoor:()=>[],selectedEntrances:()=>[1,2],
+  groupFeatures:()=>[{windows:[window],entrances:[entrance],polygons:[{outer:[[37,55],[38,55]],outerIds:[1,2],inners:[]}]}],
+  withEntranceEdits:f=>f,session:{get:()=>undefined},parseLevels:s=>s===undefined?[]:[Number(s)]};
+ const result=runInNewContext(selectionCode+'\nrepeatSelection();',ctx);
+ assert.deepEqual(Array.from(result,f=>[f.key,Array.from(f.levels),Array.from(f.point)]),[['node/1',[2],[37,55]],['node/2',[0],[38,55]]]);
+});
+for(const mode of ['copies','repeat_on','level'])for(const kind of ['window','entrance'])test(`facade ${kind}: ${mode} works without shownLevel and retains selection`,()=>{
+ const tags=kind==='window'?{window:'yes',level:'2'}:{entrance:'yes'};
+ const base=kind==='window'?2:0;
+ const f={key:'node/1',kind:'poi',point:[37,55],polygons:[],levels:[base],tags};
+ let edits;const selected=[];
+ const ctx={focus:{},shownLevel:undefined,selectedEntrances:()=>[1],selectEntrance:id=>selected.push(id),buildingIndoor:()=>[f],
+  indoorKey:k=>k,parseLevels:s=>(s??'').split(';').filter(Boolean).map(Number),isWindow:()=>kind==='window',isOpening:()=>true,
+  findSolidDoorBinding:()=>undefined,restoreWindowWalls:fs=>fs,normalizeSolidDoorEdits:e=>e,projectedOpeningIndoor:()=>[],solidDoorEdits:()=>undefined,
+  overpassLayer:{focusToLocal:p=>p,focusToLngLat:(x,y)=>[x,y]},nextNewId:-100,session:{get:()=>undefined,editMany:e=>{edits=e}},
+  indoorCreated:new Map(),indoorEdited:new Set(),indoorEditRev:0,trackIndoor:()=>{},renderLevels:()=>{},setStatus:()=>{},tr:s=>s,
+  fs:[f],copies:[new Map()],checked:new Map([[base,true],[3,true],[4,true]]),mode};
+ runInNewContext(code+'\napplyRepeat(fs,copies,checked,mode);',ctx);
+ assert.deepEqual(selected,[1]);
+ if(mode==='copies'){
+  assert.deepEqual(Array.from(edits,e=>e.create.tags.level),['3','4']);
+  assert.ok(edits.every(e=>e.create.tags[kind]==='yes'));
+ }else if(mode==='repeat_on'){
+  assert.equal(edits[0].tags.repeat_on,'3;4');
+  assert.equal(edits[0].tags.level,tags.level);
+ }else assert.equal(edits[0].tags.level,`${base};3;4`);
+});
 for(const withWindows of [true,false,'partial'])test(`Separate copies: wall with windows=${withWindows}`,async()=>{
  const vite=await createServer({configFile:false,server:{middlewareMode:true,ws:false,watch:null}});
  try{

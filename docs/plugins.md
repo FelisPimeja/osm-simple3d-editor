@@ -207,7 +207,7 @@ Altitudes use the editor scene's datum: the flat map has ground at zero; with te
 
 File loaders, projection libraries, controls, sample data and their tests live in the separate [osm-simple3d-lidar](https://github.com/FelisPimeja/osm-simple3d-lidar) repository. The editor only supplies the point-cloud rendering API and overlay controls. Install the plugin as a custom plugin using the instructions in its README; it requires an editor build with this API extension.
 
-LiDAR 0.7.10 uses `addOverlayAction` for **Open Lamlash Sample**, which creates an independent sample layer. Local-file settings show the file picker first, then reveal cloud controls after file selection. Point categories and offsets have collapsed sections. Regional coverage layers keep their own toggles; manual URL/index source selection has been removed from the plugin interface. These changes require an editor build with the layer-action API. Reload the current editor before enabling LiDAR 0.7.10.
+LiDAR 0.7.13 places **Open Lamlash Sample** inside **Lidar data from file** settings, beside **Add LAS/LAZ file**. The button is available before a file is selected and still creates an independent sample layer. Local-file cloud controls appear after selecting a file. Point categories and offsets have collapsed sections. Regional coverage layers keep their own toggles; manual URL/index source selection has been removed from the plugin interface. The sample button no longer requires `addOverlayAction`; the API remains available to other plugins.
 
 ### Point-cloud appearance
 
@@ -272,7 +272,7 @@ Point clouds support `cloud.setClip({ polygons: [{ outer, inners }], buffer })`:
 
 Point data may include `classifications: Uint8Array`, one LAS class code per point (0–255). Missing classifications are treated as class 0. Feature-detect `cloud.setHiddenClasses` and call `cloud.setHiddenClasses([3, 4, 5])` to hide vegetation, or `cloud.setHiddenClasses([])` to restore all classes. Filters intersect building clipping, follow new/replaced blocks and offsets, and survive `clear`. They retain source buffers and do not change resident-point budgets or trigger downloads.
 
-LiDAR data is enabled by default, including for existing installations and profiles. Users can disable it in Plugins; explicit opt-outs are stored locally and synchronized as `!lidar-prototype` in `simple3d:plugins`. Older profiles without this marker receive the default. Its module is pinned to the full commit SHA of release 0.7.12; future plugin releases must update this catalog pin separately.
+LiDAR data is enabled by default, including for existing installations and profiles. Users can disable it in Plugins; explicit opt-outs are stored locally and synchronized as `!lidar-prototype` in `simple3d:plugins`. Older profiles without this marker receive the default. Its module is pinned to the full commit SHA of release 0.7.13; future plugin releases must update this catalog pin separately.
 
 Enabling the plugin loads its code and the three regional coverage indexes, creates layer controls, and checks coverage at the map centre as the camera changes. Point downloads and decoding start only after a layer is enabled (previously enabled LiDAR layers are restored). This has a small startup, memory and camera-update cost even without displaying points; it is not zero overhead. Regional layer availability follows the map centre, rather than intersection with the entire viewport.
 

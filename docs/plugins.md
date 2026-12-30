@@ -131,6 +131,7 @@ export function activate(api) {
 | `createStatusIndicator(name)` | Create an owned row in the editor status bar, alongside API loading. Returns `{ set({ text, state?, detail? }), clear() }`. States: `loading` (pulsing, persistent), `ready` (hides after 2 seconds), `idle` (hides after 6 seconds), `error` (persistent). `detail` is the tooltip. Identical messages do not reopen an expired row. Clear when the layer is hidden; the row is removed automatically on plugin disable. Feature-detect this method for older editors. |
 | `onBuildingChange(cb)` | Subscribe to focused-building snapshots `{ key, surroundingsShown, polygons: [{ outer, inners }] }` in longitude/latitude, or `undefined` outside building mode. Called on subscription, focus changes, Show Surroundings toggles and committed geometry edits (including undo/redo); removed on plugin disable. |
 | `addPointCloudOverlay()` | Create a view-only 3D point cloud in the building renderer. See below. |
+| `addOverlayAction(id, label, click)` | Add an action button to Plugin layers. IDs are scoped to the plugin; repeated IDs are ignored. The button is removed on disable. Feature-detect this method for older editors. |
 | `addOverlayToggle(id, label, title, onChange, settings?)` | Add a checkbox to "Plugin layers". Optional `{ el, title, filtered, sync? }` adds collapsible per-layer settings with a modified-state indicator. Returns `{ set(on), setAvailable(available) }`; removed on disable. `setAvailable(false)` hides an unchecked layer and closes its settings. Checked layers stay accessible outside coverage so the user can turn them off; availability does not change the enabled state. |
 | `createOffsetSettings({ getOffset, onChange, vertical? })` | Standard layer offset fields and reset, shared with imagery. Offsets are `{ east, north, up? }` in metres. Returns the settings object accepted by `addOverlayToggle`; `vertical: true` adds elevation. |
 | `isTerrainEnabled()`, `setTerrainEnabled(on)` | Read or change the editor terrain preference; updates its normal control and persistence. |
@@ -205,6 +206,8 @@ Altitudes use the editor scene's datum: the flat map has ground at zero; with te
 
 File loaders, projection libraries, controls, sample data and their tests live in the separate [osm-simple3d-lidar](https://github.com/FelisPimeja/osm-simple3d-lidar) repository. The editor only supplies the point-cloud rendering API and overlay controls. Install the plugin as a custom plugin using the instructions in its README; it requires an editor build with this API extension.
 
+LiDAR 0.7.10 uses `addOverlayAction` for **Open Lamlash Sample**, which creates an independent sample layer. Local-file settings show the file picker first, then reveal cloud controls after file selection. Point categories and offsets have collapsed sections. Regional coverage layers keep their own toggles; manual URL/index source selection has been removed from the plugin interface. These changes require an editor build with the layer-action API. Reload the current editor before enabling LiDAR 0.7.10.
+
 ### Docked controls and layer alignment
 
 Use `api.openPanel(title, { dock: 'right' })` for editor tools and data panels; the default floating photo window remains available for photo viewers. Populate its `body` using standard `hint`, `panel-note`, `server-line`, and `panel-actions` classes rather than inline layout styles. The host provides panel text, link, input and button styling. `close()` removes the panel and invokes `onClose`; collapsing its header does not invoke `onClose`.
@@ -238,6 +241,6 @@ Point clouds support `cloud.setClip({ polygons: [{ outer, inners }], buffer })`:
 
 Point data may include `classifications: Uint8Array`, one LAS class code per point (0–255). Missing classifications are treated as class 0. Feature-detect `cloud.setHiddenClasses` and call `cloud.setHiddenClasses([3, 4, 5])` to hide vegetation, or `cloud.setHiddenClasses([])` to restore all classes. Filters intersect building clipping, follow new/replaced blocks and offsets, and survive `clear`. They retain source buffers and do not change resident-point budgets or trigger downloads.
 
-LiDAR data is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.9; future plugin releases must update this catalog pin separately.
+LiDAR data is available in the official catalog. Its module is pinned to the full commit SHA of release 0.7.10; future plugin releases must update this catalog pin separately.
 
 Adaptive sizing now also caps footprints using a bounded screen-space density sample of displayed points, after clipping and class filtering. The density cap is at most 6 CSS pixels and respects `minPixels`; pass `screenDensity: false` to retain physical-only sizing. Fixed-pixel sizing is unaffected. Density is recomputed when camera, viewport or displayed geometry changes, rather than for every unchanged frame.

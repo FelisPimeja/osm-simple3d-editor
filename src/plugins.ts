@@ -110,6 +110,7 @@ export interface PluginApi {
   /** Local metre-based 3D points in the building render pass; cleaned up on disable. */
   addPointCloudOverlay(): PointCloudOverlay;
   /** General overlay control, outside the street-photo group. */
+  addOverlayAction(id: string, label: string, click: () => void): void;
   addOverlayToggle(id: string, label: string, title: string, onChange: (on: boolean) => void, settings?: OverlaySettings): { set(on: boolean): void; setAvailable(available: boolean): void };
   /** Mercator-world to clip matrix and CSS viewport; callbacks are removed on disable. */
   onViewChange(cb: (view: PluginView) => void): void;
@@ -149,6 +150,7 @@ export interface PluginHost {
   createStatusIndicator(name: string): StatusIndicator & { dispose(): void };
   addPhotoToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void): (on: boolean) => void;
   removePhotoToggle(id: string): void;
+  addOverlayAction(id: string, label: string, click: () => void): void;
   addOverlayToggle(id: string, label: string, title: string, on: boolean, onChange: (on: boolean) => void, settings?: OverlaySettings): { set(on: boolean): void; setAvailable(available: boolean): void };
   openDockPanel(id: string, title: string): PluginPanel;
   isTerrainEnabled(): boolean;
@@ -407,6 +409,11 @@ async function activate(m: PluginManifest) {
       isTerrainEnabled: () => h.isTerrainEnabled(),
       setTerrainEnabled: on => h.setTerrainEnabled(on),
       onTerrainChange: cb => { state.terrainChanges.push(cb); },
+      addOverlayAction: (id, label, click) => {
+        const full = `plugin-${m.id}-action-${id}`;
+        h.addOverlayAction(full, label, () => { try { click(); } catch (error) { console.warn(`plugin ${m.id}:`, error); } });
+        state.overlayToggles.push(full);
+      },
       addOverlayToggle: (id, label, title, onChange, settings) => {
         const full = `plugin-${m.id}-${id}`;
         const change = (v: boolean) => { try { onChange(v); } catch (err) { console.warn(`plugin ${m.id}:`, err); } };

@@ -628,7 +628,7 @@ export class BasemapButton {
    * Группа дополнительных слоёв с общими настройками: заголовок с шестерёнкой, под ним настройки и галки слоёв.
    */
   addOverlayGroup(label: string, title: string, settings: { el: HTMLElement; title: string; filtered: () => boolean } | undefined,
-    items: OverlayItem[]): { add(it: OverlayItem): void; remove(id: string): void; setAvailable(id: string, available: boolean): void } {
+    items: OverlayItem[]): { addAction(id: string, label: string, click: () => void): void; add(it: OverlayItem): void; remove(id: string): void; setAvailable(id: string, available: boolean): void } {
     const head = document.createElement('div');
     head.className = 'basemap-overlay basemap-overlay-head';
     head.title = title;
@@ -667,6 +667,15 @@ export class BasemapButton {
     this.overlaysAt = end;
     this.sync();
     return {
+      addAction: (id, label, click) => {
+        if (rows.has(id)) return;
+        const el = document.createElement('div'); el.className = 'basemap-imagery panel-form';
+        const button = document.createElement('button'); button.type = 'button'; button.textContent = label;
+        button.addEventListener('click', click); el.append(button); rows.set(id, [el]);
+        const wasEnd = this.overlaysAt === end;
+        end.after(el); end = el; if (wasEnd) this.overlaysAt = end;
+        head.hidden = false;
+      },
       setAvailable: (id, available) => {
         const parts = rows.get(id), overlay = this.overlays.get(id);
         if (!parts || !overlay) return;
@@ -693,7 +702,7 @@ export class BasemapButton {
         if (this.overlaysAt === last) this.overlaysAt = end;
         for (const part of el) part.remove();
         rows.delete(id);
-        head.hidden = !settings && !rows.size;
+        head.hidden = !settings && ![...rows.values()].some(parts => !parts[0].hidden);
         this.overlays.delete(id);
         this.sync();
       },

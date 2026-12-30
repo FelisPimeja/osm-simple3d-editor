@@ -611,6 +611,7 @@ if (server().imagery) setPluginHost({
     return (v) => basemapCtrl?.setOverlay(id, v);
   },
   removePhotoToggle: (id) => photoGroup?.remove(id),
+  addOverlayAction: (id, label, click) => pluginOverlayGroup?.addAction(id, label, click),
   addOverlayToggle: (id, label, title, on, onChange, settings) => {
     let available = true;
     const syncAvailability = () => pluginOverlayGroup?.setAvailable(id, available);

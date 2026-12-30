@@ -71,9 +71,16 @@ export class CursorOrbit {
   setUnderground(on: boolean) {
     this.underground = on;
     // Взгляд снизу вверх (наклон > 90°): центр карты должен быть выше камеры, а не на земле
-    this.map.setCenterClampedToGround(!on);
     if (!on && this.map.getPitch() > 85) this.map.setPitch(85);
-    if (!on) this.map.setCenterElevation(0);
+    if (!on) {
+      // Rebase the look-at point onto terrain without moving the camera.
+      // Setting elevation to zero keeps zoom/center and moves the eye instead;
+      // terrain then raises it again on the next frame, causing a large jump.
+      const tr = this.map._camera.transform.clone();
+      tr.recalculateZoomAndCenter(this.map.terrain);
+      this.map.jumpTo({ center: tr.center, zoom: tr.zoom, elevation: tr.elevation });
+    }
+    this.map.setCenterClampedToGround(!on);
     this.updateMaxPitch();
   }
 

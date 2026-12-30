@@ -1148,7 +1148,9 @@ export class BuildingsLayer implements CustomLayerInterface {
     startShadeBudget();
     toneMapping(this.renderer);
     const overFirst = renderScene && this.visible && this.wireframe;
-    const split = overFirst && underlays && this.underlays.hasOver();
+    // Point clouds must precede the invisible building depth pass in wireframe.
+    // Keep fills/raised underlays below them and building edges above them.
+    const split = overFirst && (!!this.drawOverlays || underlays && this.underlays.hasOver());
     if (underlays) this.underlays.render(this.drawMain(options), 'under');
     const groundShadows = renderScene && this.visible && !this.wireframe && !this.focused && !this.sketching && this.graphics.shadows && this.opacity > 0;
     // На плоской карте непрозрачные здания уже записали глубину и закрывают тень
@@ -1159,7 +1161,11 @@ export class BuildingsLayer implements CustomLayerInterface {
     const programs = this.renderer.info.programs?.length ?? 0;
     if (split) {
       timed(`${this.id}: кадр (CPU)`, () => this.renderWire(options, 'wire-fills'), () => `${this.groups.size} групп`);
-      this.underlays.render(this.drawMain(options), 'over');
+      if (underlays) this.underlays.render(this.drawMain(options), 'over');
+      if (this.drawOverlays) {
+        this.renderer.resetState();
+        this.drawOverlays(this.renderer, this.drawMain(options));
+      }
       this.renderWire(options, 'wire-lines');
     } else {
       if (underlays && overFirst) this.underlays.render(this.drawMain(options), 'over');
@@ -1174,7 +1180,7 @@ export class BuildingsLayer implements CustomLayerInterface {
     // Новые шейдеры three.js компилируются синхронно — в кадре, где их впервые встретили
     const fresh = (this.renderer.info.programs?.length ?? 0) - programs;
     if (fresh > 0) recordMs(`${this.id}: новые шейдеры (шт.)`, fresh);
-    if (renderScene && this.drawOverlays) {
+    if (renderScene && this.drawOverlays && !overFirst) {
       this.renderer.resetState();
       this.drawOverlays(this.renderer, this.drawMain(options));
     }
